@@ -40,9 +40,14 @@ test('lib/client.js loads as classic script and registers sidebar + main slots',
     }
   })
 
+  assert.equal(Array.isArray(mod.inject), true)
+  assert.equal(mod.inject.includes('slots'), true)
+  assert.equal(mod.inject.includes('connection'), true)
+
   const slots = []
   mod.apply({
     get: () => undefined,
+    connection: { rpc: { call: async () => ({ ok: true, value: {} }) } },
     slots: {
       inject(_name, fn) { fn() },
       register(opts) { slots.push(opts); return () => {} },
@@ -51,4 +56,10 @@ test('lib/client.js loads as classic script and registers sidebar + main slots',
 
   assert.equal(slots.some(s => s.name === 'main' && s.key === 'superagent'), true)
   assert.equal(slots.some(s => s.name === 'sidebar.panellist' && s.id === 'superagent' && s.label === 'SuperAgent'), true)
+
+  assert.equal(code.includes('data-ds-dark-theme'), true)
+  assert.equal(code.includes('-webkit-app-region: drag'), true)
+  assert.equal(code.includes('#0C5B66'), true)
+  assert.equal(code.includes('#F4F6F8'), true)
+  assert.equal(/volvo/i.test(code), false)
 })

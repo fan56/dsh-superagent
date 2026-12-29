@@ -1,0 +1,1480 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SuperAgent — Preview</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('superagent-preview-theme');
+        var mode = saved === 'dark' || saved === 'light'
+          ? saved
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-color-mode', mode);
+      } catch (e) {
+        document.documentElement.setAttribute('data-color-mode', 'light');
+      }
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #F4F6F8;
+      --surface: #FFFFFF;
+      --surface-2: #EAEFF3;
+      --ink: #14212B;
+      --ink-2: #3E4E5B;
+      --ink-3: #566673;
+      --line: #D5DDE4;
+      --line-strong: #7F8F9C;
+      --accent: #0C5B66;
+      --accent-hover: #094A53;
+      --accent-ink: #FFFFFF;
+      --accent-soft: #DDEEF0;
+      --ok: #196A43;
+      --ok-bg: #E2F1E9;
+      --warn: #7E4A0D;
+      --warn-bg: #FBF0DC;
+      --danger: #A1242E;
+      --danger-bg: #F8E5E7;
+      --focus: #0C5B66;
+      --font-sans: "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+      --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      --r-sm: 4px;
+      --r-md: 6px;
+      --r-lg: 8px;
+      --r-card: 10px;
+      --r-pill: 999px;
+      --transition: 150ms cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    [data-color-mode="dark"] {
+      --bg: #121417;
+      --surface: #181C20;
+      --surface-2: #1E2429;
+      --ink: #E8EEF2;
+      --ink-2: #B7C3CB;
+      --ink-3: #93A2AD;
+      --line: #2A3238;
+      --line-strong: #5F6E79;
+      --accent: #74C7D0;
+      --accent-hover: #8ED4DB;
+      --accent-ink: #0A1B1E;
+      --accent-soft: #1B2E33;
+      --ok: #6FCB95;
+      --ok-bg: #14261C;
+      --warn: #E3AD63;
+      --warn-bg: #2A2115;
+      --danger: #F08A92;
+      --danger-bg: #2F1A1E;
+      --focus: #74C7D0;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.55;
+      letter-spacing: 0.01em;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* Top Chrome Bar — Electron drag clearance */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 54px;
+      padding: 0 24px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+      flex-shrink: 0;
+      -webkit-app-region: drag;
+      user-select: none;
+    }
+    .topbar button, .topbar a, .topbar nav, .topbar .no-drag {
+      -webkit-app-region: no-drag;
+    }
+    .brand-block {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      min-width: 0;
+    }
+    .brand-name {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    .brand-name svg { color: var(--accent); }
+    .divider-v {
+      width: 1px;
+      height: 16px;
+      background: var(--line);
+      flex-shrink: 0;
+    }
+    .status-strip {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--ink-2);
+      font-variant-numeric: tabular-nums;
+    }
+    .status-sep {
+      color: var(--ink-3);
+      user-select: none;
+    }
+    .status-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-2);
+      white-space: nowrap;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .status-inline.ok { color: var(--ok); }
+    .status-inline.warn { color: var(--warn); }
+    .status-inline.danger { color: var(--danger); }
+    .status-inline.active { color: var(--ink); }
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ink-3);
+      flex-shrink: 0;
+    }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.danger { background: var(--danger); }
+    .dot.active { background: var(--accent); }
+
+    .meta-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: var(--r-pill);
+      border: 1px solid var(--line);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      background: var(--surface-2);
+      color: var(--ink-2);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .meta-tag.accent {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+    }
+    .meta-tag.ok {
+      background: var(--ok-bg);
+      color: var(--ok);
+      border-color: color-mix(in srgb, var(--ok) 30%, transparent);
+    }
+    .meta-tag.warn {
+      background: var(--warn-bg);
+      color: var(--warn);
+      border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+    }
+    .meta-tag.danger {
+      background: var(--danger-bg);
+      color: var(--danger);
+      border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+    }
+    button.meta-tag {
+      cursor: pointer;
+      font-family: inherit;
+      transition: filter var(--transition), opacity var(--transition);
+    }
+    button.meta-tag:hover { opacity: 0.88; }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 54px;
+    }
+    .tab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 54px;
+      padding: 0 12px;
+      border: none;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--ink-2);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: color var(--transition), border-color var(--transition);
+    }
+    .tab:hover { color: var(--ink); }
+    .tab[aria-selected="true"] {
+      color: var(--accent);
+      font-weight: 600;
+      border-bottom-color: var(--accent);
+    }
+    .tab-count {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 0 6px;
+      border-radius: var(--r-pill);
+      background: var(--danger-bg);
+      color: var(--danger);
+      border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+      line-height: 1.55;
+    }
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      border: 1px solid var(--line);
+      border-radius: var(--r-md);
+      background: var(--surface);
+      color: var(--ink-2);
+      cursor: pointer;
+      transition: background var(--transition), border-color var(--transition), color var(--transition);
+    }
+    .icon-btn:hover {
+      background: var(--surface-2);
+      border-color: var(--line-strong);
+      color: var(--ink);
+    }
+
+    svg.icon {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    svg.icon.sm { width: 14px; height: 14px; }
+    svg.icon.lg { width: 18px; height: 18px; }
+
+    /* Focus visibility */
+    :focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    /* Main Content Container */
+    .main {
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+    }
+
+    /* Tab 1: Flow Dashboard */
+    .flow-grid {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(256px, 0.9fr) minmax(320px, 1.15fr) minmax(360px, 1.4fr);
+      gap: 1px;
+      background: var(--line);
+      overflow: hidden;
+    }
+    @media (max-width: 1024px) {
+      .flow-grid { grid-template-columns: 1fr; overflow-y: auto; }
+    }
+    .col {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--bg);
+    }
+    .col-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      height: 46px;
+      padding: 0 22px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+      flex-shrink: 0;
+    }
+    .col-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      color: var(--ink);
+    }
+    .col-index {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-3);
+    }
+    .col-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: var(--bg);
+    }
+
+    /* Cards — matches dsh-orchestrator surface/line/radius hierarchy */
+    .card {
+      flex-shrink: 0;
+      border: 1px solid var(--line);
+      border-radius: var(--r-card);
+      background: var(--surface);
+      padding: 14px 16px;
+      cursor: pointer;
+      transition: border-color var(--transition), background var(--transition), opacity var(--transition);
+    }
+    .card:hover {
+      border-color: var(--line-strong);
+      background: var(--surface);
+    }
+    .card[aria-selected="true"] {
+      border-color: var(--accent);
+      box-shadow: inset 0 0 0 1px var(--accent);
+      background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface));
+    }
+    .card.dimmed { opacity: 0.36; }
+    .card.attention {
+      border-color: var(--line);
+      border-left: 3px solid var(--warn);
+    }
+    .card.attention.p0 {
+      border-left: 3px solid var(--danger);
+    }
+    .card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+    .card-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+      min-width: 0;
+    }
+    .card-text {
+      font-size: 13px;
+      color: var(--ink-2);
+      line-height: 1.55;
+      margin: 0 0 10px;
+    }
+    .card-meta {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--ink-3);
+      font-variant-numeric: tabular-nums;
+    }
+    .meta-dot { color: var(--ink-3); }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .card-note {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--line);
+      font-size: 12px;
+      color: var(--accent);
+      font-weight: 500;
+    }
+
+    /* Workspace block — matches S.section (surface-2 container holding surface cards) */
+    .ws-block {
+      flex-shrink: 0;
+      border: 1px solid var(--line);
+      border-radius: var(--r-card);
+      background: var(--surface-2);
+      overflow: hidden;
+    }
+    .ws-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--line);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .ws-list {
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .hand-chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: var(--r-pill);
+      background: var(--danger-bg);
+      color: var(--danger);
+      border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
+      flex-shrink: 0;
+    }
+    @keyframes calmPulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.80; }
+    }
+    .pulse { animation: calmPulse 2.2s ease-in-out infinite; }
+
+    /* Buttons — 6px radius matching dsh-orchestrator S.primary / S.button */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 14px;
+      border: 1px solid var(--line);
+      border-radius: var(--r-md);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background var(--transition), border-color var(--transition), color var(--transition);
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--surface-2);
+      border-color: var(--line-strong);
+    }
+    .btn.primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: var(--accent);
+    }
+    .btn.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    .btn.ghost {
+      background: transparent;
+      border-color: var(--line);
+      color: var(--ink-2);
+    }
+    .btn.ghost:hover:not(:disabled) {
+      border-color: var(--line-strong);
+      color: var(--ink);
+      background: var(--surface-2);
+    }
+    .btn.sm { height: 30px; padding: 0 11px; font-size: 12px; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
+
+    /* Inputs & native select (no extra CSS background-image chevron) */
+    .input, .select {
+      height: 36px;
+      border: 1px solid var(--line);
+      border-radius: var(--r-md);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 13px;
+      padding: 0 12px;
+      transition: border-color var(--transition);
+    }
+    .input:hover, .select:hover { border-color: var(--line-strong); }
+    .select {
+      width: 144px;
+      padding: 0 10px;
+      cursor: pointer;
+    }
+
+    /* Bottom Composer */
+    .composer-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 24px;
+      background: var(--surface);
+      border-top: 1px solid var(--line);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .composer-bar .input { flex: 1; min-width: 240px; }
+    .check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 6px;
+      font-size: 12.5px;
+      color: var(--ink-2);
+      cursor: pointer;
+      user-select: none;
+    }
+    .check-label input { width: 15px; height: 15px; accent-color: var(--accent); margin: 0; }
+    .kbd {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      opacity: 0.80;
+    }
+
+    /* Question Cards — matches .dsh-orc-cfg__tl-banner */
+    .q-card {
+      flex-shrink: 0;
+      border: 1px solid var(--line);
+      border-radius: var(--r-card);
+      background: var(--surface);
+      padding: 15px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .q-card.p0 {
+      border-color: color-mix(in srgb, var(--danger) 38%, var(--line));
+      border-left: 3px solid var(--danger);
+    }
+    .q-card.p1 {
+      border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+      border-left: 3px solid var(--warn);
+    }
+    .q-card.p2 {
+      border-left: 3px solid var(--accent);
+    }
+    .opt-card {
+      width: 100%;
+      text-align: left;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: var(--r-md);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: inherit;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      transition: border-color var(--transition), background var(--transition);
+    }
+    .opt-card:hover { background: var(--surface-2); border-color: var(--line-strong); }
+    .opt-card[aria-checked="true"] {
+      border-color: var(--accent);
+      box-shadow: inset 0 0 0 1px var(--accent);
+      background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface));
+    }
+
+    /* Scrollable pages (Queue / Metrics / Config) */
+    .page {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px 32px;
+      background: var(--bg);
+    }
+    .page-inner {
+      max-width: 1040px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .page-heading {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--line);
+    }
+    .page-heading h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+    }
+    .page-heading p {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--ink-2);
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--r-card);
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .panel-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--line);
+    }
+    .panel-head h2 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
+    .panel-head p { margin: 2px 0 0; font-size: 12px; color: var(--ink-2); }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(186px, 1fr));
+      gap: 12px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--r-card);
+      padding: 16px 18px;
+    }
+    .kpi-label { font-size: 12px; color: var(--ink-2); }
+    .kpi-value {
+      margin-top: 6px;
+      font-family: var(--font-mono);
+      font-size: 26px;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-sub { margin-top: 4px; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+    /* Tables */
+    table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+    th { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+    tbody tr:last-child td { border-bottom: none; }
+
+    .bar-row { display: flex; flex-direction: column; gap: 6px; }
+    .bar-track { height: 6px; background: var(--surface-2); border-radius: var(--r-pill); overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--accent); border-radius: var(--r-pill); transition: width 240ms ease; }
+    .bar-fill.muted { background: var(--ink-3); }
+    .bar-fill.danger { background: var(--danger); }
+
+    /* Config layout */
+    .config-grid {
+      display: grid;
+      grid-template-columns: 200px minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+    @media (max-width: 820px) {
+      .config-grid { grid-template-columns: 1fr; }
+    }
+    .config-nav { display: flex; flex-direction: column; gap: 3px; }
+    .config-nav button {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      height: 36px;
+      padding: 0 12px;
+      border: 1px solid transparent;
+      border-radius: var(--r-md);
+      background: transparent;
+      color: var(--ink-2);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      transition: background var(--transition), color var(--transition), border-color var(--transition);
+    }
+    .config-nav button:hover { background: var(--surface-2); color: var(--ink); }
+    .config-nav button[aria-current="true"] {
+      background: var(--accent-soft);
+      border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 500; color: var(--ink-2); }
+    .field .select { width: 100%; }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 14px;
+      border: 1px solid var(--line);
+      border-radius: var(--r-lg);
+      background: var(--surface-2);
+    }
+    .switch-row strong { display: block; font-size: 13px; font-weight: 600; color: var(--ink); }
+    .switch-row span { display: block; font-size: 12px; color: var(--ink-2); margin-top: 1px; }
+    .switch {
+      position: relative;
+      width: 44px;
+      height: 24px;
+      padding: 0;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--r-pill);
+      background: var(--surface-2);
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background var(--transition), border-color var(--transition);
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      transition: transform var(--transition);
+    }
+    .switch[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+    .switch[aria-checked="true"]::after {
+      transform: translateX(20px);
+      background: var(--accent-ink);
+      border-color: var(--accent-ink);
+    }
+
+    .seg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+    .seg-card {
+      text-align: left;
+      padding: 14px;
+      border: 1px solid var(--line);
+      border-radius: var(--r-lg);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: inherit;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: border-color var(--transition), background var(--transition);
+    }
+    .seg-card:hover { background: var(--surface-2); border-color: var(--line-strong); }
+    .seg-card[aria-checked="true"] {
+      border-color: var(--accent);
+      box-shadow: inset 0 0 0 1px var(--accent);
+      background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface));
+    }
+    .seg-card strong { font-size: 13px; font-weight: 600; }
+    .seg-card span { font-size: 12px; color: var(--ink-2); line-height: 1.45; }
+
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 9px 0;
+      border-bottom: 1px solid var(--line);
+      font-size: 12.5px;
+    }
+    .kv-row:last-child { border-bottom: none; }
+    .kv-row .k { color: var(--ink-2); }
+    .kv-row .v { font-family: var(--font-mono); color: var(--ink); font-size: 12px; }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      padding: 9px 16px;
+      border-radius: var(--r-md);
+      background: var(--ink);
+      color: var(--surface);
+      font-size: 12.5px;
+      font-weight: 500;
+      z-index: 50;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(6px);
+      transition: opacity 180ms ease, transform 180ms ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    .hidden { display: none !important; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .space-between { justify-content: space-between; }
+    .empty { padding: 28px 16px; text-align: center; color: var(--ink-3); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand-block">
+        <div class="brand-name">
+          <svg class="icon lg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 12h4l3-6 4 12 3-6h4"></path>
+          </svg>
+          <span>SuperAgent</span>
+        </div>
+        <span class="divider-v" aria-hidden="true"></span>
+        <div class="status-strip no-drag">
+          <span class="status-inline ok"><span class="dot ok"></span>Router · 就绪</span>
+          <span class="status-sep" aria-hidden="true">·</span>
+          <span class="status-inline" id="topSlots">槽位 0/5</span>
+          <span class="status-sep" aria-hidden="true">·</span>
+          <span class="status-inline" id="topDecision">Decision · systemone</span>
+          <button type="button" class="meta-tag danger" id="topPendingBtn" onclick="switchTab('questions')">
+            <svg class="icon sm" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V5a2 2 0 0 0-4 0v9a6 6 0 0 0 6 6h2a6 6 0 0 0 6-6v-3a2 2 0 0 0-2-2"/></svg>
+            <span id="topPendingCount">2</span> 待拍板
+          </button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <nav class="tabs" role="tablist" aria-label="SuperAgent 导航">
+          <button class="tab" type="button" role="tab" data-tab="flow" aria-selected="true" onclick="switchTab('flow')">指挥台</button>
+          <button class="tab" type="button" role="tab" data-tab="questions" aria-selected="false" onclick="switchTab('questions')">
+            提问队列 <span class="tab-count" id="tabQCount">2</span>
+          </button>
+          <button class="tab" type="button" role="tab" data-tab="metrics" aria-selected="false" onclick="switchTab('metrics')">监控与效能</button>
+          <button class="tab" type="button" role="tab" data-tab="settings" aria-selected="false" onclick="switchTab('settings')">配置</button>
+        </nav>
+        <button class="icon-btn" type="button" id="themeToggle" aria-label="切换浅色或深色模式" title="切换浅色 / 深色模式" onclick="toggleTheme()">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="main">
+      <!-- TAB 1: FLOW DASHBOARD -->
+      <section id="tab-flow" class="app" style="height:100%;">
+        <div class="flow-grid">
+          <section class="col">
+            <div class="col-header">
+              <div class="col-title"><span class="col-index">01</span><span>需求流入</span></div>
+              <span class="meta-tag" id="reqCountBadge">3</span>
+            </div>
+            <div class="col-body" id="colRequests"></div>
+          </section>
+
+          <section class="col">
+            <div class="col-header">
+              <div class="col-title"><span class="col-index">02</span><span>Router 转化与待拍板</span></div>
+              <span class="status-inline"><span class="dot"></span>空闲</span>
+            </div>
+            <div class="col-body" id="colRouter"></div>
+          </section>
+
+          <section class="col">
+            <div class="col-header">
+              <div class="col-title"><span class="col-index">03</span><span>Workers &amp; Sessions</span></div>
+              <span class="meta-tag" id="colSlotsBadge">槽位 0/5</span>
+            </div>
+            <div class="col-body" id="colWorkers"></div>
+          </section>
+        </div>
+
+        <footer class="composer-bar">
+          <select class="select" id="composerWs" aria-label="目标 Workspace">
+            <option value="">自动路由</option>
+            <option value="ws_tui">dsh-tui-pi</option>
+            <option value="ws_geo">cs-geely-geo</option>
+            <option value="ws_mem">dsh-topics-memory</option>
+          </select>
+          <select class="select" id="composerMode" aria-label="派发模式" style="width:128px;">
+            <option value="fast">快速派单</option>
+            <option value="wayfinder">先拆解</option>
+          </select>
+          <label class="check-label">
+            <input type="checkbox" id="composerOrch" checked>
+            <span>Orchestrator</span>
+          </label>
+          <input class="input" id="composerInput" type="text" placeholder="输入需求，按 Enter 生成卡片投入 Router…" onkeydown="if(event.key==='Enter'){submitRequest();}">
+          <button class="btn primary" type="button" onclick="submitRequest()">
+            投入 Router <span class="kbd">⏎</span>
+          </button>
+        </footer>
+      </section>
+
+      <!-- TAB 2: ATTENTION QUEUE -->
+      <section id="tab-questions" class="page hidden">
+        <div class="page-inner">
+          <div class="page-heading">
+            <div>
+              <h1>待拍板队列</h1>
+              <p>按 P0 安全与审批、P1 需求澄清、P2 其它排序。作答后立即恢复对应 Worker，并释放或重新占用并发槽位。</p>
+            </div>
+            <button class="btn sm" type="button" onclick="showToast('已同步最新队列状态')">刷新队列</button>
+          </div>
+          <div id="queueList" style="display:flex;flex-direction:column;gap:12px;"></div>
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>历史与代答审计</h2>
+                <p>保留每次提问的应答方、分类与等待耗时，用于校准 Decision 与 Router 拦截阈值。</p>
+              </div>
+            </div>
+            <table>
+              <thead>
+                <tr><th>状态</th><th>问题</th><th>分类</th><th>应答方</th><th>等待耗时</th><th>时间</th></tr>
+              </thead>
+              <tbody id="auditTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: METRICS -->
+      <section id="tab-metrics" class="page hidden">
+        <div class="page-inner">
+          <div class="page-heading">
+            <div>
+              <h1>监控与效能</h1>
+              <p>基于按天滚动的脱敏 NDJSON 埋点，衡量多任务并行的注意力成本与执行效率。</p>
+            </div>
+            <div class="row">
+              <button class="btn sm primary" type="button" data-win="1" onclick="setMetricWindow(1)">近 1 天</button>
+              <button class="btn sm" type="button" data-win="7" onclick="setMetricWindow(7)">近 7 天</button>
+              <button class="btn sm" type="button" data-win="30" onclick="setMetricWindow(30)">近 30 天</button>
+              <button class="btn sm" type="button" onclick="showToast('已导出 superagent-telemetry.csv')">导出 CSV</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid" id="kpiGrid"></div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div><h2>Workspace 效能明细</h2><p>各仓库的吞吐、完成率、提问频率与人工等待耗时。</p></div>
+            </div>
+            <table>
+              <thead>
+                <tr><th>Workspace</th><th>Session</th><th>完成</th><th>失败</th><th>提问数</th><th>均耗时</th><th>均等人工</th></tr>
+              </thead>
+              <tbody id="wsMetricsBody"></tbody>
+            </table>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div><h2>提问分类分布</h2><p>帮助针对高频提问仓库补强 AGENTS.md 或主题记忆。</p></div>
+            </div>
+            <div id="categoryBars" style="display:flex;flex-direction:column;gap:12px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: CONFIG -->
+      <section id="tab-settings" class="page hidden">
+        <div class="page-inner">
+          <div class="page-heading">
+            <div>
+              <h1>配置</h1>
+              <p>管理 Workspace 名册、执行策略、注意力拦截闸门与可选 Decision 快速决策层。</p>
+            </div>
+          </div>
+          <div class="config-grid">
+            <nav class="config-nav" aria-label="配置分组">
+              <button type="button" data-cfg="workspaces" aria-current="true" onclick="switchConfigSection('workspaces')">Workspace 名册</button>
+              <button type="button" data-cfg="execution" aria-current="false" onclick="switchConfigSection('execution')">Router 与执行</button>
+              <button type="button" data-cfg="attention" aria-current="false" onclick="switchConfigSection('attention')">提问与注意力</button>
+              <button type="button" data-cfg="decision" aria-current="false" onclick="switchConfigSection('decision')">Decision 决策层</button>
+              <button type="button" data-cfg="telemetry" aria-current="false" onclick="switchConfigSection('telemetry')">埋点与诊断</button>
+            </nav>
+            <div id="configPanel"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    var state = {
+      selectedReqId: '',
+      activeTab: 'flow',
+      configSection: 'workspaces',
+      metricWindow: 7,
+      settings: {
+        paused: false,
+        defaultOrchestrator: true,
+        combo: 'dsh-orchestrator',
+        maxSlots: 5,
+        questionPolicy: 'router_triage',
+        triageTimeoutMs: 15000,
+        decisionEnabled: true,
+        decisionBackend: 'systemone',
+        decisionProvider: 'native',
+        decisionModel: 'jev-1.13.0',
+        decisionTimeoutMs: 3000,
+        siteIntake: true,
+        siteQuestion: true,
+        siteSession: false,
+        siteDelivery: false,
+        telemetryEnabled: true
+      },
+      workspaces: [
+        { id: 'ws_tui', name: 'dsh-tui-pi', cwd: '/Users/fliu56/github/dsh-tui-pi', desc: 'TUI 渲染与交互命令', orch: true, max: 2, paused: false },
+        { id: 'ws_geo', name: 'cs-geely-geo', cwd: '/Users/fliu56/vcc-repo/cs-geely/cs-geely-geo-service', desc: 'Java 地理围栏与 Kafka 消费', orch: true, max: 2, paused: false },
+        { id: 'ws_mem', name: 'dsh-topics-memory', cwd: '/Users/fliu56/github/dsh-topics-memory', desc: '主题记忆插件与检索排序', orch: true, max: 1, paused: false }
+      ],
+      requests: [
+        { id: 'req_103', text: '修复中文菜单宽度裁剪导致的 footer 对齐偏移，并补充回归测试', state: 'attention', ago: '2m', dispatches: 1, triage: 'systemone 93%', note: '已派发至 dsh-tui-pi · Orchestrator' },
+        { id: 'req_102', text: '排查 cn.qa geo-service 昨日 Kafka lag 飙升根因并输出定位报告', state: 'attention', ago: '7m', dispatches: 1, triage: 'systemone 88%', note: '已派发至 cs-geely-geo · Orchestrator' },
+        { id: 'req_101', text: '将 topics-memory 的 uptake 下界统计补充到导出 CSV 字段中', state: 'done', ago: '24m', dispatches: 1, triage: 'systemone 95%', note: '已完成 · 1 个 PR 待人工审阅' }
+      ],
+      sessions: [
+        { id: 's_1', wsId: 'ws_tui', reqId: 'req_103', title: '修复 footer 中文宽度裁剪', state: 'pending', phase: 'Planner R1', orch: true, tool: 'ask_user_question', turns: 4, tok: '18.4k', ago: '2m', summary: '已定位 cjkWidth() 在宽字符组合场景的边界问题，等待确认是否同步调整旧窄屏阈值。' },
+        { id: 's_2', wsId: 'ws_geo', reqId: 'req_102', title: '排查 Kafka lag 飙升根因', state: 'pending', phase: 'Executor R2', orch: true, tool: 'ask_user_question', turns: 9, tok: '42.1k', ago: '7m', summary: 'QA 日志未见异常，已暂停并等待确认是否授权切换至 cn.prod 只读查询消费滞后指标。' },
+        { id: 's_3', wsId: 'ws_mem', reqId: 'req_101', title: 'CSV 增加 uptake 下界字段', state: 'done', phase: 'Reviewed', orch: true, tool: '', turns: 6, tok: '26.7k', ago: '24m', summary: '已补充列导出与 3 条单测，npm test 全绿。' }
+      ],
+      inbox: [
+        { id: 'in_1', reqId: 'req_103', title: '→ dsh-tui-pi · 修复 footer 中文宽度裁剪', body: 'Mandate: 修正 cjkWidth 对全角符号的测量误差，补充 regression test；技术细节自主决策。', ago: '2m' },
+        { id: 'in_2', reqId: 'req_102', title: '→ cs-geely-geo · 排查 Kafka lag 飙升根因', body: 'Mandate: 仅允许只读排查，勿执行任何写操作；涉及 prod 需立即升级人工确认。', ago: '7m' },
+        { id: 'in_3', reqId: 'req_101', title: '已完成 · dsh-topics-memory', body: 'uptake_lower_bound 列已写入 CSV 导出，单测 51/51 通过。', ago: '21m' }
+      ],
+      questions: [
+        {
+          id: 'q_201', sessionId: 's_2', wsId: 'ws_geo', reqId: 'req_102', priority: 0, state: 'pending', ago: '1m',
+          category: 'security', backend: 'systemone',
+          question: 'QA 日志未见异常，是否授权切换至 cn.prod 只读查询最近 2 小时消费滞后指标？',
+          options: [
+            { label: '仅查监控指标，不读业务库', desc: '推荐：风险最低，可先排除分区倾斜' },
+            { label: '拒绝访问 prod，仅输出 QA 结论', desc: '保持在 QA 边界内结束排查' }
+          ],
+          recommended: '仅查监控指标，不读业务库',
+          reason: '涉及生产环境访问，触发安全硬闸强制转人工。',
+          selected: {}
+        },
+        {
+          id: 'q_202', sessionId: 's_1', wsId: 'ws_tui', reqId: 'req_103', priority: 1, state: 'pending', ago: '2m',
+          category: 'requirement', backend: 'systemone',
+          question: '窄屏（<80 列）下是否也统一折叠次要状态字段以保证中文标题不被截断？',
+          options: [
+            { label: '是，统一折叠次要字段', desc: '优先保留中文标题与当前阶段' },
+            { label: '否，保持现有 80 列布局', desc: '只修宽字符计算误差' }
+          ],
+          recommended: '是，统一折叠次要字段',
+          reason: '属于可见交互行为变化，原需求未明确说明。',
+          selected: {}
+        }
+      ],
+      audit: [
+        { state: 'Router 代答', q: 'regression test 放在 test/ 还是 src/test/？', cat: 'technical', by: 'router', wait: '340ms', ago: '23m' },
+        { state: '人工已答', q: '是否允许覆盖已有 CSV 字段顺序？', cat: 'requirement', by: 'dashboard', wait: '14.2s', ago: '26m' }
+      ]
+    };
+
+    var handSvg = '<svg class="icon sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V5a2 2 0 0 0-4 0v9a6 6 0 0 0 6 6h2a6 6 0 0 0 6-6v-3a2 2 0 0 0-2-2"/></svg>';
+    var folderSvg = '<svg class="icon sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+    var extSvg = '<svg class="icon sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6"/><path d="M10 14L20 4"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>';
+
+    function stateMeta(s) {
+      var map = {
+        attention: ['warn', '待人工'],
+        pending: ['danger', '待拍板'],
+        in_progress: ['ok', '进行中'],
+        running: ['ok', '运行中'],
+        done: ['ok', '已完成'],
+        idle: ['', '空闲'],
+        active: ['ok', '活跃'],
+        routing: ['accent', '路由中']
+      };
+      return map[s] || ['', s];
+    }
+
+    function renderStatusInline(s, label) {
+      var dotCls = s === 'running' || s === 'in_progress' || s === 'active' || s === 'done'
+        ? 'ok'
+        : (s === 'routing' ? 'active' : (s === 'pending' ? 'danger' : (s === 'attention' ? 'warn' : '')));
+      var wrapCls = dotCls;
+      return '<span class="status-inline ' + wrapCls + '"><span class="dot ' + dotCls + '"></span>' + label + '</span>';
+    }
+
+    function openQuestions() {
+      return state.questions.filter(function (q) { return q.state === 'pending'; })
+        .sort(function (a, b) { return a.priority - b.priority; });
+    }
+
+    function showToast(msg) {
+      var el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(window.__saToastTimer);
+      window.__saToastTimer = setTimeout(function () { el.classList.remove('show'); }, 2200);
+    }
+
+    function toggleTheme() {
+      var html = document.documentElement;
+      var next = html.getAttribute('data-color-mode') === 'dark' ? 'light' : 'dark';
+      html.setAttribute('data-color-mode', next);
+      try { localStorage.setItem('superagent-preview-theme', next); } catch (e) {}
+    }
+
+    function switchTab(id) {
+      state.activeTab = id;
+      ['flow', 'questions', 'metrics', 'settings'].forEach(function (t) {
+        document.getElementById('tab-' + t).classList.toggle('hidden', t !== id);
+        var btn = document.querySelector('.tab[data-tab="' + t + '"]');
+        if (btn) btn.setAttribute('aria-selected', t === id ? 'true' : 'false');
+      });
+      if (id === 'metrics') renderMetrics();
+      if (id === 'settings') renderConfig();
+    }
+
+    function toggleSelectReq(id) {
+      state.selectedReqId = state.selectedReqId === id ? '' : id;
+      renderFlow();
+    }
+
+    function answerQuestion(qid, chosenLabel) {
+      var q = state.questions.find(function (x) { return x.id === qid; });
+      if (!q) return;
+      var label = chosenLabel || q.selected.val || (q.options[0] && q.options[0].label) || '已确认';
+      q.state = 'answered';
+      var s = state.sessions.find(function (x) { return x.id === q.sessionId; });
+      if (s && s.state === 'pending') { s.state = 'running'; s.tool = 'edit'; }
+      var r = state.requests.find(function (x) { return x.id === q.reqId; });
+      if (r && r.state === 'attention') { r.state = 'in_progress'; }
+      state.audit.unshift({ state: '人工已答', q: q.question, cat: q.category, by: 'dashboard', wait: '6.4s', ago: '刚刚' });
+      state.inbox.unshift({ id: 'in_' + Date.now(), reqId: q.reqId, title: '已拍板 · ' + label, body: '回答已下发至对应 Worker，会话恢复运行。', ago: '刚刚' });
+      showToast('已下发回答，Worker 已恢复运行');
+      renderAll();
+    }
+
+    function selectOpt(qid, label) {
+      var q = state.questions.find(function (x) { return x.id === qid; });
+      if (!q) return;
+      q.selected.val = label;
+      renderAll();
+    }
+
+    function renderQuestionCard(q, compact) {
+      var prio = q.priority === 0 ? ['danger', 'P0 安全 / 审批'] : ['warn', 'P1 需求澄清'];
+      var optsHtml = q.options.map(function (o) {
+        var active = q.selected.val === o.label;
+        return '<button type="button" class="opt-card" role="radio" aria-checked="' + (active ? 'true' : 'false') + '" onclick="selectOpt(\'' + q.id + '\', \'' + o.label.replace(/'/g, '') + '\')">'
+          + '<strong style="font-size:12.5px;font-weight:600;">' + o.label + '</strong>'
+          + (compact ? '' : '<span style="font-size:12px;color:var(--ink-2);">' + o.desc + '</span>')
+          + '</button>';
+      }).join('');
+      return '<div class="q-card p' + q.priority + '">'
+        + '<div class="row space-between">'
+        + '<div class="row"><span class="hand-chip pulse" aria-label="待回复">' + handSvg + '</span>'
+        + '<span class="meta-tag ' + prio[0] + '">' + prio[1] + '</span>'
+        + '<span class="meta-tag accent">' + q.backend + '</span></div>'
+        + '<span class="mono" style="font-size:11px;color:var(--ink-3);">等待 ' + q.ago + '</span></div>'
+        + '<div style="font-size:13px;font-weight:600;line-height:1.45;color:var(--ink);">' + q.question + '</div>'
+        + '<div style="display:flex;flex-direction:column;gap:6px;">' + optsHtml + '</div>'
+        + '<div style="font-size:11.5px;color:var(--ink-2);">推荐：' + q.recommended + ' — ' + q.reason + '</div>'
+        + '<div class="actions" style="margin-top:2px;">'
+        + '<button class="btn primary sm" type="button" onclick="answerQuestion(\'' + q.id + '\')">提交回答</button>'
+        + '<button class="btn sm" type="button" onclick="answerQuestion(\'' + q.id + '\', \'' + q.recommended.replace(/'/g, '') + '\')">按推荐继续</button>'
+        + '</div></div>';
+    }
+
+    function renderFlow() {
+      var oq = openQuestions();
+      var activeSlots = state.sessions.filter(function (s) { return s.state === 'running'; }).length;
+      document.getElementById('topSlots').textContent = '槽位 ' + activeSlots + '/' + state.settings.maxSlots;
+      document.getElementById('colSlotsBadge').textContent = '槽位 ' + activeSlots + '/' + state.settings.maxSlots;
+      document.getElementById('topPendingCount').textContent = String(oq.length);
+      document.getElementById('topPendingBtn').classList.toggle('hidden', oq.length === 0);
+      var qc = document.getElementById('tabQCount');
+      qc.textContent = String(oq.length);
+      qc.classList.toggle('hidden', oq.length === 0);
+      document.getElementById('reqCountBadge').textContent = String(state.requests.length);
+      document.getElementById('topDecision').textContent = 'Decision · ' + (state.settings.decisionEnabled ? state.settings.decisionBackend : 'OFF');
+
+      // 01 Requests
+      document.getElementById('colRequests').innerHTML = state.requests.map(function (r) {
+        var m = stateMeta(r.state);
+        var sel = state.selectedReqId === r.id;
+        var dim = state.selectedReqId && !sel;
+        var hasP0 = oq.some(function (q) { return q.reqId === r.id && q.priority === 0; });
+        var attnCls = r.state === 'attention' ? (hasP0 ? 'attention p0' : 'attention') : '';
+        return '<article class="card ' + (dim ? 'dimmed ' : '') + attnCls + '" aria-selected="' + (sel ? 'true' : 'false') + '" onclick="toggleSelectReq(\'' + r.id + '\')">'
+          + '<div class="card-head"><span class="card-title">' + (r.state === 'attention' ? '<span class="hand-chip pulse">' + handSvg + '</span>' : '') + '<span>' + r.text.slice(0, 28) + (r.text.length > 28 ? '…' : '') + '</span></span>'
+          + renderStatusInline(hasP0 ? 'pending' : r.state, m[1]) + '</div>'
+          + '<p class="card-text">' + r.text + '</p>'
+          + '<div class="card-meta"><span class="mono">' + r.ago + '</span><span class="meta-dot">·</span><span>派发 ' + r.dispatches + '</span><span class="meta-dot">·</span><span class="meta-tag accent">' + r.triage + '</span></div>'
+          + '<div class="card-note">' + r.note + '</div></article>';
+      }).join('');
+
+      // 02 Router + Pending Attention
+      var routerHtml = '';
+      if (oq.length > 0) {
+        routerHtml += oq.slice(0, 2).map(function (q) { return renderQuestionCard(q, true); }).join('');
+      }
+      routerHtml += state.inbox.slice(0, 8).map(function (item) {
+        var dim = state.selectedReqId && item.reqId !== state.selectedReqId;
+        return '<article class="card ' + (dim ? 'dimmed' : '') + '" onclick="toggleSelectReq(\'' + (item.reqId || '') + '\')">'
+          + '<div class="card-head"><span class="card-title">' + item.title + '</span><span class="mono" style="font-size:11px;color:var(--ink-3);">' + item.ago + '</span></div>'
+          + '<p class="card-text" style="margin-bottom:0;">' + item.body + '</p></article>';
+      }).join('');
+      document.getElementById('colRouter').innerHTML = routerHtml;
+
+      // 03 Workers -> Sessions
+      document.getElementById('colWorkers').innerHTML = state.workspaces.map(function (ws) {
+        var list = state.sessions.filter(function (s) { return s.wsId === ws.id; });
+        var pendingQs = oq.filter(function (q) { return q.wsId === ws.id; });
+        var pendingCount = pendingQs.length;
+        var hasP0 = pendingQs.some(function (q) { return q.priority === 0; });
+        var runCount = list.filter(function (s) { return s.state === 'running'; }).length;
+        var wKey = ws.paused ? 'idle' : (pendingCount > 0 ? (hasP0 ? 'pending' : 'attention') : (runCount > 0 ? 'running' : 'idle'));
+        var wLabel = ws.paused ? '已暂停' : (pendingCount > 0 ? '待人工' : (runCount > 0 ? '活跃' : '空闲'));
+        var sessionsHtml = list.length === 0 ? '<div class="empty">空闲，等待派单</div>' : list.map(function (s) {
+          var m = stateMeta(s.state);
+          var sel = state.selectedReqId && state.selectedReqId === s.reqId;
+          var dim = state.selectedReqId && !sel;
+          var sP0 = oq.some(function (q) { return q.sessionId === s.id && q.priority === 0; });
+          var sAttn = s.state === 'pending' ? (sP0 ? 'attention p0' : 'attention') : '';
+          return '<article class="card ' + (dim ? 'dimmed ' : '') + sAttn + '" aria-selected="' + (sel ? 'true' : 'false') + '">'
+            + '<div class="card-head"><span class="card-title">'
+            + (s.state === 'pending' ? '<span class="hand-chip pulse" aria-label="有待回复问题">' + handSvg + '</span>' : '')
+            + '<span>' + s.title + '</span></span>' + renderStatusInline(s.state === 'pending' ? (sP0 ? 'pending' : 'attention') : s.state, m[1]) + '</div>'
+            + '<div class="card-meta" style="margin-bottom:8px;">'
+            + (s.orch ? '<span class="meta-tag accent">' + s.phase + '</span>' : '')
+            + (s.tool ? '<span class="meta-dot">·</span><span class="mono">' + s.tool + '</span>' : '')
+            + '<span class="meta-dot">·</span><span class="mono">' + s.turns + ' 轮</span><span class="meta-dot">·</span><span class="mono">' + s.tok + ' tok</span><span class="meta-dot">·</span><span class="mono">' + s.ago + '</span></div>'
+            + '<p class="card-text" style="margin-bottom:0;">' + s.summary + '</p>'
+            + '<div class="actions">'
+            + '<button class="btn primary sm" type="button" onclick="showToast(\'预览：在 Desktop 中将调用 openSession(' + s.id + ')\')">' + extSvg + ' 打开会话</button>'
+            + (s.state === 'pending' ? '<button class="btn sm" type="button" onclick="switchTab(\'questions\')">' + handSvg + ' 去作答</button>' : '')
+            + '<button class="btn ghost sm" type="button" onclick="showToast(\'已向 ' + s.title + ' 发送插话\')">插话</button>'
+            + '</div></article>';
+        }).join('');
+        return '<div class="ws-block"><div class="ws-head"><div class="row">'
+          + folderSvg + '<span>' + ws.name + '</span>'
+          + renderStatusInline(wKey, wLabel)
+          + (pendingCount > 0 ? '<span class="meta-tag ' + (hasP0 ? 'danger' : 'warn') + '">' + pendingCount + '</span>' : '')
+          + '</div><span class="mono" style="font-size:11.5px;color:var(--ink-2);">' + runCount + '/' + ws.max + (ws.orch ? ' · Orch' : '') + '</span></div>'
+          + '<div class="ws-list">' + sessionsHtml + '</div></div>';
+      }).join('');
+    }
+
+    function renderQuestions() {
+      var oq = openQuestions();
+      document.getElementById('queueList').innerHTML = oq.length === 0
+        ? '<div class="panel"><div class="empty">当前没有待回复的 Worker 提问。所有运行中的任务安静推进中。</div></div>'
+        : oq.map(function (q) { return renderQuestionCard(q, false); }).join('');
+      document.getElementById('auditTableBody').innerHTML = state.audit.map(function (a) {
+        var tone = a.state === 'Router 代答' ? 'accent' : 'ok';
+        return '<tr><td><span class="meta-tag ' + tone + '">' + a.state + '</span></td>'
+          + '<td>' + a.q + '</td><td class="mono">' + a.cat + '</td><td class="mono">' + a.by + '</td>'
+          + '<td class="mono">' + a.wait + '</td><td class="mono" style="color:var(--ink-3);">' + a.ago + '</td></tr>';
+      }).join('');
+    }
+
+    function setMetricWindow(days) {
+      state.metricWindow = days;
+      document.querySelectorAll('[data-win]').forEach(function (b) {
+        b.classList.toggle('primary', Number(b.getAttribute('data-win')) === days);
+      });
+      renderMetrics();
+    }
+
+    function renderMetrics() {
+      var mult = state.metricWindow === 1 ? 1 : (state.metricWindow === 7 ? 5 : 18);
+      var kpis = [
+        ['每需求平均打扰', '0.42', '提问 ' + (2 * mult) + ' / 需求 ' + (5 * mult)],
+        ['平均等待人工', '14.2s', 'P95 38.6s'],
+        ['Router 拦截率', '61%', '人工推翻率 4%'],
+        ['任务完成率', '94%', '完成 ' + (16 * mult) + ' / 失败 ' + mult],
+        ['Decision 调用', String(29 * mult), 'P50 184ms · P95 412ms']
+      ];
+      document.getElementById('kpiGrid').innerHTML = kpis.map(function (k) {
+        return '<div class="kpi"><div class="kpi-label">' + k[0] + '</div><div class="kpi-value">' + k[1] + '</div><div class="kpi-sub">' + k[2] + '</div></div>';
+      }).join('');
+      document.getElementById('wsMetricsBody').innerHTML = [
+        ['dsh-tui-pi', 6 * mult, 6 * mult, 0, mult, '2m 18s', '12.4s'],
+        ['cs-geely-geo', 4 * mult, 3 * mult, mult > 5 ? 1 : 0, mult, '4m 42s', '19.1s'],
+        ['dsh-topics-memory', 3 * mult, 3 * mult, 0, 0, '1m 52s', '0ms']
+      ].map(function (r) {
+        return '<tr><td style="font-weight:600;">' + r[0] + '</td><td class="mono">' + r[1] + '</td><td class="mono">' + r[2] + '</td><td class="mono">' + r[3] + '</td><td class="mono">' + r[4] + '</td><td class="mono">' + r[5] + '</td><td class="mono">' + r[6] + '</td></tr>';
+      }).join('');
+      document.getElementById('categoryBars').innerHTML = [
+        ['requirement', 48, ''],
+        ['technical（已拦截）', 31, 'muted'],
+        ['security（硬闸）', 14, 'danger'],
+        ['already_answered', 7, 'muted']
+      ].map(function (c) {
+        return '<div class="bar-row"><div class="row space-between" style="font-size:12.5px;"><span>' + c[0] + '</span><span class="mono" style="color:var(--ink-2);">' + c[1] + '%</span></div>'
+          + '<div class="bar-track"><div class="bar-fill ' + c[2] + '" style="width:' + c[1] + '%;"></div></div></div>';
+      }).join('');
+    }
+
+    function switchConfigSection(sec) {
+      state.configSection = sec;
+      document.querySelectorAll('.config-nav button').forEach(function (b) {
+        b.setAttribute('aria-current', b.getAttribute('data-cfg') === sec ? 'true' : 'false');
+      });
+      renderConfig();
+    }
+
+    function toggleSetting(key) {
+      state.settings[key] = !state.settings[key];
+      showToast('已更新设置');
+      renderAll();
+      renderConfig();
+    }
+
+    function setSetting(key, val) {
+      state.settings[key] = val;
+      showToast('已保存');
+      renderAll();
+      renderConfig();
+    }
+
+    function renderSwitch(key, title, desc) {
+      var on = !!state.settings[key];
+      return '<div class="switch-row"><div><strong>' + title + '</strong><span>' + desc + '</span></div>'
+        + '<button class="switch" type="button" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" onclick="toggleSetting(\'' + key + '\')"></button></div>';
+    }
+
+    function renderConfig() {
+      var sec = state.configSection;
+      var html = '';
+      if (sec === 'workspaces') {
+        html = '<div class="panel"><div class="panel-head"><div><h2>Workspace 名册</h2><p>定义 Router 可分发的项目目录、默认 Orchestrator 策略与单仓并发上限。</p></div>'
+          + '<button class="btn sm" type="button" onclick="showToast(\'已从 DSH 导入 0 个新 Workspace\')">导入现有 Workspace</button></div>'
+          + '<table><thead><tr><th>名称</th><th>目录</th><th>Orchestrator</th><th>并发</th></tr></thead><tbody>'
+          + state.workspaces.map(function (w) {
+            return '<tr><td style="font-weight:600;">' + w.name + '</td><td class="mono" style="color:var(--ink-2);font-size:12px;">' + w.cwd + '</td>'
+              + '<td>' + renderStatusInline(w.orch ? 'active' : 'idle', w.orch ? 'ON' : 'OFF') + '</td>'
+              + '<td class="mono">' + w.max + '</td></tr>';
+          }).join('')
+          + '</tbody></table></div>';
+      } else if (sec === 'execution') {
+        html = '<div class="panel"><div class="panel-head"><div><h2>Router 与执行策略</h2><p>管理全局并发槽位与 Worker 默认 Orchestrator 行为。</p></div></div>'
+          + renderSwitch('paused', '暂停自动派单', '新需求卡保留在队列中，已运行的 Worker 不受影响。')
+          + renderSwitch('defaultOrchestrator', 'Worker 默认开启 dsh-orchestrator', '新派发会话默认走 Planner → Executor → Review 闭环。')
+          + '<div class="form-grid">'
+          + '<label class="field">全局最大并发槽位<input class="input mono" type="number" value="' + state.settings.maxSlots + '" onchange="setSetting(\'maxSlots\', Number(this.value)||5)"></label>'
+          + '<label class="field">默认 Orchestrator 组合<input class="input mono" type="text" value="' + state.settings.combo + '" onchange="setSetting(\'combo\', this.value)"></label>'
+          + '</div></div>';
+      } else if (sec === 'attention') {
+        var pols = [
+          ['human_only', '全转人工', '所有 Worker 提问直达队列，零误答，最稳妥。'],
+          ['router_triage', 'Router 预筛', '安全与真实歧义直达人工；技术碎事或已答问题由 Router 代答。'],
+          ['router_first', 'Router 优先代答', '尽量减少打扰；安全硬闸与不确定项仍升级人工。']
+        ];
+        html = '<div class="panel"><div class="panel-head"><div><h2>提问与注意力策略</h2><p>安全、删除、强推、生产部署、plan-review 等高风险提问始终受硬闸保护。</p></div></div>'
+          + '<div class="seg-grid">' + pols.map(function (p) {
+            var active = state.settings.questionPolicy === p[0];
+            return '<button type="button" class="seg-card" role="radio" aria-checked="' + (active ? 'true' : 'false') + '" onclick="setSetting(\'questionPolicy\', \'' + p[0] + '\')"><strong>' + p[1] + '</strong><span>' + p[2] + '</span></button>';
+          }).join('') + '</div></div>';
+      } else if (sec === 'decision') {
+        html = '<div class="panel"><div class="panel-head"><div><h2>Decision 快速决策层</h2><p>可选 200ms 级分诊层。关闭或异常时严格 Fail-Open，退回纯 LLM 与人工路径。</p></div></div>'
+          + renderSwitch('decisionEnabled', '启用 Decision 决策层', '关闭后零外部请求，完全按纯 LLM 运行。')
+          + '<div class="seg-grid">'
+          + '<button type="button" class="seg-card" role="radio" aria-checked="' + (state.settings.decisionBackend === 'systemone' ? 'true' : 'false') + '" onclick="setSetting(\'decisionBackend\', \'systemone\')"><strong>System One</strong><span>TypeSafe Jev / gemini-decision-1 校准分类与打分。</span></button>'
+          + '<button type="button" class="seg-card" role="radio" aria-checked="' + (state.settings.decisionBackend === 'small-llm' ? 'true' : 'false') + '" onclick="setSetting(\'decisionBackend\', \'small-llm\')"><strong>极快小模型 (ctx.llm)</strong><span>复用宿主已配置的快模型输出结构化 JSON。</span></button>'
+          + '</div>'
+          + '<div class="form-grid">'
+          + '<label class="field">System One 提供方<select class="select" onchange="setSetting(\'decisionProvider\', this.value)"><option value="native">native (api.typesafe.ai)</option><option value="go">go (opencode.ai)</option></select></label>'
+          + '<label class="field">模型 ID<input class="input mono" value="' + state.settings.decisionModel + '" onchange="setSetting(\'decisionModel\', this.value)"></label>'
+          + '</div>'
+          + renderSwitch('siteIntake', 'intake_triage', '入口需求预判目标 Workspace 与动作。')
+          + renderSwitch('siteQuestion', 'question_triage', 'Worker 提问风险定级与代答分诊。')
+          + renderSwitch('siteSession', 'session_matcher', '匹配同仓历史 Session 自动续跑。')
+          + renderSwitch('siteDelivery', 'delivery_gate', '交付完成度判定与静默噪音过滤。')
+          + '</div>';
+      } else {
+        html = '<div class="panel"><div class="panel-head"><div><h2>埋点与诊断</h2><p>事件落盘前统一脱敏，按天滚动写入本地 NDJSON。</p></div></div>'
+          + renderSwitch('telemetryEnabled', '开启效能与注意力埋点', '采集路由、提问、Orchestrator 阶段与 Decision 延迟。')
+          + '<div>'
+          + '<div class="kv-row"><span class="k">状态目录</span><span class="v">~/.dsh/superagent</span></div>'
+          + '<div class="kv-row"><span class="k">Router Session</span><span class="v">sess_router_demo_01</span></div>'
+          + '<div class="kv-row"><span class="k">Decision 健康</span><span class="v">' + (state.settings.decisionEnabled ? state.settings.decisionModel : 'OFF') + ' · P50 184ms</span></div>'
+          + '</div></div>';
+      }
+      document.getElementById('configPanel').innerHTML = html;
+    }
+
+    function submitRequest() {
+      var input = document.getElementById('composerInput');
+      var text = input.value.trim();
+      if (!text) return;
+      var wsSel = document.getElementById('composerWs').value || 'ws_tui';
+      var orch = document.getElementById('composerOrch').checked;
+      var ws = state.workspaces.find(function (w) { return w.id === wsSel; }) || state.workspaces[0];
+      var rid = 'req_' + Date.now();
+      var sid = 's_' + Date.now();
+      state.requests.unshift({
+        id: rid, text: text, state: 'in_progress', ago: '刚刚', dispatches: 1,
+        triage: state.settings.decisionEnabled ? state.settings.decisionBackend + ' 91%' : 'LLM',
+        note: '已派发至 ' + ws.name + (orch ? ' · Orchestrator' : '')
+      });
+      state.inbox.unshift({
+        id: 'in_' + Date.now(), reqId: rid,
+        title: '→ ' + ws.name + ' · 新任务',
+        body: 'Mandate: ' + text, ago: '刚刚'
+      });
+      state.sessions.unshift({
+        id: sid, wsId: ws.id, reqId: rid, title: text.slice(0, 20), state: 'running',
+        phase: orch ? 'Planner R1' : 'Direct', orch: orch, tool: 'read', turns: 1, tok: '1.2k',
+        ago: '刚刚', summary: '已启动会话，正在读取仓库上下文。'
+      });
+      state.selectedReqId = rid;
+      input.value = '';
+      showToast('需求已转化为卡片并派发至 ' + ws.name);
+      renderAll();
+    }
+
+    function renderAll() {
+      renderFlow();
+      renderQuestions();
+    }
+
+    renderAll();
+  </script>
+</body>
+</html>
