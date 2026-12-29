@@ -1,0 +1,103 @@
+{
+  "name": "@aiwayds/dsh-superagent",
+  "version": "0.1.0-beta.1",
+  "description": "Single-entry multi-workspace SuperAgent dashboard for DeepSeek Harness Desktop — card router, Orchestrator workers, durable ask_user queue, optional Decision layer, and telemetry.",
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "icon": "./icon.svg",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "superagent",
+    "router",
+    "multi-workspace",
+    "dashboard"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fan56/dsh-superagent.git"
+  },
+  "homepage": "https://github.com/fan56/dsh-superagent",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "files": [
+    "lib",
+    "!lib/test",
+    "cordis.patch.yml",
+    "icon.svg",
+    "scripts/link-dsh-closure.mjs",
+    "README.md"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/link-dsh-closure.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-client.mjs",
+    "check": "tsc --noEmit -p tsconfig.json",
+    "pretest": "npm run build",
+    "test": "node --test test/*.test.mjs",
+    "smoke": "node scripts/smoke-boot.mjs"
+  },
+  "dependencies": {
+    "@aiwayds/dsh-jev-core": "^0.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.2"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.2.0 <5.0.0",
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.1 <0.5.0",
+    "@deepseek-ai/dsh-api-session-controller": ">=0.3.0-rc.1 <0.5.0",
+    "@deepseek-ai/dsh-client-connection": ">=0.3.0-rc.1 <0.5.0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.5.0",
+    "@deepseek-ai/dsh-session": ">=0.3.0-rc.1 <0.5.0",
+    "@deepseek-ai/dsh-session-projection": ">=0.3.0-rc.1 <0.5.0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.1 <0.5.0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.5.0",
+    "@deepseek-ai/dsh-user-questions": ">=0.3.0-rc.1 <0.5.0",
+    "@deepseek-ai/dsh-workspace": ">=0.3.0-rc.1 <0.5.0",
+    "@deepseek-ai/schemastery": ">=3.20.0 <4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": { "optional": true },
+    "@deepseek-ai/dsh-agent": { "optional": true },
+    "@deepseek-ai/dsh-api-session-controller": { "optional": true },
+    "@deepseek-ai/dsh-client-connection": { "optional": true },
+    "@deepseek-ai/dsh-llm": { "optional": true },
+    "@deepseek-ai/dsh-session": { "optional": true },
+    "@deepseek-ai/dsh-session-projection": { "optional": true },
+    "@deepseek-ai/dsh-system-prompt": { "optional": true },
+    "@deepseek-ai/dsh-tools": { "optional": true },
+    "@deepseek-ai/dsh-user-questions": { "optional": true },
+    "@deepseek-ai/dsh-workspace": { "optional": true },
+    "@deepseek-ai/schemastery": { "optional": true }
+  }
+}

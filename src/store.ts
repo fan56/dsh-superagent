@@ -1,0 +1,294 @@
+/**
+ * Atomic persistent store and deterministic state-derivation helpers.
+ *
+ * All four entity state machines derive rollups cleanly from primary records:
+ * - Question priority: security/approval/plan-review (0) > requirement (1) > other (2)
+ * - Worker state: paused > attention (pending questions) > saturated > active > idle
+ * - Request state: terminal > attention > in_progress > dispatched > clarifying/routing/queued
+ */
+
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import type {
+  DispatchRecord,
+  ManagedSession,
+  QuestionCategory,
+  QuestionItemSnapshot,
+  QuestionPriority,
+  QuestionState,
+  QueuedQuestion,
+  RequestState,
+  RouterInboxItem,
+  SuperAgentStateData,
+  UserRequestCard,
+  WorkerSnapshot,
+  WorkerState,
+  WorkspaceConfig,
+} from './types.ts'
+
+const MAX_REQUESTS = 200
+const MAX_DISPATCHES = 400
+const MAX_SESSIONS = 400
+const MAX_QUESTIONS = 500
+const MAX_INBOX = 200
+
+export function createEmptyState(): SuperAgentStateData {
+  return {
+    version: 1,
+    workspaces: [],
+    requests: [],
+    dispatches: [],
+    sessions: [],
+    questions: [],
+    routerInbox: [],
+    runtime: {
+      routerState: 'idle',
+      paused: false,
+    },
+  }
+}
+
+export function priorityForCategory(category: QuestionCategory, hardHumanGate: boolean): QuestionPriority {
+  if (hardHumanGate || category === 'security') return 0
+  if (category === 'requirement') return 1
+  return 2
+}
+
+const SECURITY_PATTERN = /\b(rm\s+-rf|drop\s+table|delete|force\s+push|git\s+push|prod|production|secret|token|key|password|credential|sudo|permission|approve|deploy|billing|payment)\b|删除|强推|生产环境|密钥|凭证|权限|部署|扣费|覆盖|不可逆/i
+
+export function detectHardHumanGate(items: readonly QuestionItemSnapshot[]): boolean {
+  for (const item of items) {
+    if (item.intentKind === 'approval' || item.intentKind === 'plan-review') return true
+    if (SECURITY_PATTERN.test(item.question) || (item.detail && SECURITY_PATTERN.test(item.detail))) return true
+  }
+  return false
+}
+
+export function isQuestionOpen(state: QuestionState): boolean {
+  return state === 'queued' || state === 'triaging' || state === 'pending_human'
+}
+
+export function sortQuestions(questions: readonly QueuedQuestion[]): QueuedQuestion[] {
+  return [...questions].sort((a, b) => {
+    const aOpen = isQuestionOpen(a.state) ? 0 : 1
+    const bOpen = isQuestionOpen(b.state) ? 0 : 1
+    if (aOpen !== bOpen) return aOpen - bOpen
+    if (aOpen === 0) {
+      if (a.priority !== b.priority) return a.priority - b.priority
+      return a.createdAt - b.createdAt
+    }
+    return (b.answeredAt ?? b.createdAt) - (a.answeredAt ?? a.createdAt)
+  })
+}
+
+export function deriveWorkerState(
+  workspace: WorkspaceConfig,
+  sessions: readonly ManagedSession[],
+  openQuestions: readonly QueuedQuestion[],
+): WorkerState {
+  if (workspace.paused) return 'paused'
+  const wsPending = openQuestions.filter(q => q.workspaceId === workspace.id && isQuestionOpen(q.state)).length
+  const wsSessions = sessions.filter(s => s.workspaceId === workspace.id)
+  if (wsPending > 0 || wsSessions.some(s => s.state === 'pending')) return 'attention'
+  const active = wsSessions.filter(s => s.holdsSlot && (s.state === 'running' || s.state === 'starting')).length
+  if (active >= Math.max(1, workspace.maxConcurrency)) return 'saturated'
+  if (active > 0) return 'active'
+  return 'idle'
+}
+
+export function deriveRequestState(
+  request: UserRequestCard,
+  sessions: readonly ManagedSession[],
+  questions: readonly QueuedQuestion[],
+): RequestState {
+  if (request.state === 'cancelled') return 'cancelled'
+  const linked = sessions.filter(s => s.requestId === request.id)
+  if (linked.length === 0) return request.state
+  const openQ = questions.some(q => (q.requestId === request.id || linked.some(s => s.id === q.sessionId)) && isQuestionOpen(q.state))
+  if (openQ || linked.some(s => s.state === 'pending')) return 'attention'
+  if (linked.some(s => s.state === 'running' || s.state === 'starting')) return 'in_progress'
+  if (linked.some(s => s.state === 'queued')) return 'dispatched'
+  if (linked.every(s => s.state === 'done' || s.state === 'idle')) return 'done'
+  if (linked.some(s => s.state === 'failed' || s.state === 'aborted')) return 'failed'
+  return request.state
+}
+
+export class SuperAgentStore {
+  readonly filePath: string
+  data: SuperAgentStateData
+
+  constructor(stateDir: string) {
+    this.filePath = path.join(stateDir, 'state.json')
+    mkdirSync(stateDir, { recursive: true })
+    this.data = this.load()
+  }
+
+  private load(): SuperAgentStateData {
+    if (!existsSync(this.filePath)) return createEmptyState()
+    try {
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<SuperAgentStateData>
+      return {
+        version: 1,
+        workspaces: Array.isArray(raw.workspaces) ? raw.workspaces : [],
+        requests: Array.isArray(raw.requests) ? raw.requests : [],
+        dispatches: Array.isArray(raw.dispatches) ? raw.dispatches : [],
+        sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
+        questions: Array.isArray(raw.questions) ? raw.questions : [],
+        routerInbox: Array.isArray(raw.routerInbox) ? raw.routerInbox : [],
+        runtime: {
+          routerState: raw.runtime?.routerState ?? 'idle',
+          paused: raw.runtime?.paused ?? false,
+          ...(raw.runtime?.routerSessionId ? { routerSessionId: raw.runtime.routerSessionId } : {}),
+          ...(raw.runtime?.routerError ? { routerError: raw.runtime.routerError } : {}),
+          ...(raw.runtime?.lastTickAt ? { lastTickAt: raw.runtime.lastTickAt } : {}),
+        },
+      }
+    } catch {
+      return createEmptyState()
+    }
+  }
+
+  save(): void {
+    this.prune()
+    mkdirSync(path.dirname(this.filePath), { recursive: true })
+    const tmp = `${this.filePath}.tmp.${process.pid}`
+    writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8')
+    renameSync(tmp, this.filePath)
+  }
+
+  private prune(): void {
+    if (this.data.requests.length > MAX_REQUESTS) {
+      this.data.requests = this.data.requests.slice(-MAX_REQUESTS)
+    }
+    if (this.data.dispatches.length > MAX_DISPATCHES) {
+      this.data.dispatches = this.data.dispatches.slice(-MAX_DISPATCHES)
+    }
+    if (this.data.sessions.length > MAX_SESSIONS) {
+      const keepActive = this.data.sessions.filter(s => s.state === 'running' || s.state === 'pending' || s.state === 'queued' || s.state === 'starting')
+      const rest = this.data.sessions.filter(s => !keepActive.includes(s)).slice(-(MAX_SESSIONS - keepActive.length))
+      this.data.sessions = [...rest, ...keepActive]
+    }
+    if (this.data.questions.length > MAX_QUESTIONS) {
+      const open = this.data.questions.filter(q => isQuestionOpen(q.state))
+      const closed = this.data.questions.filter(q => !isQuestionOpen(q.state)).slice(-(MAX_QUESTIONS - open.length))
+      this.data.questions = [...closed, ...open]
+    }
+    if (this.data.routerInbox.length > MAX_INBOX) {
+      this.data.routerInbox = this.data.routerInbox.slice(-MAX_INBOX)
+    }
+  }
+
+  hasSession(sessionId: string): boolean {
+    return this.data.sessions.some(s => s.id === sessionId)
+  }
+
+  getSession(sessionId: string): ManagedSession | undefined {
+    return this.data.sessions.find(s => s.id === sessionId)
+  }
+
+  getWorkspace(workspaceId: string): WorkspaceConfig | undefined {
+    return this.data.workspaces.find(w => w.id === workspaceId)
+  }
+
+  getWorkspaceByCwd(cwd: string): WorkspaceConfig | undefined {
+    const resolved = path.resolve(cwd)
+    return this.data.workspaces.find(w => path.resolve(w.cwd) === resolved)
+  }
+
+  upsertWorkspace(ws: WorkspaceConfig): WorkspaceConfig {
+    const idx = this.data.workspaces.findIndex(item => item.id === ws.id)
+    if (idx >= 0) this.data.workspaces[idx] = ws
+    else this.data.workspaces.push(ws)
+    this.save()
+    return ws
+  }
+
+  removeWorkspace(workspaceId: string): boolean {
+    const before = this.data.workspaces.length
+    this.data.workspaces = this.data.workspaces.filter(w => w.id !== workspaceId)
+    if (this.data.workspaces.length !== before) {
+      this.save()
+      return true
+    }
+    return false
+  }
+
+  addRequest(card: UserRequestCard): UserRequestCard {
+    this.data.requests.push(card)
+    this.save()
+    return card
+  }
+
+  addDispatch(record: DispatchRecord): DispatchRecord {
+    this.data.dispatches.push(record)
+    const req = this.data.requests.find(r => r.id === record.requestId)
+    if (req && !req.dispatchIds.includes(record.id)) {
+      req.dispatchIds.push(record.id)
+      req.updatedAt = Date.now()
+    }
+    this.save()
+    return record
+  }
+
+  upsertSession(session: ManagedSession): ManagedSession {
+    const idx = this.data.sessions.findIndex(s => s.id === session.id)
+    if (idx >= 0) this.data.sessions[idx] = session
+    else this.data.sessions.push(session)
+    this.recomputeRollups()
+    this.save()
+    return session
+  }
+
+  upsertQuestion(question: QueuedQuestion): QueuedQuestion {
+    const idx = this.data.questions.findIndex(q => q.id === question.id)
+    if (idx >= 0) this.data.questions[idx] = question
+    else this.data.questions.push(question)
+    this.recomputeRollups()
+    this.save()
+    return question
+  }
+
+  pushInbox(item: RouterInboxItem): RouterInboxItem {
+    this.data.routerInbox.push(item)
+    this.save()
+    return item
+  }
+
+  recomputeRollups(): void {
+    const openQs = this.data.questions.filter(q => isQuestionOpen(q.state))
+    for (const s of this.data.sessions) {
+      s.pendingQuestionCount = openQs.filter(q => q.sessionId === s.id).length
+    }
+    for (const req of this.data.requests) {
+      const next = deriveRequestState(req, this.data.sessions, this.data.questions)
+      if (next !== req.state) {
+        req.state = next
+        req.updatedAt = Date.now()
+        if (next === 'done' || next === 'failed' || next === 'cancelled') {
+          req.completedAt ??= Date.now()
+        }
+      }
+    }
+  }
+
+  activeSlotCount(): number {
+    return this.data.sessions.filter(s => s.holdsSlot && (s.state === 'running' || s.state === 'starting')).length
+  }
+
+  workspaceSnapshots(): WorkerSnapshot[] {
+    const openQs = this.data.questions.filter(q => isQuestionOpen(q.state))
+    return this.data.workspaces.map(ws => {
+      const sessions = this.data.sessions.filter(s => s.workspaceId === ws.id)
+      const pendingQuestions = openQs.filter(q => q.workspaceId === ws.id).length
+      return {
+        ...ws,
+        state: deriveWorkerState(ws, this.data.sessions, openQs),
+        activeSessions: sessions.filter(s => s.holdsSlot && (s.state === 'running' || s.state === 'starting')).length,
+        pendingQuestions,
+        totalSessions: sessions.length,
+        doneSessions: sessions.filter(s => s.state === 'done').length,
+        failedSessions: sessions.filter(s => s.state === 'failed' || s.state === 'aborted').length,
+      }
+    })
+  }
+}

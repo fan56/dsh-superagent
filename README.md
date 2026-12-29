@@ -1,0 +1,30 @@
+# @aiwayds/dsh-superagent
+
+Single-entry multi-workspace **SuperAgent** dashboard plugin for **DeepSeek Harness Desktop**.
+
+- **左侧栏 `SuperAgent` 入口 & 四分页 Dashboard**：指挥台（需求卡片流 → Router 转化/待拍板 → Workers/Sessions 实时卡片 + 底部输入栏）、🙋 提问队列、📊 监控与效能、Workspace & 设置。
+- **双 Preset 架构**：`superagent-router`（只读协调与派单，绝不写代码）+ `superagent-worker`（10s 短超时 shell 便于插话，**默认开启 `dsh-orchestrator`**）。
+- **持久化 🙋 `ask_user` 队列**：先落盘再路由，接入 `dsh-ask-router` 多端竞答（先答先得），安全/审批问题硬闸门强制转人工，重启自动恢复为 `continued`。
+- **可选 Decision 快速决策层**：默认关闭（纯 LLM）；支持 `systemone`（Jev / `gemini-decision-1`）与 `small-llm`（宿主 `ctx.llm`），严格 Fail-Open。
+- **全链路埋点与监控**：按天滚动脱敏 NDJSON（`<stateDir>/telemetry/events-YYYY-MM-DD.jsonl`），内置注意力成本、拦截/推翻率、延迟 P50/P95 与 Workspace 效能看板，支持导出 CSV/JSONL。
+
+## Install (Beta)
+
+```bash
+dsh plugin --profile desktop add @aiwayds/dsh-superagent@beta
+```
+
+Restart DSH Desktop after installing. Click **SuperAgent** in the left sidebar.
+
+## Development
+
+```bash
+npm run check   # tsc --noEmit
+npm run build   # tsc + classic-script client check
+npm test        # unit + integration tests
+npm run smoke   # host boot smoke against scratch dir
+```
+
+## License
+
+Apache-2.0

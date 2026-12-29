@@ -1,0 +1,36 @@
+/**
+ * `@aiwayds/dsh-superagent` — Host plugin entry.
+ *
+ * Mounts the SuperAgentRuntime singleton, durable ask_user queue, optional
+ * dual-backend Decision layer, NDJSON telemetry collector, and `/api/superagent/*`
+ * exact RPC routes for the Desktop Dashboard.
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import { Config } from './config.ts'
+import { registerPanelRpc } from './panel-rpc.ts'
+import { SuperAgentRuntime } from './runtime.ts'
+import type { SuperAgentSettings } from './types.ts'
+
+export const name = 'dsh-superagent'
+export const inject = [] as const
+export { Config }
+export type * from './types.ts'
+export { SuperAgentRuntime } from './runtime.ts'
+export { SuperAgentStore, deriveRequestState, deriveWorkerState, sortQuestions, detectHardHumanGate } from './store.ts'
+export { TelemetryCollector, redactText } from './telemetry.ts'
+export { DecisionClient, extractConfidenceAndMargin } from './decision.ts'
+export { QuestionQueue } from './question-queue.ts'
+export { dispatchRpc, API_PREFIX, API_ENDPOINTS } from './panel-rpc.ts'
+
+export function apply(ctx: Context, config?: Partial<SuperAgentSettings>): void {
+  const runtime = new SuperAgentRuntime(ctx, config ?? {})
+  runtime.start()
+  ctx.effect(() => () => {
+    runtime.stop()
+  }, 'dsh-superagent: runtime')
+
+  ctx.inject(['connection'], (connCtx) => {
+    registerPanelRpc(connCtx, runtime)
+  })
+}
