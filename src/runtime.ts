@@ -15,7 +15,13 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import { DEFAULT_ORCHESTRATOR_COMBO, DEFAULT_ORCHESTRATOR_PROVIDER, normalizeOrchestratorCombo, resolveSettings } from './config.ts'
+import {
+  DEFAULT_ORCHESTRATOR_COMBO,
+  DEFAULT_ORCHESTRATOR_PROVIDER,
+  DEFAULT_WORKSPACE_CONCURRENCY,
+  normalizeOrchestratorCombo,
+  resolveSettings,
+} from './config.ts'
 import { DecisionClient } from './decision.ts'
 import { QuestionQueue } from './question-queue.ts'
 import { isQuestionOpen, sortQuestions, SuperAgentStore } from './store.ts'
@@ -56,6 +62,8 @@ export class SuperAgentRuntime {
   readonly decision: DecisionClient
   readonly questions: QuestionQueue
   private routerBound = new WeakSet<Agent>()
+  private lastRouterReply = ''
+  private draining = false
   private disposers: Array<() => void> = []
 
   constructor(ctx: Context, initialConfig: Partial<SuperAgentSettings>) {
@@ -73,7 +81,7 @@ export class SuperAgentRuntime {
         const creds = this.ctx.get('credentials') as { resolve?(r: string): Promise<string | undefined> } | undefined
         return creds?.resolve?.(ref)
       },
-      smallLlm: async ({ provider, model, prompt, signal }) => {
+      smallLlm: async ({ provider, model, prompt, reasoningEffort, signal }) => {
         const llm = this.ctx.get('llm') as {
           generate?(opts: Record<string, unknown>): Promise<{ text?: string }>
           stream?(opts: Record<string, unknown>): AsyncIterable<{ type?: string; text?: string; delta?: string }>
@@ -85,6 +93,7 @@ export class SuperAgentRuntime {
             provider,
             model,
             messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+            ...(reasoningEffort ? { reasoningEffort: ReasoningEffortId(reasoningEffort) } : {}),
             signal,
           })) {
             if (chunk.type === 'text-delta') out += chunk.text ?? chunk.delta ?? ''
@@ -101,6 +110,9 @@ export class SuperAgentRuntime {
       telemetry: this.telemetry,
       onRequestRouterTriage: (q) => { void this.promptRouterForQuestion(q) },
       deliverContinuedAnswer: (q, ans) => this.deliverContinuedAnswer(q, ans),
+      onSessionPendingChange: (_sid, pending) => {
+        if (pending) void this.drainQueuedSessions()
+      },
     })
   }
 
@@ -126,6 +138,20 @@ export class SuperAgentRuntime {
     if (recovered > 0) {
       this.ctx.logger?.info?.(`dsh-superagent: recovered ${recovered} pending question(s) from disk`)
     }
+    const now = Date.now()
+    let settledRouting = 0
+    for (const req of this.store.data.requests) {
+      if (req.state === 'routing' && req.dispatchIds.length === 0 && !req.attachedSessionId) {
+        req.state = 'done'
+        req.completedAt = now
+        req.updatedAt = now
+        req.routerNote = req.routerNote || '重启前路由未完成，已自动收尾'
+        settledRouting++
+      }
+    }
+    if (settledRouting > 0) {
+      this.store.save()
+    }
     this.disposers.push(this.questions.install(this.ctx))
     this.installHostListeners()
   }
@@ -144,8 +170,37 @@ export class SuperAgentRuntime {
       if (!agent || !status) return
       const sid = String(agent.id)
       if (sid === this.store.data.runtime.routerSessionId) {
-        if (status === 'idle' && !this.store.data.runtime.paused && this.store.data.runtime.routerState !== 'paused') {
-          this.store.data.runtime.routerState = 'idle'
+        if (status === 'idle') {
+          if (!this.store.data.runtime.paused && this.store.data.runtime.routerState !== 'paused') {
+            this.store.data.runtime.routerState = 'idle'
+          }
+          const now = Date.now()
+          const stranded = this.store.data.requests.filter(
+            r => r.state === 'routing' && r.dispatchIds.length === 0 && !r.attachedSessionId,
+          )
+          if (stranded.length > 0) {
+            const replyText = this.lastRouterReply.trim()
+            const note = replyText
+              ? redactText(replyText.replace(/\s+/g, ' '), 120)
+              : 'Router 已直接回复（未新建 Worker）'
+            const inboxBody = redactText(replyText || '已处理，无需新建 Worker', 300)
+            for (const req of stranded) {
+              req.state = 'done'
+              req.completedAt = now
+              req.updatedAt = now
+              if (replyText) req.routerReply = replyText
+              req.routerNote = note
+              this.store.pushInbox({
+                id: newId('inbox'),
+                kind: 'reply',
+                title: '💬 Router 回复',
+                body: inboxBody,
+                requestId: req.id,
+                createdAt: now,
+              })
+            }
+          }
+          this.lastRouterReply = ''
           this.store.save()
         }
         return
@@ -153,6 +208,7 @@ export class SuperAgentRuntime {
       const managed = this.store.getSession(sid)
       if (!managed) return
       const now = Date.now()
+      let slotFreed = false
       if (status === 'running') {
         if (managed.state !== 'pending') {
           managed.state = 'running'
@@ -164,6 +220,7 @@ export class SuperAgentRuntime {
           managed.state = 'idle'
           managed.holdsSlot = false
           managed.endedAt = now
+          slotFreed = true
           this.telemetry.emit({
             event: 'session.ended',
             requestId: managed.requestId,
@@ -191,15 +248,27 @@ export class SuperAgentRuntime {
       }
       managed.updatedAt = now
       this.store.upsertSession(managed)
+      if (slotFreed) {
+        void this.drainQueuedSessions()
+      }
     }, { global: true })
     if (typeof statusDispose === 'function') this.disposers.push(statusDispose)
 
     const eventDispose = this.ctx.on('session/event', (session, event: SessionEvent) => {
       const sid = String(session.id)
+      const ev = event as unknown as { type: string; data?: Record<string, unknown> }
+      if (sid === this.store.data.runtime.routerSessionId) {
+        if (ev.type === 'assistant/message') {
+          const msg = ev.data?.message as { content?: Array<{ type: string; text?: string }> } | undefined
+          const text = msg?.content?.filter(b => b.type === 'text').map(b => b.text ?? '').join('\n').trim()
+          if (text) this.lastRouterReply = text
+        }
+        return
+      }
       const managed = this.store.getSession(sid)
       if (!managed) return
       const now = Date.now()
-      const ev = event as unknown as { type: string; data?: Record<string, unknown> }
+      let slotFreed = false
       if (ev.type === 'tool/call' && typeof ev.data?.name === 'string') {
         managed.currentTool = ev.data.name
         managed.updatedAt = now
@@ -215,9 +284,10 @@ export class SuperAgentRuntime {
       } else if (ev.type === 'assistant/message') {
         managed.turns++
         const msg = ev.data?.message as { content?: Array<{ type: string; text?: string }>; usage?: { inputTokens?: number; outputTokens?: number } } | undefined
-        if (msg?.usage) {
-          managed.inputTokens += Number(msg.usage.inputTokens ?? 0)
-          managed.outputTokens += Number(msg.usage.outputTokens ?? 0)
+        const usage = (ev.data?.usage ?? msg?.usage) as { inputTokens?: number; outputTokens?: number } | undefined
+        if (usage) {
+          managed.inputTokens += Number(usage.inputTokens ?? 0)
+          managed.outputTokens += Number(usage.outputTokens ?? 0)
         }
         const text = msg?.content?.filter(b => b.type === 'text').map(b => b.text ?? '').join(' ').trim()
         if (text) managed.lastSummary = redactText(text.replace(/\s+/g, ' '), 180)
@@ -237,6 +307,7 @@ export class SuperAgentRuntime {
           managed.state = 'failed'
           managed.holdsSlot = false
           managed.endedAt = now
+          slotFreed = true
           this.store.pushInbox({
             id: newId('inbox'),
             kind: 'worker_failed',
@@ -251,6 +322,9 @@ export class SuperAgentRuntime {
         managed.currentTool = undefined
         managed.updatedAt = now
         this.store.upsertSession(managed)
+        if (slotFreed) {
+          void this.drainQueuedSessions()
+        }
       }
     }, { global: true })
     if (typeof eventDispose === 'function') this.disposers.push(eventDispose)
@@ -307,6 +381,7 @@ export class SuperAgentRuntime {
           sessionId: created.sessionId,
           provider: this.settings.routerProvider,
           model: this.settings.routerModel,
+          ...(this.settings.routerEffort ? { reasoningEffort: ReasoningEffortId(this.settings.routerEffort) } : {}),
         })
       }
       resolved = await controller.resolveAgent(created.sessionId)
@@ -368,8 +443,48 @@ export class SuperAgentRuntime {
     )
 
     jsonTool(
+      'superagent_attach_session',
+      'Attach a follow-up, update, nudge, or clarification to an existing Worker session instead of creating a duplicate session. Steers running sessions or resumes idle ones in place.',
+      {
+        requestId: { type: 'string' },
+        sessionId: { type: 'string' },
+        message: { type: 'string' },
+        summary: { type: 'string' },
+      },
+      ['requestId', 'sessionId', 'message'],
+      async (args) => {
+        return await this.attachToSession({
+          requestId: String(args.requestId),
+          sessionId: String(args.sessionId),
+          message: String(args.message),
+          ...(typeof args.summary === 'string' ? { summary: args.summary } : {}),
+        })
+      },
+    )
+
+    jsonTool(
+      'superagent_resolve_request',
+      'Resolve a request directly without creating a Worker session. Use action="reply" for status inquiries/chat or action="stop" to stop an existing Worker session.',
+      {
+        requestId: { type: 'string' },
+        action: { type: 'string', enum: ['reply', 'stop'] },
+        message: { type: 'string' },
+        sessionId: { type: 'string' },
+      },
+      ['requestId', 'action', 'message'],
+      async (args) => {
+        return await this.resolveRequest({
+          requestId: String(args.requestId),
+          action: args.action === 'stop' ? 'stop' : 'reply',
+          message: String(args.message),
+          ...(typeof args.sessionId === 'string' ? { sessionId: args.sessionId } : {}),
+        })
+      },
+    )
+
+    jsonTool(
       'superagent_dispatch_task',
-      'Dispatch a structured Mandate to a target workspace Worker session (creates a new session or continues an existing one). Orchestrator is enabled by default.',
+      'Dispatch a genuinely new structured Mandate to a target workspace Worker session (Orchestrator enabled by default). For follow-ups/updates to an existing task, use superagent_attach_session instead.',
       {
         requestId: { type: 'string' },
         workspaceId: { type: 'string' },
@@ -520,24 +635,60 @@ export class SuperAgentRuntime {
       const router = await this.ensureRouterAgent()
       const targetHint = input.workspaceId
         ? `User explicitly selected workspaceId="${input.workspaceId}".`
-        : (triage?.targetWorkspaceId ? `Decision triage suggested workspaceId="${triage.targetWorkspaceId}" (confidence=${triage.confidence}).` : 'No workspace pre-selected; pick from superagent_list_workspaces.')
+        : (triage?.targetWorkspaceId ? `Decision triage suggested workspaceId="${triage.targetWorkspaceId}" (action=${triage.action ?? 'n/a'}, confidence=${triage.confidence ?? 'n/a'}).` : 'No workspace pre-selected; pick from the list below.')
       const orchHint = input.forceOrchestrator === false
         ? 'User toggled Orchestrator OFF for this request.'
         : 'Default: enable Orchestrator (useOrchestrator=true).'
+
+      const wsSummary = this.store.workspaceSnapshots().map(ws =>
+        `- ${ws.id} | ${ws.name} | slots=${ws.activeSessions}/${ws.maxConcurrency} | ${ws.paused ? 'PAUSED' : ws.state} | ${ws.description || ws.cwd}`,
+      ).join('\n') || '(none)'
+
+      const recentReqs = this.store.data.requests
+        .filter(r => r.id !== card.id)
+        .slice(-8)
+        .map(r => `- ${r.id} | ${r.state} | dispatches=${r.dispatchIds.length}${r.attachedSessionId ? ` attached=${r.attachedSessionId}` : ''} | ${redactText(r.text.replace(/\s+/g, ' '), 80)}`)
+        .join('\n') || '(none)'
+
+      const openQs = this.store.data.questions.filter(q => isQuestionOpen(q.state))
+      const recentSessions = this.store.data.sessions
+        .slice(-12)
+        .map(s => {
+          const qCount = openQs.filter(q => q.sessionId === s.id).length
+          return `- ${s.id} | ws=${s.workspaceId} | req=${s.requestId ?? '-'} | ${s.state}${s.phase ? ` (${s.phase})` : ''}${s.currentTool ? ` tool=${s.currentTool}` : ''} | turns=${s.turns} | openQ=${qCount} | "${s.title}" | ${s.lastSummary ? redactText(s.lastSummary, 80) : '-'}`
+        })
+        .join('\n') || '(none)'
+
+      const openQSummary = openQs
+        .slice(0, 8)
+        .map(q => `- ${q.id} | session=${q.sessionId} | ${redactText(q.items[0]?.question ?? '', 80)}`)
+        .join('\n') || '(none)'
+
       const prompt = [
         `New Request Card: id=${card.id}`,
         `Mode: ${card.mode}`,
         targetHint,
         orchHint,
+        `Workspaces:\n${wsSummary}`,
+        `Recent Requests:\n${recentReqs}`,
+        `Active & Recent Sessions:\n${recentSessions}`,
+        `Open Questions:\n${openQSummary}`,
         `User Request:\n${text}`,
-        'Action: Call superagent_list_workspaces (if needed) and superagent_dispatch_task with a clear Mandate. Remember: never ask for technical details; let the Worker decide autonomously.',
+        [
+          'Routing Rules (choose exactly one tool action):',
+          '1. Follow-up / update / nudge / "继续" / "为什么不继续" / tweak for an existing session above -> MUST call superagent_attach_session({ requestId, sessionId, message }). NEVER spawn a duplicate worker.',
+          '2. Status inquiry / casual question ("为啥都不动呢？", "进度怎样？") -> call superagent_resolve_request({ requestId, action: "reply", message }). NEVER spawn a worker.',
+          '3. Stop / cancel request -> call superagent_resolve_request({ requestId, action: "stop", sessionId, message }).',
+          '4. Genuinely new, unrelated task -> call superagent_dispatch_task({ requestId, workspaceId, title, mandate, mode: "new", ... }) with a concise Mandate (do not write a bloated implementation plan).',
+        ].join('\n'),
       ].join('\n\n')
+      this.lastRouterReply = ''
       await this.sendToAgent(router, prompt)
       card.routerNote = input.workspaceId
         ? `已投递给 Router → 目标 ${this.store.getWorkspace(input.workspaceId)?.name ?? input.workspaceId}`
         : (triage?.targetWorkspaceId
           ? `Decision 预分诊 → ${this.store.getWorkspace(triage.targetWorkspaceId)?.name ?? triage.targetWorkspaceId}，Router 正在转化派单`
-          : 'Router 正在解析并选择目标 Workspace')
+          : 'Router 正在解析上下文并决定路由')
       this.store.save()
     } catch (error) {
       // Fallback: if user explicitly picked a workspace, dispatch directly so input is never wasted.
@@ -564,6 +715,174 @@ export class SuperAgentRuntime {
     return card
   }
 
+  /** Attach a follow-up update or nudge to an existing managed Worker session. */
+  async attachToSession(params: {
+    requestId: string
+    sessionId: string
+    message: string
+    summary?: string
+  }): Promise<Record<string, unknown>> {
+    const session = this.store.getSession(params.sessionId)
+    if (!session) return { ok: false, error: `Session ${params.sessionId} not found` }
+
+    const ws = this.store.getWorkspace(session.workspaceId)
+    const wsName = ws?.name ?? session.workspaceId
+    const now = Date.now()
+    const req = this.store.data.requests.find(r => r.id === params.requestId)
+    if (req) {
+      req.attachedSessionId = session.id
+      req.attachedToRequestId = session.requestId
+      req.updatedAt = now
+    }
+
+    const dispatchId = newId('dsp')
+    const dispatch = this.store.addDispatch({
+      id: dispatchId,
+      requestId: params.requestId,
+      workspaceId: session.workspaceId,
+      sessionId: session.id,
+      mode: 'continue',
+      mandate: params.message,
+      useOrchestrator: session.orchestratorEnabled,
+      modelLabel: session.modelLabel ?? 'default',
+      createdAt: now,
+    })
+
+    const openQuestions = this.store.data.questions.filter(q => q.sessionId === session.id && isQuestionOpen(q.state))
+    if (session.state === 'pending' || openQuestions.length > 0) {
+      if (req) {
+        req.state = 'attention'
+        req.routerNote = `已关联 ${wsName} (${session.title}) · 该会话正在等待人工答复提问`
+        req.updatedAt = now
+      }
+      this.store.pushInbox({
+        id: newId('inbox'),
+        kind: 'update',
+        title: `↻ ${wsName} · ${session.title}`,
+        body: redactText(`会话正在等待提问队列答复（${openQuestions.length} 个未决问题），暂不重复插话。${params.summary || params.message}`, 240),
+        requestId: params.requestId,
+        workspaceId: session.workspaceId,
+        sessionId: session.id,
+        createdAt: now,
+      })
+      this.store.data.runtime.routerState = 'idle'
+      this.store.save()
+      return { ok: true, dispatch, waitingForHumanQuestion: true, openQuestions }
+    }
+
+    const followUpPrompt = `[Follow-up Update]\n${params.message}`
+    let queued = false
+    if (session.state === 'running' || session.state === 'starting') {
+      await this.steerSession(session.id, followUpPrompt)
+      if (req) {
+        req.routerNote = `已追加插话至运行中会话 ${wsName} (${session.title})`
+      }
+    } else {
+      const activeSlots = this.store.activeSlotCount()
+      const wsActive = this.store.data.sessions.filter(
+        s => s.workspaceId === session.workspaceId && s.holdsSlot && (s.state === 'running' || s.state === 'starting'),
+      ).length
+      const hasSlot = !this.store.data.runtime.paused
+        && !ws?.paused
+        && activeSlots < this.settings.maxConcurrentWorkers
+        && wsActive < Math.max(1, ws?.maxConcurrency ?? DEFAULT_WORKSPACE_CONCURRENCY)
+
+      if (hasSlot) {
+        session.state = 'starting'
+        session.holdsSlot = true
+        session.endedAt = undefined
+        session.pendingPrompt = undefined
+        session.updatedAt = now
+        this.store.upsertSession(session)
+        const controller = this.ctx.get('sessionController')
+        if (controller) {
+          const resolved = await controller.resolveAgent(session.id as SessionId)
+          if (!('error' in resolved)) {
+            await this.sendToAgent(resolved.agent, followUpPrompt, 'queue')
+          }
+        }
+        if (req) {
+          req.routerNote = `已续跑原会话 ${wsName} (${session.title})`
+        }
+        this.telemetry.emit({
+          event: 'slot.acquired',
+          requestId: params.requestId,
+          dispatchId,
+          workerId: session.workspaceId,
+          sessionId: session.id,
+        })
+      } else {
+        queued = true
+        session.state = 'queued'
+        session.holdsSlot = false
+        session.pendingPrompt = followUpPrompt
+        session.updatedAt = now
+        this.store.upsertSession(session)
+        if (req) {
+          req.routerNote = `已关联 ${wsName} (${session.title}) · 槽位已满，排队等待续跑`
+        }
+      }
+    }
+
+    this.store.pushInbox({
+      id: newId('inbox'),
+      kind: 'update',
+      title: `↻ ${wsName} · ${session.title}`,
+      body: redactText(params.summary || params.message, 240),
+      requestId: params.requestId,
+      workspaceId: session.workspaceId,
+      sessionId: session.id,
+      createdAt: now,
+    })
+
+    this.telemetry.emit({
+      event: 'router.attached',
+      requestId: params.requestId,
+      dispatchId,
+      workerId: session.workspaceId,
+      sessionId: session.id,
+      data: { queued },
+    })
+
+    this.store.data.runtime.routerState = 'idle'
+    this.store.recomputeRollups()
+    this.store.save()
+    return { ok: true, dispatch, sessionId: session.id, attached: true, queued }
+  }
+
+  /** Directly resolve a request card via Router reply or session stop without spawning a worker. */
+  async resolveRequest(params: {
+    requestId: string
+    action: 'reply' | 'stop'
+    message: string
+    sessionId?: string
+  }): Promise<Record<string, unknown>> {
+    const now = Date.now()
+    if (params.action === 'stop' && params.sessionId) {
+      await this.stopSession(params.sessionId)
+    }
+    const req = this.store.data.requests.find(r => r.id === params.requestId)
+    if (req) {
+      req.state = 'done'
+      req.completedAt = now
+      req.updatedAt = now
+      req.routerReply = params.message
+      req.routerNote = redactText(params.message.replace(/\s+/g, ' '), 120)
+    }
+    this.store.pushInbox({
+      id: newId('inbox'),
+      kind: 'reply',
+      title: params.action === 'stop' ? '■ 已停止任务' : '💬 Router 回复',
+      body: redactText(params.message, 300),
+      requestId: params.requestId,
+      ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+      createdAt: now,
+    })
+    this.store.data.runtime.routerState = 'idle'
+    this.store.save()
+    return { ok: true, action: params.action }
+  }
+
   /** Create or continue a managed Worker session and send the Mandate. */
   async dispatchTask(params: {
     requestId: string
@@ -574,6 +893,15 @@ export class SuperAgentRuntime {
     sessionId?: string
     useOrchestrator?: boolean
   }): Promise<Record<string, unknown>> {
+    if (params.mode === 'continue' && params.sessionId && this.store.getSession(params.sessionId)) {
+      return await this.attachToSession({
+        requestId: params.requestId,
+        sessionId: params.sessionId,
+        message: params.mandate,
+        summary: params.title,
+      })
+    }
+
     const ws = this.store.getWorkspace(params.workspaceId)
     if (!ws) return { ok: false, error: `Workspace ${params.workspaceId} not found` }
 
@@ -586,7 +914,10 @@ export class SuperAgentRuntime {
     const now = Date.now()
     const activeSlots = this.store.activeSlotCount()
     const wsActive = this.store.data.sessions.filter(s => s.workspaceId === ws.id && s.holdsSlot && (s.state === 'running' || s.state === 'starting')).length
-    const hasSlot = activeSlots < this.settings.maxConcurrentWorkers && wsActive < Math.max(1, ws.maxConcurrency)
+    const hasSlot = !this.store.data.runtime.paused
+      && !ws.paused
+      && activeSlots < this.settings.maxConcurrentWorkers
+      && wsActive < Math.max(1, ws.maxConcurrency)
 
     let sessionId: string
     if (params.mode === 'continue' && params.sessionId) {
@@ -615,6 +946,7 @@ export class SuperAgentRuntime {
             sessionId: created.sessionId,
             provider: this.settings.workerProvider,
             model: this.settings.workerModel,
+            ...(this.settings.workerEffort ? { reasoningEffort: ReasoningEffortId(this.settings.workerEffort) } : {}),
           })
         } catch {
           // Host may reject the configured worker model; continue on default model.
@@ -640,9 +972,18 @@ export class SuperAgentRuntime {
       createdAt: now,
     })
 
+    const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}\n\n# Mandate\n${params.mandate}`
     const existing = this.store.getSession(sessionId)
     const managed: ManagedSession = existing
-      ? { ...existing, requestId: params.requestId, dispatchId, state: hasSlot ? 'starting' : 'queued', holdsSlot: hasSlot, updatedAt: now }
+      ? {
+        ...existing,
+        requestId: params.requestId,
+        dispatchId,
+        state: hasSlot ? 'starting' : 'queued',
+        holdsSlot: hasSlot,
+        ...(hasSlot ? { pendingPrompt: undefined } : { pendingPrompt: fullPrompt }),
+        updatedAt: now,
+      }
       : {
         id: sessionId,
         workspaceId: ws.id,
@@ -657,6 +998,7 @@ export class SuperAgentRuntime {
         outputTokens: 0,
         pendingQuestionCount: 0,
         holdsSlot: hasSlot,
+        ...(hasSlot ? {} : { pendingPrompt: fullPrompt }),
         createdAt: now,
         updatedAt: now,
       }
@@ -664,7 +1006,9 @@ export class SuperAgentRuntime {
 
     const req = this.store.data.requests.find(r => r.id === params.requestId)
     if (req) {
-      req.routerNote = `已派发至 ${ws.name} (${managed.title})${useOrchestrator ? ' · Orchestrator' : ''}`
+      req.routerNote = hasSlot
+        ? `已派发至 ${ws.name} (${managed.title})${useOrchestrator ? ' · Orchestrator' : ''}`
+        : `已入队 ${ws.name} (${managed.title}) · 等待空闲槽位`
       req.updatedAt = now
     }
     this.store.pushInbox({
@@ -694,6 +1038,17 @@ export class SuperAgentRuntime {
         workerId: ws.id,
         sessionId,
       })
+      const resolved = await controller.resolveAgent(sessionId as SessionId)
+      if (!('error' in resolved)) {
+        await this.sendToAgent(resolved.agent, fullPrompt)
+        this.telemetry.emit({
+          event: 'session.started',
+          requestId: params.requestId,
+          dispatchId,
+          workerId: ws.id,
+          sessionId,
+        })
+      }
     } else {
       this.telemetry.emit({
         event: 'worker.saturated',
@@ -703,22 +1058,70 @@ export class SuperAgentRuntime {
       })
     }
 
-    const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}\n\n# Mandate\n${params.mandate}`
-    const resolved = await controller.resolveAgent(sessionId as SessionId)
-    if (!('error' in resolved)) {
-      await this.sendToAgent(resolved.agent, fullPrompt)
-      this.telemetry.emit({
-        event: 'session.started',
-        requestId: params.requestId,
-        dispatchId,
-        workerId: ws.id,
-        sessionId,
-      })
-    }
-
     this.store.data.runtime.routerState = 'idle'
     this.store.save()
     return { ok: true, dispatch, sessionId, queued: !hasSlot }
+  }
+
+  /** Start queued sessions in FIFO order as concurrency slots become available. */
+  async drainQueuedSessions(): Promise<number> {
+    if (this.draining || this.store.data.runtime.paused) return 0
+    this.draining = true
+    let started = 0
+    try {
+      const controller = this.ctx.get('sessionController')
+      if (!controller) return 0
+      const queued = this.store.data.sessions
+        .filter(s => s.state === 'queued' && !!s.pendingPrompt)
+        .sort((a, b) => a.createdAt - b.createdAt)
+      for (const s of queued) {
+        const ws = this.store.getWorkspace(s.workspaceId)
+        if (!ws || ws.paused) continue
+        const activeSlots = this.store.activeSlotCount()
+        if (activeSlots >= this.settings.maxConcurrentWorkers) break
+        const wsActive = this.store.data.sessions.filter(
+          item => item.workspaceId === ws.id && item.holdsSlot && (item.state === 'running' || item.state === 'starting'),
+        ).length
+        if (wsActive >= Math.max(1, ws.maxConcurrency)) continue
+
+        const prompt = s.pendingPrompt
+        if (!prompt) continue
+        s.state = 'starting'
+        s.holdsSlot = true
+        s.pendingPrompt = undefined
+        s.updatedAt = Date.now()
+        this.store.upsertSession(s)
+
+        const resolved = await controller.resolveAgent(s.id as SessionId)
+        if (!('error' in resolved)) {
+          await this.sendToAgent(resolved.agent, prompt, 'queue')
+          this.telemetry.emit({
+            event: 'slot.acquired',
+            requestId: s.requestId,
+            dispatchId: s.dispatchId,
+            workerId: s.workspaceId,
+            sessionId: s.id,
+          })
+          this.telemetry.emit({
+            event: 'session.started',
+            requestId: s.requestId,
+            dispatchId: s.dispatchId,
+            workerId: s.workspaceId,
+            sessionId: s.id,
+          })
+          started++
+        } else {
+          s.state = 'failed'
+          s.holdsSlot = false
+          s.error = 'Failed to resolve queued session agent'
+          s.updatedAt = Date.now()
+          this.store.upsertSession(s)
+        }
+      }
+    } finally {
+      this.draining = false
+    }
+    return started
   }
 
   async steerSession(sessionId: string, message: string): Promise<void> {
@@ -738,9 +1141,11 @@ export class SuperAgentRuntime {
     if (managed) {
       managed.state = 'aborted'
       managed.holdsSlot = false
+      managed.pendingPrompt = undefined
       managed.endedAt = Date.now()
       managed.updatedAt = Date.now()
       this.store.upsertSession(managed)
+      void this.drainQueuedSessions()
     }
   }
 
@@ -765,7 +1170,7 @@ export class SuperAgentRuntime {
         tags: [],
         defaultOrchestrator: this.settings.defaultWorkerOrchestrator,
         orchestratorCombo: this.settings.defaultOrchestratorCombo,
-        maxConcurrency: 2,
+        maxConcurrency: DEFAULT_WORKSPACE_CONCURRENCY,
         createdAt: now,
         updatedAt: now,
       })
@@ -844,6 +1249,7 @@ export class SuperAgentRuntime {
         sessionId: rid as SessionId,
         provider: this.settings.routerProvider,
         model: this.settings.routerModel,
+        ...(this.settings.routerEffort ? { reasoningEffort: ReasoningEffortId(this.settings.routerEffort) } : {}),
       })
     } catch {
       // Non-fatal if host rejects the model selection.
@@ -854,6 +1260,12 @@ export class SuperAgentRuntime {
     const llm = this.ctx.get('llm') as {
       listProviders?(): readonly { id: string; name?: string }[]
       listModels?(provider: string): Promise<readonly { id: string; name?: string }[]>
+      resolveModelInfo?(provider: string, model: string): Promise<{
+        reasoning?: {
+          efforts?: readonly { id: string; name?: string }[]
+          defaultEffort?: string
+        }
+      }>
     } | undefined
     if (typeof llm?.listProviders !== 'function') return []
     let providers: readonly { id: string; name?: string }[] = []
@@ -863,13 +1275,30 @@ export class SuperAgentRuntime {
       return []
     }
     return await Promise.all(providers.map(async (p): Promise<LlmCatalogProvider> => {
-      const models = typeof llm.listModels === 'function'
+      const listed = typeof llm.listModels === 'function'
         ? await llm.listModels(p.id).catch(() => [])
         : []
+      const models = await Promise.all(listed.map(async (m) => {
+        if (typeof llm.resolveModelInfo !== 'function') {
+          return { id: m.id, name: m.name || m.id }
+        }
+        const info = await llm.resolveModelInfo(p.id, m.id).catch(() => undefined)
+        const efforts = (info?.reasoning?.efforts ?? []).map(e => ({
+          id: String(e.id),
+          name: e.name || String(e.id),
+        }))
+        const defaultEffort = info?.reasoning?.defaultEffort ? String(info.reasoning.defaultEffort) : ''
+        return {
+          id: m.id,
+          name: m.name || m.id,
+          efforts,
+          defaultEffort,
+        }
+      }))
       return {
         id: p.id,
         name: p.name || p.id,
-        models: models.map(m => ({ id: m.id, name: m.name || m.id })),
+        models,
       }
     }))
   }
@@ -913,8 +1342,8 @@ export class SuperAgentRuntime {
     try {
       if (!this.store.data.runtime.routerSessionId) return
       const router = await this.ensureRouterAgent()
-      const msg = `[Worker Finished] workspace=${session.workspaceId} session=${session.id} title="${session.title}" state=${session.state} summary=${session.lastSummary ?? 'done'}`
-      await this.sendToAgent(router, msg, 'steer')
+      const msg = `[Internal Worker Notice — Do NOT dispatch a new worker unless an explicit user request requires it] workspace=${session.workspaceId} session=${session.id} title="${session.title}" state=${session.state} summary=${session.lastSummary ?? 'done'}`
+      await this.sendToAgent(router, msg, 'queue')
     } catch {
       // Non-fatal notification.
     }

@@ -102,7 +102,7 @@ export function deriveRequestState(
   questions: readonly QueuedQuestion[],
 ): RequestState {
   if (request.state === 'cancelled') return 'cancelled'
-  const linked = sessions.filter(s => s.requestId === request.id)
+  const linked = sessions.filter(s => s.requestId === request.id || request.attachedSessionId === s.id)
   if (linked.length === 0) return request.state
   const openQ = questions.some(q => (q.requestId === request.id || linked.some(s => s.id === q.sessionId)) && isQuestionOpen(q.state))
   if (openQ || linked.some(s => s.state === 'pending')) return 'attention'

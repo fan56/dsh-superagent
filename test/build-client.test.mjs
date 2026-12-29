@@ -37,6 +37,8 @@ test('lib/client.js loads as classic script and registers sidebar + main slots',
       useState: (v) => [v, () => {}],
       useEffect: () => {},
       useCallback: (fn) => fn,
+      useRef: (v) => ({ current: v }),
+      useMemo: (fn) => fn(),
     }
   })
 
@@ -70,6 +72,15 @@ test('lib/client.js loads as classic script and registers sidebar + main slots',
   assert.equal(code.includes('跟随宿主默认'), true)
   assert.equal(code.includes('超时阈值（秒）'), true)
   assert.equal(code.includes('Router 预筛超时（秒'), true)
+  assert.equal(code.includes('sa-links-svg'), true)
+  assert.equal(code.includes('sa-drawer'), true)
+  assert.equal(code.includes('sa-divider-v'), true)
+  assert.equal(code.includes('sa-inline-num'), true)
+  assert.equal(code.includes('routerEffort'), true)
+  assert.equal(code.includes('workerEffort'), true)
+  assert.equal(code.includes('decisionEffort'), true)
+  assert.equal(code.includes('Thinking'), true)
+  assert.equal(code.includes('saFlowDash'), true)
   assert.equal(code.includes('（ms'), false)
   assert.equal(code.includes('超时阈值（ms）'), false)
   assert.equal(/volvo/i.test(code), false)

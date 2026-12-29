@@ -62,12 +62,12 @@ void (function dshSuperAgentClient() {
     .sa-mono { font-family: var(--sa-mono); font-variant-numeric: tabular-nums; }
     .sa-num { font-variant-numeric: tabular-nums; }
 
-    /* Top header bar — Electron drag region & macOS top clearance */
+    /* Top header bar — tabs on left next to SuperAgent with divider; right side stays open drag region */
     .sa-topbar {
-      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      display: flex; align-items: center; justify-content: flex-start; gap: 12px;
       min-height: max(52px, var(--dsh-frame-top-clearance, 52px));
       padding: 0 22px; border-bottom: 1px solid var(--sa-border); background: var(--sa-surface);
-      flex-shrink: 0; flex-wrap: wrap;
+      flex-shrink: 0; flex-wrap: nowrap; overflow-x: auto;
       -webkit-app-region: drag; user-select: none;
     }
     .sa-topbar button, .sa-topbar a, .sa-topbar nav, .sa-topbar input, .sa-topbar select, .sa-topbar .sa-no-drag {
@@ -154,14 +154,35 @@ void (function dshSuperAgentClient() {
 
     /* Main body */
     .sa-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--sa-bg); }
+    .sa-flow-wrap {
+      position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+    }
+    .sa-links-svg {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; z-index: 3; overflow: visible;
+    }
+    @keyframes saFlowDash {
+      from { stroke-dashoffset: 24; }
+      to { stroke-dashoffset: 0; }
+    }
+    .sa-edge-flow {
+      stroke-dasharray: 6 6;
+      animation: saFlowDash 0.9s linear infinite;
+    }
+    .sa-edge-attn {
+      stroke-dasharray: 4 4;
+      animation: saFlowDash 1.4s linear infinite;
+    }
     .sa-flow {
+      position: relative; z-index: 1;
       flex: 1; min-height: 0; display: grid;
-      grid-template-columns: minmax(256px, 0.9fr) minmax(320px, 1.15fr) minmax(360px, 1.4fr);
+      grid-template-columns: minmax(248px, 0.92fr) minmax(290px, 1.08fr) minmax(330px, 1.32fr);
       gap: 1px; background: var(--sa-border); overflow: hidden;
     }
     @media (max-width: 980px) {
       .sa-flow { grid-template-columns: 1fr; overflow-y: auto; }
       .sa-col { min-height: 240px; }
+      .sa-links-svg { display: none; }
     }
     .sa-col {
       display: flex; flex-direction: column; min-height: 0;
@@ -169,8 +190,8 @@ void (function dshSuperAgentClient() {
     }
     .sa-col-hd {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      height: 46px; padding: 0 20px; border-bottom: 1px solid var(--sa-border);
-      background: var(--sa-surface); flex-shrink: 0;
+      height: 44px; padding: 0 18px; border-bottom: 1px solid var(--sa-border);
+      background: var(--sa-surface); flex-shrink: 0; position: relative; z-index: 4;
     }
     .sa-col-title {
       display: inline-flex; align-items: center; gap: 8px;
@@ -180,46 +201,112 @@ void (function dshSuperAgentClient() {
       font-family: var(--sa-mono); font-size: 11px; color: var(--sa-muted);
     }
     .sa-col-scroll {
-      flex: 1; overflow-y: auto; padding: 14px 16px;
-      display: flex; flex-direction: column; gap: 10px; background: var(--sa-bg);
+      flex: 1; overflow-y: auto; padding: 12px 16px;
+      display: flex; flex-direction: column; gap: 8px; background: var(--sa-bg);
     }
 
-    /* Cards — flex-shrink: 0 prevents clipping on short viewports */
+    /* Cards — compact slogan + status layout; click opens full detail drawer */
     .sa-card {
-      flex-shrink: 0;
+      flex-shrink: 0; position: relative; z-index: 2;
       border: 1px solid var(--sa-border); background: var(--sa-surface);
-      border-radius: var(--sa-r-card); padding: 13px 15px;
+      border-radius: var(--sa-r-card); padding: 10px 12px;
       transition: border-color 150ms var(--sa-ease), background 150ms var(--sa-ease), opacity 150ms var(--sa-ease);
       cursor: pointer;
     }
+    .sa-card-compact { padding: 9px 12px; }
     .sa-card:hover { border-color: var(--sa-border-strong); }
     .sa-card.selected {
       border-color: var(--sa-accent);
       box-shadow: inset 0 0 0 1px var(--sa-accent);
       background: color-mix(in srgb, var(--sa-accent-soft) 45%, var(--sa-surface));
     }
-    .sa-card.dimmed { opacity: 0.36; }
+    .sa-card.dimmed { opacity: 0.34; }
     .sa-card.attention { border-color: var(--sa-border); border-left: 3px solid var(--sa-warn-fg); }
     .sa-card.attention.p0 { border-left: 3px solid var(--sa-err-fg); }
     .sa-card-hd {
-      display: flex; align-items: flex-start; justify-content: space-between;
-      gap: 10px; margin-bottom: 5px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; margin-bottom: 4px;
     }
     .sa-card-title {
-      font-weight: 600; font-size: 13px; color: var(--sa-fg);
-      display: inline-flex; align-items: center; gap: 7px; min-width: 0;
-      word-break: break-word; letter-spacing: -0.01em;
+      font-weight: 600; font-size: 12.5px; color: var(--sa-fg);
+      display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1;
+      letter-spacing: -0.01em;
     }
-    .sa-card-body { font-size: 12.5px; color: var(--sa-fg-2); margin: 4px 0 8px; word-break: break-word; line-height: 1.55; }
-    .sa-card-meta {
+    .sa-ellipsis {
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+    }
+    .sa-card-body { font-size: 12px; color: var(--sa-fg-2); margin: 3px 0 6px; word-break: break-word; line-height: 1.5; }
+    .sa-card-sub {
       font-size: 11.5px; color: var(--sa-muted);
-      display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
-      font-variant-numeric: tabular-nums;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      line-height: 1.4;
     }
-    .sa-card-meta-item { display: inline-flex; align-items: center; gap: 3px; }
+    .sa-card-meta {
+      font-size: 11px; color: var(--sa-muted);
+      display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+      font-variant-numeric: tabular-nums; min-width: 0;
+    }
+    .sa-card-meta-wrap { flex-wrap: wrap; }
+    .sa-card-meta-item { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+    .sa-card-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px;
+    }
     .sa-note-line {
-      margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--sa-border);
-      font-size: 11.5px; color: var(--sa-accent); font-weight: 500;
+      margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--sa-border);
+      font-size: 11px; color: var(--sa-accent); font-weight: 500;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .sa-mini-btn {
+      appearance: none; border: 1px solid var(--sa-border); background: var(--sa-surface-2);
+      color: var(--sa-fg-2); border-radius: var(--sa-r-sm); height: 22px; padding: 0 7px;
+      font-family: inherit; font-size: 11px; font-weight: 500; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex-shrink: 0;
+      transition: background 140ms var(--sa-ease), color 140ms var(--sa-ease), border-color 140ms var(--sa-ease);
+    }
+    .sa-mini-btn:hover { border-color: var(--sa-border-strong); color: var(--sa-fg); background: var(--sa-surface-hover); }
+    .sa-mini-btn.accent { color: var(--sa-accent); border-color: color-mix(in srgb, var(--sa-accent) 30%, transparent); background: var(--sa-accent-soft); }
+    .sa-mini-btn.danger { color: var(--sa-err-fg); border-color: color-mix(in srgb, var(--sa-err-fg) 30%, transparent); background: var(--sa-err-bg); }
+    .sa-inline-num { width: 64px; height: 28px; padding: 0 7px; font-size: 12px; text-align: center; }
+
+    /* Detail slide-over drawer */
+    .sa-drawer-backdrop {
+      position: fixed; inset: 0; z-index: 30;
+      background: rgba(12, 18, 24, 0.24);
+      display: flex; justify-content: flex-end;
+    }
+    body[data-ds-dark-theme] .sa-drawer-backdrop,
+    .sa-root.sa-dark .sa-drawer-backdrop {
+      background: rgba(0, 0, 0, 0.45);
+    }
+    .sa-drawer {
+      width: min(460px, 92vw); height: 100%;
+      background: var(--sa-surface); border-left: 1px solid var(--sa-border);
+      display: flex; flex-direction: column; overflow: hidden;
+      box-shadow: -8px 0 28px rgba(12, 18, 24, 0.12);
+    }
+    .sa-drawer-hd {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 14px 18px; border-bottom: 1px solid var(--sa-border); flex-shrink: 0;
+    }
+    .sa-drawer-title {
+      font-size: 14px; font-weight: 600; color: var(--sa-fg);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .sa-drawer-body {
+      flex: 1; overflow-y: auto; padding: 16px 18px;
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .sa-drawer-block {
+      display: flex; flex-direction: column; gap: 6px;
+      padding: 11px 13px; border-radius: var(--sa-r-lg);
+      background: var(--sa-surface-2); border: 1px solid var(--sa-border);
+    }
+    .sa-drawer-label {
+      font-size: 11px; font-weight: 600; color: var(--sa-muted); letter-spacing: 0.02em;
+    }
+    .sa-drawer-text {
+      font-size: 12.5px; color: var(--sa-fg); line-height: 1.6;
+      white-space: pre-wrap; word-break: break-word;
     }
 
     /* Workspace group — matches dsh-orchestrator S.section */
@@ -570,6 +657,15 @@ void (function dshSuperAgentClient() {
     return ''
   }
 
+  function sloganOf(raw: any, max = 46): string {
+    const s = String(raw ?? '')
+      .replace(/[#*_`>~]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!s) return '未命名任务'
+    return s.length > max ? `${s.slice(0, max)}…` : s
+  }
+
   function stateLabel(state: string): string {
     const map: Record<string, string> = {
       idle: '空闲', queued: '排队', routing: '路由中', triaging: '分诊中',
@@ -582,6 +678,20 @@ void (function dshSuperAgentClient() {
       summarizing: '汇总中', cancelled: '已取消',
     }
     return map[state] ?? state
+  }
+
+  function inboxKindLabel(kind: string): string {
+    const map: Record<string, string> = {
+      transform: '派单',
+      update: '追加',
+      reply: '回复',
+      question_auto: '代答',
+      question_escalated: '升级',
+      worker_done: '完成',
+      worker_failed: '异常',
+      clarify: '澄清',
+    }
+    return map[kind] ?? kind
   }
 
   function isOpenQuestion(q: any): boolean {
@@ -633,7 +743,7 @@ void (function dshSuperAgentClient() {
     factory(require: (spec: string) => any) {
       const React = require('react')
       const h = React.createElement
-      const { useState, useEffect, useCallback } = React
+      const { useState, useEffect, useCallback, useRef } = React
 
       /* Uniform 1.5px geometric SVG icons */
       function Icon(size: number, children: any[]) {
@@ -810,15 +920,23 @@ void (function dshSuperAgentClient() {
         const [toast, setToast] = useState('')
         const [isDark, setIsDark] = useState(() => detectDark())
         const [selectedReqId, setSelectedReqId] = useState('')
+        const [hoveredReqId, setHoveredReqId] = useState('')
+        const [detailTarget, setDetailTarget] = useState(null as null | { kind: 'request' | 'inbox' | 'session'; id: string })
+        const [links, setLinks] = useState([] as any[])
         const [composerText, setComposerText] = useState('')
         const [composerWs, setComposerWs] = useState('')
         const [composerOrch, setComposerOrch] = useState(true)
         const [composerMode, setComposerMode] = useState('fast')
         const [sending, setSending] = useState(false)
         const [steerDraft, setSteerDraft] = useState({})
-        const [steerOpen, setSteerOpen] = useState('')
-        const [wsForm, setWsForm] = useState({ name: '', cwd: '', description: '', maxConcurrency: 2, defaultOrchestrator: true, orchestratorCombo: '' })
+        const [wsConcDraft, setWsConcDraft] = useState({} as Record<string, string>)
+        const [wsForm, setWsForm] = useState({ name: '', cwd: '', description: '', maxConcurrency: 10, defaultOrchestrator: true, orchestratorCombo: '' })
         const [windowDays, setWindowDays] = useState(7)
+
+        const flowWrapRef = useRef(null as any)
+        const col1Ref = useRef(null as any)
+        const col2Ref = useRef(null as any)
+        const col3Ref = useRef(null as any)
 
         const notify = useCallback((msg: string) => {
           setToast(msg)
@@ -917,7 +1035,6 @@ void (function dshSuperAgentClient() {
             const res = await callApi(connection, 'session/steer', { sessionId, message: msg })
             setSnap(res.snapshot)
             setSteerDraft({ ...steerDraft, [sessionId]: '' })
-            setSteerOpen('')
             notify('已发送插话')
           } catch (e: any) {
             setError(e?.message || '插话失败')
@@ -971,7 +1088,7 @@ void (function dshSuperAgentClient() {
           }
           const ok = await upsertWorkspace(wsForm)
           if (ok) {
-            setWsForm({ name: '', cwd: '', description: '', maxConcurrency: 2, defaultOrchestrator: true, orchestratorCombo: '' })
+            setWsForm({ name: '', cwd: '', description: '', maxConcurrency: 10, defaultOrchestrator: true, orchestratorCombo: '' })
           }
         }
 
@@ -1017,185 +1134,521 @@ void (function dshSuperAgentClient() {
         const settings = data?.settings ?? {}
         const dHealth = data?.decisionHealth ?? {}
         const routerState = data?.runtime?.routerState ?? 'idle'
+        const activeFocusReqId = hoveredReqId || selectedReqId
 
-        const selectedDispatchIds = new Set(
-          selectedReqId ? dispatches.filter((d: any) => d.requestId === selectedReqId).map((d: any) => d.id) : [],
-        )
         const selectedSessionIds = new Set(
-          selectedReqId ? sessions.filter((s: any) => s.requestId === selectedReqId).map((s: any) => s.id) : [],
+          activeFocusReqId
+            ? [
+                ...sessions.filter((s: any) => s.requestId === activeFocusReqId).map((s: any) => s.id),
+                ...dispatches.filter((d: any) => d.requestId === activeFocusReqId).map((d: any) => d.sessionId),
+                ...requests.filter((r: any) => r.id === activeFocusReqId && r.attachedSessionId).map((r: any) => r.attachedSessionId),
+              ]
+            : [],
         )
 
-        const renderFlowTab = () => h('div', { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
-          h('div', { className: 'sa-flow' },
-            // 01 Intake Request Cards
-            h('section', { className: 'sa-col' },
-              h('div', { className: 'sa-col-hd' },
-                h('div', { className: 'sa-col-title' }, h('span', { className: 'sa-step-num' }, '01'), '需求流入'),
-                h('span', { className: 'sa-badge' }, `${requests.length}`),
-              ),
-              h('div', { className: 'sa-col-scroll' },
-                requests.length === 0
-                  ? h('div', { className: 'sa-empty' },
-                      h('div', { className: 'sa-empty-icon' }, FlowIcon(16)),
-                      h('div', null, '暂无需求卡片'),
-                      h('div', null, '在底部输入任务并按 Enter 投入 Router'),
-                    )
-                  : requests.map((req: any) => {
-                      const active = selectedReqId === req.id
-                      const dimmed = selectedReqId && !active
-                      return h('article', {
-                        key: req.id,
-                        className: `sa-card ${active ? 'selected' : ''} ${dimmed ? 'dimmed' : ''} ${req.state === 'attention' ? 'attention' : ''}`,
-                        onClick: () => setSelectedReqId(active ? '' : req.id),
-                      },
-                        h('div', { className: 'sa-card-hd' },
-                          h('div', { className: 'sa-card-title' },
-                            req.state === 'attention' ? h('span', { className: 'sa-hand-badge sa-pulse' }, HandIcon(11)) : null,
-                            h('span', null, req.text.slice(0, 32)),
-                          ),
-                          h('span', { className: `sa-badge ${stateTone(req.state)}` }, stateLabel(req.state)),
-                        ),
-                        h('div', { className: 'sa-card-body' }, req.text.length > 96 ? `${req.text.slice(0, 96)}…` : req.text),
-                        h('div', { className: 'sa-card-meta' },
-                          h('span', { className: 'sa-mono' }, fmtAgo(req.createdAt)),
-                          h('span', null, `派发 ${req.dispatchIds?.length ?? 0}`),
-                          req.triage?.backend ? h('span', { className: 'sa-badge accent' }, `${req.triage.backend} ${Math.round((req.triage.confidence ?? 0) * 100)}%`) : null,
-                        ),
-                        req.routerNote ? h('div', { className: 'sa-note-line' }, req.routerNote) : null,
-                      )
-                    }),
-              ),
-            ),
+        const isFlowRunning = (reqObj: any, sessObj?: any) => {
+          const rs = reqObj?.state
+          const ss = sessObj?.state
+          return rs === 'routing' || rs === 'in_progress' || rs === 'dispatched'
+            || ss === 'running' || ss === 'starting' || ss === 'queued'
+        }
 
-            // 02 Router Transform & Pending Attention
-            h('section', { className: 'sa-col' },
-              h('div', { className: 'sa-col-hd' },
-                h('div', { className: 'sa-col-title' }, h('span', { className: 'sa-step-num' }, '02'), 'Router 转化与待拍板'),
-                h('span', { className: `sa-badge ${stateTone(routerState)}` },
-                  h('span', { className: `sa-dot ${routerState !== 'idle' && routerState !== 'paused' ? 'sa-pulse' : ''}` }),
-                  stateLabel(routerState),
+        const isFlowAttention = (reqObj: any, sessObj?: any) => (
+          reqObj?.state === 'attention' || sessObj?.state === 'pending'
+        )
+
+        const recomputeLinks = useCallback(() => {
+          const wrap = flowWrapRef.current
+          if (!wrap || typeof wrap.getBoundingClientRect !== 'function') {
+            setLinks([])
+            return
+          }
+          const wrapRect = wrap.getBoundingClientRect()
+          if (wrapRect.width < 100 || wrapRect.height < 60) {
+            setLinks([])
+            return
+          }
+
+          const pointOf = (selector: string, scrollEl: any, side: 'left' | 'right') => {
+            const el = wrap.querySelector(selector)
+            if (!el || !scrollEl) return null
+            const sr = scrollEl.getBoundingClientRect()
+            const er = el.getBoundingClientRect()
+            const cy = er.top + er.height / 2
+            if (cy < sr.top + 4 || cy > sr.bottom - 4) return null
+            return {
+              x: (side === 'right' ? er.right : er.left) - wrapRect.left,
+              y: cy - wrapRect.top,
+            }
+          }
+
+          const visibleInbox = routerInbox.slice(0, 24)
+          const visibleReqs = requests.slice(0, 40)
+          const reqById = new Map<string, any>(requests.map((r: any) => [r.id, r]))
+          const sessById = new Map<string, any>(sessions.map((s: any) => [s.id, s]))
+          const next: any[] = []
+          const bridgedReqSess = new Set()
+
+          for (const item of visibleInbox) {
+            if (item.requestId) {
+              const p1 = pointOf(`[data-sa-req="${item.requestId}"]`, col1Ref.current, 'right')
+              const p2 = pointOf(`[data-sa-mid="${item.id}"]`, col2Ref.current, 'left')
+              if (p1 && p2) {
+                const reqObj = reqById.get(item.requestId)
+                const sessObj = item.sessionId ? sessById.get(item.sessionId) : undefined
+                next.push({
+                  key: `r-${item.requestId}-m-${item.id}`,
+                  x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y,
+                  requestId: item.requestId,
+                  active: isFlowRunning(reqObj, sessObj),
+                  attention: isFlowAttention(reqObj, sessObj),
+                })
+              }
+            }
+            if (item.sessionId) {
+              const p1 = pointOf(`[data-sa-mid="${item.id}"]`, col2Ref.current, 'right')
+              const p2 = pointOf(`[data-sa-sess="${item.sessionId}"]`, col3Ref.current, 'left')
+              if (p1 && p2) {
+                const reqObj = item.requestId ? reqById.get(item.requestId) : undefined
+                const sessObj = sessById.get(item.sessionId)
+                if (item.requestId) bridgedReqSess.add(`${item.requestId}|${item.sessionId}`)
+                next.push({
+                  key: `m-${item.id}-s-${item.sessionId}`,
+                  x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y,
+                  requestId: item.requestId || sessObj?.requestId || '',
+                  active: isFlowRunning(reqObj, sessObj),
+                  attention: isFlowAttention(reqObj, sessObj),
+                })
+              }
+            }
+          }
+
+          for (const req of visibleReqs) {
+            const directSessIds = [
+              ...(req.attachedSessionId ? [req.attachedSessionId] : []),
+              ...sessions.filter((s: any) => s.requestId === req.id).map((s: any) => s.id),
+            ]
+            for (const sid of directSessIds) {
+              if (bridgedReqSess.has(`${req.id}|${sid}`)) continue
+              const p1 = pointOf(`[data-sa-req="${req.id}"]`, col1Ref.current, 'right')
+              const p2 = pointOf(`[data-sa-sess="${sid}"]`, col3Ref.current, 'left')
+              if (p1 && p2) {
+                const sessObj = sessById.get(sid)
+                next.push({
+                  key: `r-${req.id}-s-${sid}`,
+                  x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y,
+                  requestId: req.id,
+                  active: isFlowRunning(req, sessObj),
+                  attention: isFlowAttention(req, sessObj),
+                })
+              }
+            }
+          }
+
+          setLinks(next)
+        }, [requests, routerInbox, sessions])
+
+        useEffect(() => {
+          if (tab !== 'flow') return
+          const win = globalThis as any
+          const raf = typeof win.requestAnimationFrame === 'function'
+            ? win.requestAnimationFrame(recomputeLinks)
+            : setTimeout(recomputeLinks, 16)
+          const cols = [col1Ref.current, col2Ref.current, col3Ref.current].filter(Boolean)
+          const onScroll = () => recomputeLinks()
+          for (const c of cols) c.addEventListener?.('scroll', onScroll, { passive: true })
+          win.addEventListener?.('resize', onScroll)
+          let ro: any
+          if (typeof win.ResizeObserver === 'function' && flowWrapRef.current) {
+            ro = new win.ResizeObserver(() => recomputeLinks())
+            ro.observe(flowWrapRef.current)
+          }
+          return () => {
+            if (typeof win.cancelAnimationFrame === 'function') win.cancelAnimationFrame(raf)
+            else clearTimeout(raf)
+            for (const c of cols) c.removeEventListener?.('scroll', onScroll)
+            win.removeEventListener?.('resize', onScroll)
+            ro?.disconnect?.()
+          }
+        }, [tab, recomputeLinks, snap, detailTarget])
+
+        useEffect(() => {
+          if (!detailTarget) return
+          const win = globalThis as any
+          const onKey = (e: any) => {
+            if (e.key === 'Escape') setDetailTarget(null)
+          }
+          win.addEventListener?.('keydown', onKey)
+          return () => win.removeEventListener?.('keydown', onKey)
+        }, [detailTarget])
+
+        const renderFlowLinks = () => h('svg', { className: 'sa-links-svg', 'aria-hidden': true },
+          ...links.map((edge: any) => {
+            const dx = Math.max(36, Math.abs(edge.x2 - edge.x1) * 0.42)
+            const d = `M ${edge.x1} ${edge.y1} C ${edge.x1 + dx} ${edge.y1}, ${edge.x2 - dx} ${edge.y2}, ${edge.x2} ${edge.y2}`
+            const focused = !!activeFocusReqId && edge.requestId === activeFocusReqId
+            const dimmed = !!activeFocusReqId && edge.requestId !== activeFocusReqId
+            const baseStroke = edge.attention
+              ? 'var(--sa-warn-fg)'
+              : (focused || edge.active ? 'var(--sa-accent)' : 'var(--sa-border-strong)')
+            const baseOpacity = dimmed ? 0.1 : (focused ? 0.92 : (edge.active ? 0.42 : 0.34))
+            const baseWidth = focused ? 2 : 1.3
+            return h('g', { key: edge.key },
+              h('path', { d, fill: 'none', stroke: baseStroke, strokeWidth: baseWidth, strokeOpacity: baseOpacity }),
+              edge.active && !dimmed
+                ? h('path', {
+                    d, fill: 'none', stroke: 'var(--sa-accent)',
+                    strokeWidth: focused ? 2.2 : 1.8, strokeOpacity: 0.95,
+                    className: 'sa-edge-flow',
+                  })
+                : null,
+              edge.attention && !dimmed
+                ? h('path', {
+                    d, fill: 'none', stroke: 'var(--sa-warn-fg)',
+                    strokeWidth: 1.8, strokeOpacity: 0.85,
+                    className: 'sa-edge-attn',
+                  })
+                : null,
+              h('circle', { cx: edge.x1, cy: edge.y1, r: 2.3, fill: baseStroke, fillOpacity: Math.min(1, baseOpacity + 0.2) }),
+              h('circle', { cx: edge.x2, cy: edge.y2, r: 2.3, fill: baseStroke, fillOpacity: Math.min(1, baseOpacity + 0.2) }),
+            )
+          }),
+        )
+
+        const renderDetailDrawer = () => {
+          if (!detailTarget) return null
+          let title = '详情'
+          let content: any = null
+
+          if (detailTarget.kind === 'request') {
+            const req = requests.find((r: any) => r.id === detailTarget.id)
+            if (!req) return null
+            const linkedDispatches = dispatches.filter((d: any) => d.requestId === req.id)
+            const linkedSess = sessions.filter((s: any) => s.requestId === req.id || req.attachedSessionId === s.id)
+            title = sloganOf(req.text, 36)
+            content = [
+              h('div', { key: 'meta', className: 'sa-row' },
+                h('span', { className: `sa-badge ${stateTone(req.state)}` }, stateLabel(req.state)),
+                h('span', { className: 'sa-badge' }, req.mode === 'wayfinder' ? '先拆解' : '快速派单'),
+                req.attachedSessionId ? h('span', { className: 'sa-badge accent' }, '已追加至原会话') : null,
+                h('span', { className: 'sa-card-meta sa-mono' }, `${fmtAgo(req.createdAt)} 前`),
+              ),
+              h('div', { key: 'text', className: 'sa-drawer-block' },
+                h('div', { className: 'sa-drawer-label' }, '原始需求'),
+                h('div', { className: 'sa-drawer-text' }, req.text),
+              ),
+              req.routerNote || req.routerReply
+                ? h('div', { key: 'router', className: 'sa-drawer-block' },
+                    h('div', { className: 'sa-drawer-label' }, 'Router 处理与回复'),
+                    h('div', { className: 'sa-drawer-text' }, req.routerReply || req.routerNote),
+                  )
+                : null,
+              req.triage
+                ? h('div', { key: 'triage', className: 'sa-drawer-block' },
+                    h('div', { className: 'sa-drawer-label' }, 'Decision 预分诊'),
+                    h('div', { className: 'sa-card-meta sa-card-meta-wrap sa-mono' },
+                      `${req.triage.backend} · action=${req.triage.action ?? '-'} · conf=${Math.round((req.triage.confidence ?? 0) * 100)}% · ${fmtMs(req.triage.latencyMs ?? 0)}`,
+                    ),
+                  )
+                : null,
+              linkedSess.length > 0
+                ? h('div', { key: 'sessions', className: 'sa-drawer-block' },
+                    h('div', { className: 'sa-drawer-label' }, `关联会话（${linkedSess.length}）`),
+                    ...linkedSess.map((s: any) =>
+                      h('div', { key: s.id, className: 'sa-row', style: { justifyContent: 'space-between', padding: '4px 0' } },
+                        h('span', { className: 'sa-ellipsis', style: { fontSize: '12.5px', fontWeight: 500 } }, s.title),
+                        h('button', { type: 'button', className: 'sa-mini-btn accent', onClick: () => openSession(s.id) }, ExternalIcon(11), '打开'),
+                      ),
+                    ),
+                  )
+                : null,
+              linkedDispatches.length > 0
+                ? h('div', { key: 'dispatches', className: 'sa-drawer-block' },
+                    h('div', { className: 'sa-drawer-label' }, `派单轨迹（${linkedDispatches.length}）`),
+                    ...linkedDispatches.map((d: any) =>
+                      h('div', { key: d.id, style: { padding: '4px 0', borderBottom: '1px solid var(--sa-border)' } },
+                        h('div', { className: 'sa-card-meta sa-mono' }, `${d.mode} · ${d.modelLabel} · ${fmtAgo(d.createdAt)}`),
+                        h('div', { className: 'sa-drawer-text', style: { fontSize: '12px', marginTop: '3px' } }, d.mandate),
+                      ),
+                    ),
+                  )
+                : null,
+            ]
+          } else if (detailTarget.kind === 'inbox') {
+            const item = routerInbox.find((m: any) => m.id === detailTarget.id)
+            if (!item) return null
+            title = item.title
+            content = [
+              h('div', { key: 'meta', className: 'sa-row' },
+                h('span', { className: 'sa-badge accent' }, inboxKindLabel(item.kind)),
+                h('span', { className: 'sa-card-meta sa-mono' }, `${fmtAgo(item.createdAt)} 前`),
+              ),
+              h('div', { key: 'body', className: 'sa-drawer-block' },
+                h('div', { className: 'sa-drawer-label' }, '完整内容'),
+                h('div', { className: 'sa-drawer-text' }, item.body),
+              ),
+              item.sessionId
+                ? h('div', { key: 'actions', className: 'sa-row' },
+                    h('button', { type: 'button', className: 'sa-btn primary sm', onClick: () => openSession(item.sessionId) }, ExternalIcon(12), '打开关联会话'),
+                    h('button', { type: 'button', className: 'sa-btn sm', onClick: () => setDetailTarget({ kind: 'session', id: item.sessionId }) }, '查看会话详情'),
+                  )
+                : null,
+            ]
+          } else if (detailTarget.kind === 'session') {
+            const s = sessions.find((item: any) => item.id === detailTarget.id)
+            if (!s) return null
+            const ws = workspaces.find((w: any) => w.id === s.workspaceId)
+            const sessQuestions = openQuestions.filter((q: any) => q.sessionId === s.id)
+            title = s.title
+            content = [
+              h('div', { key: 'meta', className: 'sa-row' },
+                h('span', { className: `sa-badge ${stateTone(s.state)}` }, stateLabel(s.state)),
+                s.orchestratorEnabled ? h('span', { className: 'sa-badge accent' }, s.phase || 'Orchestrator') : null,
+                ws ? h('span', { className: 'sa-badge' }, ws.name) : null,
+              ),
+              h('div', { key: 'stats', className: 'sa-drawer-block' },
+                h('div', { className: 'sa-kv', style: { padding: '4px 0' } }, h('span', { className: 'sa-kv-k' }, '模型 / 组合'), h('span', { className: 'sa-kv-v' }, s.modelLabel || 'default')),
+                h('div', { className: 'sa-kv', style: { padding: '4px 0' } }, h('span', { className: 'sa-kv-k' }, '轮次 / Token'), h('span', { className: 'sa-kv-v' }, `${s.turns ?? 0} 轮 · ${fmtTokens((s.inputTokens ?? 0) + (s.outputTokens ?? 0))} tok`)),
+                s.currentTool ? h('div', { className: 'sa-kv', style: { padding: '4px 0' } }, h('span', { className: 'sa-kv-k' }, '当前工具'), h('span', { className: 'sa-kv-v' }, s.currentTool)) : null,
+                h('div', { className: 'sa-kv', style: { padding: '4px 0' } }, h('span', { className: 'sa-kv-k' }, 'Session ID'), h('span', { className: 'sa-kv-v' }, s.id)),
+              ),
+              s.lastSummary
+                ? h('div', { key: 'summary', className: 'sa-drawer-block' },
+                    h('div', { className: 'sa-drawer-label' }, '最新摘要'),
+                    h('div', { className: 'sa-drawer-text' }, s.lastSummary),
+                  )
+                : null,
+              s.error
+                ? h('div', { key: 'err', className: 'sa-drawer-block' },
+                    h('div', { className: 'sa-drawer-label', style: { color: 'var(--sa-err-fg)' } }, '错误'),
+                    h('div', { className: 'sa-drawer-text', style: { color: 'var(--sa-err-fg)' } }, s.error),
+                  )
+                : null,
+              ...sessQuestions.map((q: any) => h(QuestionAnswerBox, { key: q.id, q, onSubmit: handleAnswer })),
+              h('div', { key: 'actions', className: 'sa-row' },
+                h('button', { type: 'button', className: 'sa-btn primary sm', onClick: () => openSession(s.id) }, ExternalIcon(12), '打开会话'),
+                s.state === 'running' || s.state === 'starting' || s.state === 'queued'
+                  ? h('button', { type: 'button', className: 'sa-btn danger sm', onClick: () => handleStop(s.id) }, '停止')
+                  : null,
+              ),
+              h('div', { key: 'steer', className: 'sa-drawer-block' },
+                h('div', { className: 'sa-drawer-label' }, '向此会话插话 / 追加'),
+                h('div', { className: 'sa-row' },
+                  h('input', {
+                    className: 'sa-input', style: { flex: 1 },
+                    placeholder: '输入指令，按 Enter 发送…',
+                    value: (steerDraft as any)[s.id] ?? '',
+                    onChange: (e: any) => setSteerDraft({ ...steerDraft, [s.id]: e.target.value }),
+                    onKeyDown: (e: any) => { if (e.key === 'Enter') handleSteer(s.id) },
+                  }),
+                  h('button', { type: 'button', className: 'sa-btn primary sm', onClick: () => handleSteer(s.id) }, '发送'),
                 ),
               ),
-              h('div', { className: 'sa-col-scroll' },
-                openQuestions.length > 0
-                  ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '4px' } },
-                      ...openQuestions.slice(0, 3).map((q: any) =>
-                        h(QuestionAnswerBox, { key: q.id, q, onSubmit: handleAnswer, compact: true }),
-                      ),
-                    )
-                  : null,
-                dispatches.length === 0 && routerInbox.length === 0
-                  ? h('div', { className: 'sa-empty' },
-                      h('div', { className: 'sa-empty-icon' }, CpuIcon(16)),
-                      h('div', null, 'Router 就绪'),
-                      h('div', null, '接收需求后在此展示转化摘要与派单轨迹'),
-                    )
-                  : routerInbox.slice(0, 24).map((item: any) => {
-                      const matches = !selectedReqId || item.requestId === selectedReqId
-                      return h('article', {
-                        key: item.id,
-                        className: `sa-card ${!matches ? 'dimmed' : ''} ${item.kind === 'question_escalated' ? 'attention' : ''}`,
-                        onClick: () => { if (item.requestId) setSelectedReqId(item.requestId === selectedReqId ? '' : item.requestId) },
-                      },
-                        h('div', { className: 'sa-card-hd' },
-                          h('span', { className: 'sa-card-title' }, item.title),
-                          h('span', { className: 'sa-card-meta sa-mono' }, fmtAgo(item.createdAt)),
-                        ),
-                        h('div', { className: 'sa-card-body' }, item.body),
-                      )
-                    }),
-                selectedDispatchIds.size > 0
-                  ? h('div', { className: 'sa-card-meta' }, `关联 ${selectedDispatchIds.size} 条派单记录`)
-                  : null,
-              ),
-            ),
+            ]
+          }
 
-            // 03 Workers -> Sessions
-            h('section', { className: 'sa-col' },
-              h('div', { className: 'sa-col-hd' },
-                h('div', { className: 'sa-col-title' }, h('span', { className: 'sa-step-num' }, '03'), 'Workers & Sessions'),
-                h('span', { className: 'sa-badge accent' }, `槽位 ${data?.activeSlots ?? 0}/${data?.maxSlots ?? 5}`),
+          return h('div', { className: 'sa-drawer-backdrop', onClick: () => setDetailTarget(null) },
+            h('aside', { className: 'sa-drawer', role: 'dialog', 'aria-label': title, onClick: (e: any) => e.stopPropagation() },
+              h('div', { className: 'sa-drawer-hd' },
+                h('div', { className: 'sa-drawer-title' }, title),
+                h('button', { type: 'button', className: 'sa-btn sm', onClick: () => setDetailTarget(null) }, '关闭'),
               ),
-              h('div', { className: 'sa-col-scroll' },
-                workspaces.length === 0
-                  ? h('div', { className: 'sa-empty' },
-                      h('div', { className: 'sa-empty-icon' }, FolderIcon(16)),
-                      h('div', null, '尚未注册 Workspace'),
-                      h('div', { className: 'sa-row', style: { marginTop: '4px' } },
-                        h('button', { type: 'button', className: 'sa-btn primary sm', onClick: importWorkspaces }, '一键导入 DSH 现有 Workspace'),
-                        h('button', { type: 'button', className: 'sa-btn sm', onClick: () => { setTab('settings'); setConfigSection('workspaces') } }, '手动添加'),
-                      ),
-                    )
-                  : workspaces.map((ws: any) => {
-                      const wsSessions = sessions.filter((s: any) => s.workspaceId === ws.id).slice(0, 8)
-                      return h('div', { key: ws.id, className: 'sa-ws-group' },
-                        h('div', { className: 'sa-ws-hd' },
-                          h('div', { className: 'sa-row' },
-                            h('span', { className: 'sa-ws-name' }, FolderIcon(13), ws.name),
-                            h('span', { className: `sa-badge ${stateTone(ws.state)}` }, stateLabel(ws.state)),
-                            ws.pendingQuestions > 0
-                              ? h('span', { className: 'sa-badge err sa-pulse' }, HandIcon(11), `${ws.pendingQuestions}`)
+              h('div', { className: 'sa-drawer-body' }, content),
+            ),
+          )
+        }
+
+        const renderFlowTab = () => h('div', { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
+          h('div', { className: 'sa-flow-wrap', ref: flowWrapRef },
+            renderFlowLinks(),
+            h('div', { className: 'sa-flow' },
+              // 01 Intake Request Cards — compact slogan + status
+              h('section', { className: 'sa-col' },
+                h('div', { className: 'sa-col-hd' },
+                  h('div', { className: 'sa-col-title' }, h('span', { className: 'sa-step-num' }, '01'), '需求流入'),
+                  h('span', { className: 'sa-badge' }, `${requests.length}`),
+                ),
+                h('div', { className: 'sa-col-scroll', ref: col1Ref },
+                  requests.length === 0
+                    ? h('div', { className: 'sa-empty' },
+                        h('div', { className: 'sa-empty-icon' }, FlowIcon(16)),
+                        h('div', null, '暂无需求卡片'),
+                        h('div', null, '在底部输入任务并按 Enter 投入 Router'),
+                      )
+                    : requests.slice(0, 40).map((req: any) => {
+                        const active = activeFocusReqId === req.id
+                        const dimmed = !!activeFocusReqId && !active
+                        return h('article', {
+                          key: req.id,
+                          'data-sa-req': req.id,
+                          className: `sa-card sa-card-compact ${selectedReqId === req.id ? 'selected' : ''} ${dimmed ? 'dimmed' : ''} ${req.state === 'attention' ? 'attention' : ''}`,
+                          onMouseEnter: () => setHoveredReqId(req.id),
+                          onMouseLeave: () => setHoveredReqId((cur: string) => (cur === req.id ? '' : cur)),
+                          onClick: () => {
+                            setSelectedReqId(req.id)
+                            setDetailTarget({ kind: 'request', id: req.id })
+                          },
+                        },
+                          h('div', { className: 'sa-card-hd' },
+                            h('div', { className: 'sa-card-title' },
+                              req.state === 'attention' ? h('span', { className: 'sa-hand-badge sa-pulse', style: { width: '18px', height: '18px' } }, HandIcon(10)) : null,
+                              h('span', { className: 'sa-ellipsis' }, sloganOf(req.text, 40)),
+                            ),
+                            h('span', { className: `sa-badge ${stateTone(req.state)}` }, stateLabel(req.state)),
+                          ),
+                          h('div', { className: 'sa-card-meta' },
+                            h('span', { className: 'sa-mono' }, fmtAgo(req.createdAt)),
+                            req.attachedSessionId
+                              ? h('span', { className: 'sa-badge accent', style: { height: '18px', padding: '0 6px', fontSize: '10px' } }, '追加')
+                              : h('span', null, `派发 ${req.dispatchIds?.length ?? 0}`),
+                            req.routerNote
+                              ? h('span', { className: 'sa-ellipsis', style: { color: 'var(--sa-accent)', fontWeight: 500 } }, sloganOf(req.routerNote, 26))
                               : null,
                           ),
-                          h('span', { className: 'sa-card-meta sa-mono' }, `${ws.activeSessions}/${ws.maxConcurrency}${ws.defaultOrchestrator ? ' · Orch' : ''}`),
-                        ),
-                        h('div', { className: 'sa-ws-sessions' },
-                          wsSessions.length === 0
-                            ? h('div', { className: 'sa-card-meta', style: { padding: '6px 4px' } }, '空闲，等待派单')
-                            : wsSessions.map((s: any) => {
-                                const highlighted = selectedReqId && selectedSessionIds.has(s.id)
-                                const dimmed = selectedReqId && !selectedSessionIds.has(s.id)
-                                return h('article', {
-                                  key: s.id,
-                                  className: `sa-card ${highlighted ? 'selected' : ''} ${dimmed ? 'dimmed' : ''} ${s.state === 'pending' ? 'attention' : ''}`,
-                                },
-                                  h('div', { className: 'sa-card-hd' },
-                                    h('span', { className: 'sa-card-title' },
-                                      s.state === 'pending'
-                                        ? h('span', { className: 'sa-hand-badge sa-pulse', title: '有待回复问题', 'aria-label': '有待回复问题' }, HandIcon(12))
-                                        : null,
-                                      s.title,
-                                    ),
-                                    h('span', { className: `sa-badge ${stateTone(s.state)}` }, stateLabel(s.state)),
-                                  ),
-                                  h('div', { className: 'sa-card-meta' },
-                                    s.orchestratorEnabled ? h('span', { className: 'sa-badge accent' }, s.phase || 'Orchestrator') : null,
-                                    s.currentTool ? h('span', { className: 'sa-card-meta-item sa-mono' }, WrenchIcon(11), s.currentTool) : null,
-                                    h('span', { className: 'sa-mono' }, `${s.turns ?? 0}轮`),
-                                    h('span', { className: 'sa-mono' }, `${fmtTokens((s.inputTokens ?? 0) + (s.outputTokens ?? 0))} tok`),
-                                    h('span', { className: 'sa-mono' }, fmtAgo(s.createdAt)),
-                                  ),
-                                  s.lastSummary ? h('div', { className: 'sa-card-body', style: { color: 'var(--sa-muted)' } }, s.lastSummary) : null,
-                                  h('div', { className: 'sa-actions' },
-                                    h('button', { type: 'button', className: 'sa-btn primary sm', onClick: () => openSession(s.id) }, ExternalIcon(11), '打开会话'),
-                                    s.state === 'pending'
-                                      ? h('button', { type: 'button', className: 'sa-btn warn sm', onClick: () => setTab('questions') }, HandIcon(11), '去作答')
-                                      : null,
-                                    h('button', { type: 'button', className: 'sa-btn sm', onClick: () => setSteerOpen(steerOpen === s.id ? '' : s.id) }, '插话'),
-                                    s.state === 'running' || s.state === 'starting'
-                                      ? h('button', { type: 'button', className: 'sa-btn danger sm', onClick: () => handleStop(s.id) }, '停止')
-                                      : null,
-                                  ),
-                                  steerOpen === s.id
-                                    ? h('div', { className: 'sa-row', style: { marginTop: '7px' } },
-                                        h('input', {
-                                          className: 'sa-input', style: { flex: 1 },
-                                          placeholder: '向此 Session 插话…',
-                                          value: (steerDraft as any)[s.id] ?? '',
-                                          onChange: (e: any) => setSteerDraft({ ...steerDraft, [s.id]: e.target.value }),
-                                          onKeyDown: (e: any) => { if (e.key === 'Enter') handleSteer(s.id) },
-                                        }),
-                                        h('button', { type: 'button', className: 'sa-btn primary sm', onClick: () => handleSteer(s.id) }, '发送'),
-                                      )
-                                    : null,
-                                )
-                              }),
+                        )
+                      }),
+                ),
+              ),
+
+              // 02 Router Transform & Pending Attention — compact slogan + status
+              h('section', { className: 'sa-col' },
+                h('div', { className: 'sa-col-hd' },
+                  h('div', { className: 'sa-col-title' }, h('span', { className: 'sa-step-num' }, '02'), 'Router 转化与待拍板'),
+                  h('span', { className: `sa-badge ${stateTone(routerState)}` },
+                    h('span', { className: `sa-dot ${routerState !== 'idle' && routerState !== 'paused' ? 'sa-pulse' : ''}` }),
+                    stateLabel(routerState),
+                  ),
+                ),
+                h('div', { className: 'sa-col-scroll', ref: col2Ref },
+                  openQuestions.length > 0
+                    ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '2px' } },
+                        ...openQuestions.slice(0, 3).map((q: any) =>
+                          h(QuestionAnswerBox, { key: q.id, q, onSubmit: handleAnswer, compact: true }),
                         ),
                       )
-                    }),
+                    : null,
+                  dispatches.length === 0 && routerInbox.length === 0
+                    ? h('div', { className: 'sa-empty' },
+                        h('div', { className: 'sa-empty-icon' }, CpuIcon(16)),
+                        h('div', null, 'Router 就绪'),
+                        h('div', null, '接收需求后在此展示转化轨迹'),
+                      )
+                    : routerInbox.slice(0, 24).map((item: any) => {
+                        const matches = !activeFocusReqId || item.requestId === activeFocusReqId
+                        return h('article', {
+                          key: item.id,
+                          'data-sa-mid': item.id,
+                          className: `sa-card sa-card-compact ${!matches ? 'dimmed' : ''} ${item.kind === 'question_escalated' ? 'attention' : ''}`,
+                          onMouseEnter: () => { if (item.requestId) setHoveredReqId(item.requestId) },
+                          onMouseLeave: () => setHoveredReqId((cur: string) => (cur === item.requestId ? '' : cur)),
+                          onClick: () => {
+                            if (item.requestId) setSelectedReqId(item.requestId)
+                            setDetailTarget({ kind: 'inbox', id: item.id })
+                          },
+                        },
+                          h('div', { className: 'sa-card-hd' },
+                            h('span', { className: 'sa-card-title' },
+                              h('span', { className: 'sa-ellipsis' }, sloganOf(item.title, 38)),
+                            ),
+                            h('span', { className: `sa-badge ${item.kind === 'worker_failed' ? 'err' : (item.kind === 'worker_done' ? 'ok' : (item.kind === 'update' ? 'accent' : ''))}` }, inboxKindLabel(item.kind)),
+                          ),
+                          h('div', { className: 'sa-card-foot' },
+                            h('span', { className: 'sa-card-sub', style: { flex: 1 } }, sloganOf(item.body, 52)),
+                            h('span', { className: 'sa-card-meta sa-mono', style: { flexShrink: 0 } }, fmtAgo(item.createdAt)),
+                          ),
+                        )
+                      }),
+                ),
+              ),
+
+              // 03 Workers -> Sessions — compact slogan + status
+              h('section', { className: 'sa-col' },
+                h('div', { className: 'sa-col-hd' },
+                  h('div', { className: 'sa-col-title' }, h('span', { className: 'sa-step-num' }, '03'), 'Workers & Sessions'),
+                  h('span', { className: 'sa-badge accent' }, `槽位 ${data?.activeSlots ?? 0}/${data?.maxSlots ?? 10}`),
+                ),
+                h('div', { className: 'sa-col-scroll', ref: col3Ref },
+                  workspaces.length === 0
+                    ? h('div', { className: 'sa-empty' },
+                        h('div', { className: 'sa-empty-icon' }, FolderIcon(16)),
+                        h('div', null, '尚未注册 Workspace'),
+                        h('div', { className: 'sa-row', style: { marginTop: '4px' } },
+                          h('button', { type: 'button', className: 'sa-btn primary sm', onClick: importWorkspaces }, '一键导入 DSH 现有 Workspace'),
+                          h('button', { type: 'button', className: 'sa-btn sm', onClick: () => { setTab('settings'); setConfigSection('workspaces') } }, '手动添加'),
+                        ),
+                      )
+                    : workspaces.map((ws: any) => {
+                        const wsSessions = sessions.filter((s: any) => s.workspaceId === ws.id).slice(0, 12)
+                        return h('div', { key: ws.id, className: 'sa-ws-group' },
+                          h('div', { className: 'sa-ws-hd' },
+                            h('div', { className: 'sa-row' },
+                              h('span', { className: 'sa-ws-name' }, FolderIcon(13), ws.name),
+                              h('span', { className: `sa-badge ${stateTone(ws.state)}` }, stateLabel(ws.state)),
+                              ws.pendingQuestions > 0
+                                ? h('span', { className: 'sa-badge err sa-pulse' }, HandIcon(11), `${ws.pendingQuestions}`)
+                                : null,
+                            ),
+                            h('span', { className: 'sa-card-meta sa-mono' }, `${ws.activeSessions}/${ws.maxConcurrency}${ws.defaultOrchestrator ? ' · Orch' : ''}`),
+                          ),
+                          h('div', { className: 'sa-ws-sessions' },
+                            wsSessions.length === 0
+                              ? h('div', { className: 'sa-card-meta', style: { padding: '4px' } }, '空闲，等待派单')
+                              : wsSessions.map((s: any) => {
+                                  const highlighted = !!activeFocusReqId && selectedSessionIds.has(s.id)
+                                  const dimmed = !!activeFocusReqId && !selectedSessionIds.has(s.id)
+                                  return h('article', {
+                                    key: s.id,
+                                    'data-sa-sess': s.id,
+                                    className: `sa-card sa-card-compact ${highlighted ? 'selected' : ''} ${dimmed ? 'dimmed' : ''} ${s.state === 'pending' ? 'attention' : ''}`,
+                                    onMouseEnter: () => { if (s.requestId) setHoveredReqId(s.requestId) },
+                                    onMouseLeave: () => setHoveredReqId((cur: string) => (cur === s.requestId ? '' : cur)),
+                                    onClick: () => {
+                                      if (s.requestId) setSelectedReqId(s.requestId)
+                                      setDetailTarget({ kind: 'session', id: s.id })
+                                    },
+                                  },
+                                    h('div', { className: 'sa-card-hd' },
+                                      h('span', { className: 'sa-card-title' },
+                                        s.state === 'pending'
+                                          ? h('span', { className: 'sa-hand-badge sa-pulse', style: { width: '18px', height: '18px' }, title: '有待回复问题', 'aria-label': '有待回复问题' }, HandIcon(10))
+                                          : null,
+                                        h('span', { className: 'sa-ellipsis' }, sloganOf(s.title, 38)),
+                                      ),
+                                      h('span', { className: `sa-badge ${stateTone(s.state)}` }, stateLabel(s.state)),
+                                    ),
+                                    h('div', { className: 'sa-card-foot' },
+                                      h('div', { className: 'sa-card-meta', style: { flex: 1, overflow: 'hidden' } },
+                                        s.orchestratorEnabled
+                                          ? h('span', { className: 'sa-badge accent', style: { height: '18px', padding: '0 6px', fontSize: '10px' } }, s.phase || 'Orch')
+                                          : null,
+                                        s.currentTool
+                                          ? h('span', { className: 'sa-card-meta-item sa-mono sa-ellipsis' }, WrenchIcon(10), s.currentTool)
+                                          : h('span', { className: 'sa-mono' }, `${s.turns ?? 0}轮 · ${fmtTokens((s.inputTokens ?? 0) + (s.outputTokens ?? 0))}`),
+                                        h('span', { className: 'sa-mono' }, fmtAgo(s.createdAt)),
+                                      ),
+                                      h('div', { className: 'sa-row', style: { gap: '4px', flexWrap: 'nowrap' } },
+                                        h('button', {
+                                          type: 'button', className: 'sa-mini-btn accent',
+                                          onClick: (e: any) => { e.stopPropagation(); openSession(s.id) },
+                                        }, ExternalIcon(10), '打开'),
+                                        s.state === 'running' || s.state === 'starting'
+                                          ? h('button', {
+                                              type: 'button', className: 'sa-mini-btn danger',
+                                              onClick: (e: any) => { e.stopPropagation(); handleStop(s.id) },
+                                            }, '停')
+                                          : null,
+                                      ),
+                                    ),
+                                  )
+                                }),
+                          ),
+                        )
+                      }),
+                ),
               ),
             ),
           ),
+          renderDetailDrawer(),
 
           // Lifted two-row floating composer card (bottom, above status bar)
           h('div', { className: 'sa-composer-dock' },
@@ -1394,20 +1847,46 @@ void (function dshSuperAgentClient() {
           return (!s || s === 'dsh-orchestrator') ? 'orchestrator' : s
         }
 
-        const renderCatalogModelPair = (
+        const FALLBACK_EFFORTS = [
+          { id: 'off', name: 'off' },
+          { id: 'minimal', name: 'minimal' },
+          { id: 'low', name: 'low' },
+          { id: 'medium', name: 'medium' },
+          { id: 'high', name: 'high' },
+          { id: 'xhigh', name: 'xhigh' },
+        ]
+
+        const renderCatalogModelTriple = (
           labelPrefix: string,
           curProvider: string,
           curModel: string,
+          curEffort: string,
           catalog: any[],
-          onChangePair: (provider: string, model: string) => void,
+          onChangeTriple: (provider: string, model: string, effort: string) => void,
           emptyLabel = '跟随宿主默认',
         ) => {
           const prov = curProvider || ''
           const model = curModel || ''
+          const effort = curEffort || ''
           const provEntry = catalog.find((p: any) => p.id === prov)
           const hasProv = !prov || !!provEntry
           const models = provEntry?.models ?? []
-          const hasModel = !model || models.some((m: any) => m.id === model)
+          const modelEntry = models.find((m: any) => m.id === model)
+          const hasModel = !model || !!modelEntry
+          const rawEfforts = modelEntry?.efforts
+          const effortsKnown = Array.isArray(rawEfforts)
+          const effortsList = effortsKnown ? rawEfforts : FALLBACK_EFFORTS
+          const noSupportedEfforts = effortsKnown && rawEfforts.length === 0
+          const hasEffort = !effort || effortsList.some((ef: any) => ef.id === effort)
+
+          const pickModelEffort = (nextEntry: any, nextEffort: string) => {
+            if (!nextEffort) return ''
+            if (Array.isArray(nextEntry?.efforts)) {
+              return nextEntry.efforts.some((ef: any) => ef.id === nextEffort) ? nextEffort : ''
+            }
+            return nextEffort
+          }
+
           return [
             h('label', { key: `${labelPrefix}-p`, className: 'sa-field' }, `${labelPrefix} Provider`,
               h('select', {
@@ -1415,12 +1894,12 @@ void (function dshSuperAgentClient() {
                 onChange: (e: any) => {
                   const nextProv = e.target.value
                   if (!nextProv) {
-                    onChangePair('', '')
+                    onChangeTriple('', '', '')
                     return
                   }
                   const nextEntry = catalog.find((p: any) => p.id === nextProv)
-                  const firstModel = nextEntry?.models?.[0]?.id ?? ''
-                  onChangePair(nextProv, firstModel)
+                  const firstModelObj = nextEntry?.models?.[0]
+                  onChangeTriple(nextProv, firstModelObj?.id ?? '', pickModelEffort(firstModelObj, effort))
                 },
               },
                 h('option', { value: '' }, emptyLabel),
@@ -1436,7 +1915,11 @@ void (function dshSuperAgentClient() {
                 : (models.length > 0
                   ? h('select', {
                       className: 'sa-select', value: model,
-                      onChange: (e: any) => onChangePair(prov, e.target.value),
+                      onChange: (e: any) => {
+                        const nextModel = e.target.value
+                        const nextModelObj = models.find((m: any) => m.id === nextModel)
+                        onChangeTriple(prov, nextModel, pickModelEffort(nextModelObj, effort))
+                      },
                     },
                       ...models.map((m: any) => h('option', { key: m.id, value: m.id }, m.name || m.id)),
                       !hasModel ? h('option', { value: model }, `${model}（当前值，目录中不可见）`) : null,
@@ -1444,9 +1927,27 @@ void (function dshSuperAgentClient() {
                   : h('input', {
                       className: 'sa-input sa-mono', placeholder: '输入模型 ID',
                       value: model,
-                      onBlur: (e: any) => onChangePair(prov, e.target.value.trim()),
-                      onChange: (e: any) => onChangePair(prov, e.target.value),
+                      onBlur: (e: any) => onChangeTriple(prov, e.target.value.trim(), effort),
+                      onChange: (e: any) => onChangeTriple(prov, e.target.value, effort),
                     })),
+            ),
+            h('label', { key: `${labelPrefix}-e`, className: 'sa-field' }, `${labelPrefix} Thinking Level`,
+              (!prov || !model)
+                ? h('select', { className: 'sa-select', value: '', disabled: true },
+                    h('option', { value: '' }, '跟随默认'),
+                  )
+                : (noSupportedEfforts && !effort
+                  ? h('select', { className: 'sa-select', value: '', disabled: true },
+                      h('option', { value: '' }, '不支持 / 模型默认'),
+                    )
+                  : h('select', {
+                      className: 'sa-select', value: effort,
+                      onChange: (e: any) => onChangeTriple(prov, model, e.target.value),
+                    },
+                      h('option', { value: '' }, `模型默认${modelEntry?.defaultEffort ? ` (${modelEntry.defaultEffort})` : ''}`),
+                      ...effortsList.map((ef: any) => h('option', { key: ef.id, value: ef.id }, ef.name || ef.id)),
+                      !hasEffort ? h('option', { value: effort }, `${effort}（当前值）`) : null,
+                    )),
             ),
           ]
         }
@@ -1481,7 +1982,31 @@ void (function dshSuperAgentClient() {
                             onClick: () => upsertWorkspace({ ...ws, defaultOrchestrator: !ws.defaultOrchestrator }),
                           }, ws.defaultOrchestrator ? 'ON' : 'OFF'),
                         ),
-                        h('td', { className: 'sa-mono' }, `${ws.activeSessions}/${ws.maxConcurrency}`),
+                        h('td', { className: 'sa-mono' },
+                          h('div', { className: 'sa-row', style: { gap: '5px', flexWrap: 'nowrap' } },
+                            h('span', null, `${ws.activeSessions} /`),
+                            h('input', {
+                              className: 'sa-input sa-mono sa-inline-num',
+                              type: 'number', min: 1, max: 64,
+                              'aria-label': `${ws.name} 并发上限`,
+                              value: wsConcDraft[ws.id] !== undefined ? wsConcDraft[ws.id] : String(ws.maxConcurrency ?? 10),
+                              onChange: (e: any) => setWsConcDraft({ ...wsConcDraft, [ws.id]: e.target.value }),
+                              onKeyDown: (e: any) => { if (e.key === 'Enter') e.target.blur() },
+                              onBlur: async (e: any) => {
+                                const raw = Number(e.target.value)
+                                const nextMax = Math.max(1, Math.min(64, Math.floor(Number.isFinite(raw) && raw >= 1 ? raw : (ws.maxConcurrency ?? 10))))
+                                setWsConcDraft((prev: any) => {
+                                  const copy = { ...prev }
+                                  delete copy[ws.id]
+                                  return copy
+                                })
+                                if (nextMax !== ws.maxConcurrency) {
+                                  await upsertWorkspace({ ...ws, maxConcurrency: nextMax })
+                                }
+                              },
+                            }),
+                          ),
+                        ),
                         h('td', null,
                           h('div', { className: 'sa-row', style: { gap: '4px' } },
                             h('button', {
@@ -1503,8 +2028,8 @@ void (function dshSuperAgentClient() {
                     h('input', { className: 'sa-input sa-mono', value: wsForm.cwd, placeholder: '/Users/you/github/repo', onChange: (e: any) => setWsForm({ ...wsForm, cwd: e.target.value }) })),
                   h('label', { className: 'sa-field' }, '路由简介（供 Router 识别职责）',
                     h('input', { className: 'sa-input', value: wsForm.description, placeholder: '如：Desktop TUI / Go API 服务', onChange: (e: any) => setWsForm({ ...wsForm, description: e.target.value }) })),
-                  h('label', { className: 'sa-field' }, '单仓并发上限',
-                    h('input', { className: 'sa-input sa-mono', type: 'number', min: 1, max: 16, value: wsForm.maxConcurrency, onChange: (e: any) => setWsForm({ ...wsForm, maxConcurrency: Math.max(1, Number(e.target.value) || 2) }) })),
+                  h('label', { className: 'sa-field' }, '单仓并发上限（默认 10）',
+                    h('input', { className: 'sa-input sa-mono', type: 'number', min: 1, max: 64, value: wsForm.maxConcurrency, onChange: (e: any) => setWsForm({ ...wsForm, maxConcurrency: Math.max(1, Math.min(64, Number(e.target.value) || 10)) }) })),
                   h('label', { className: 'sa-field' }, 'Orchestrator 组合',
                     h('select', {
                       className: 'sa-select', value: wsForm.orchestratorCombo,
@@ -1545,18 +2070,22 @@ void (function dshSuperAgentClient() {
               h('div', { className: 'sa-form-grid' },
                 h('label', { className: 'sa-field' }, '全局最大并发 Worker',
                   h('input', {
-                    className: 'sa-input sa-mono', type: 'number', min: 1, max: 32,
-                    value: settings.maxConcurrentWorkers ?? 5,
-                    onBlur: (e: any) => updateConfig({ maxConcurrentWorkers: Math.max(1, Number(e.target.value) || 5) }),
+                    className: 'sa-input sa-mono', type: 'number', min: 1, max: 64,
+                    value: settings.maxConcurrentWorkers ?? 10,
+                    onBlur: (e: any) => updateConfig({ maxConcurrentWorkers: Math.max(1, Math.min(64, Number(e.target.value) || 10)) }),
                     onChange: (e: any) => setSnap({ ...data, settings: { ...settings, maxConcurrentWorkers: Number(e.target.value) } }),
                   }),
                 ),
-                ...renderCatalogModelPair(
+              ),
+              h('div', { style: { fontSize: '12px', color: 'var(--sa-fg-2)', fontWeight: 600, marginTop: '2px' } }, 'Router 模型'),
+              h('div', { className: 'sa-form-grid' },
+                ...renderCatalogModelTriple(
                   'Router',
                   settings.routerProvider ?? '',
                   settings.routerModel ?? '',
+                  settings.routerEffort ?? '',
                   llmCatalog,
-                  (routerProvider, routerModel) => updateConfig({ routerProvider, routerModel }),
+                  (routerProvider, routerModel, routerEffort) => updateConfig({ routerProvider, routerModel, routerEffort }),
                   '跟随宿主默认',
                 ),
               ),
@@ -1583,12 +2112,13 @@ void (function dshSuperAgentClient() {
                 ),
                 h('div', { style: { fontSize: '12px', color: 'var(--sa-fg-2)', fontWeight: 600, marginTop: '2px' } }, 'Worker 直连模型（关闭 Orchestrator 时生效）'),
                 h('div', { className: 'sa-form-grid' },
-                  ...renderCatalogModelPair(
+                  ...renderCatalogModelTriple(
                     'Worker',
                     settings.workerProvider ?? '',
                     settings.workerModel ?? '',
+                    settings.workerEffort ?? '',
                     llmCatalog,
-                    (workerProvider, workerModel) => updateConfig({ workerProvider, workerModel }),
+                    (workerProvider, workerModel, workerEffort) => updateConfig({ workerProvider, workerModel, workerEffort }),
                     '跟随宿主默认',
                   ),
                 ),
@@ -1698,13 +2228,19 @@ void (function dshSuperAgentClient() {
                           !hasSysModel ? h('option', { value: rawDecModel }, `${rawDecModel}（当前值）`) : null,
                         ),
                       ),
+                      h('label', { key: 'sys-effort', className: 'sa-field' }, 'Thinking Level',
+                        h('select', { className: 'sa-select', value: '', disabled: true },
+                          h('option', { value: '' }, 'System One 无 Thinking 档位（单步校准分类）'),
+                        ),
+                      ),
                     ]
-                  : renderCatalogModelPair(
+                  : renderCatalogModelTriple(
                       '小模型',
                       smProvider,
                       smModel,
+                      settings.decisionEffort ?? '',
                       llmCatalog,
-                      (p, m) => updateConfig({ decisionModel: p && m ? `${p}/${m}` : '' }),
+                      (p, m, e) => updateConfig({ decisionModel: p && m ? `${p}/${m}` : '', decisionEffort: e }),
                       '请选择 Provider…',
                     )),
                 h('label', { className: 'sa-field' }, '超时阈值（秒）',
@@ -1793,7 +2329,7 @@ void (function dshSuperAgentClient() {
         )
 
         const activeSlots = data?.activeSlots ?? 0
-        const maxSlots = data?.maxSlots ?? 5
+        const maxSlots = data?.maxSlots ?? 10
         const p0Count = openQuestions.filter((q: any) => q.priority === 0).length
         const totalTurns = sessions.reduce((acc: number, s: any) => acc + (s.turns ?? 0), 0)
         const totalTokens = sessions.reduce((acc: number, s: any) => acc + (s.inputTokens ?? 0) + (s.outputTokens ?? 0), 0)
@@ -1813,15 +2349,16 @@ void (function dshSuperAgentClient() {
                 h('span', { className: 'sa-brand-mark' }, h(SuperAgentIcon, { size: 17 })),
                 h('span', null, 'SuperAgent'),
               ),
-            ),
-            h('nav', { className: 'sa-tabs', 'aria-label': 'SuperAgent 导航' },
-              h('button', { type: 'button', className: `sa-tab ${tab === 'flow' ? 'active' : ''}`, onClick: () => setTab('flow') }, '指挥台'),
-              h('button', { type: 'button', className: `sa-tab ${tab === 'questions' ? 'active' : ''}`, onClick: () => setTab('questions') },
-                '提问队列',
-                openQuestions.length > 0 ? h('span', { className: 'sa-count' }, String(openQuestions.length)) : null,
+              h('span', { className: 'sa-divider-v', 'aria-hidden': true }),
+              h('nav', { className: 'sa-tabs', 'aria-label': 'SuperAgent 导航' },
+                h('button', { type: 'button', className: `sa-tab ${tab === 'flow' ? 'active' : ''}`, onClick: () => setTab('flow') }, '指挥台'),
+                h('button', { type: 'button', className: `sa-tab ${tab === 'questions' ? 'active' : ''}`, onClick: () => setTab('questions') },
+                  '提问队列',
+                  openQuestions.length > 0 ? h('span', { className: 'sa-count' }, String(openQuestions.length)) : null,
+                ),
+                h('button', { type: 'button', className: `sa-tab ${tab === 'metrics' ? 'active' : ''}`, onClick: () => setTab('metrics') }, '监控与效能'),
+                h('button', { type: 'button', className: `sa-tab ${tab === 'settings' ? 'active' : ''}`, onClick: () => setTab('settings') }, '配置'),
               ),
-              h('button', { type: 'button', className: `sa-tab ${tab === 'metrics' ? 'active' : ''}`, onClick: () => setTab('metrics') }, '监控与效能'),
-              h('button', { type: 'button', className: `sa-tab ${tab === 'settings' ? 'active' : ''}`, onClick: () => setTab('settings') }, '配置'),
             ),
           ),
           error

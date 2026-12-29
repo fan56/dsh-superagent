@@ -113,6 +113,9 @@ export interface UserRequestCard {
   completedAt?: number
   triage?: IntakeTriageHint
   routerNote?: string
+  routerReply?: string
+  attachedSessionId?: string
+  attachedToRequestId?: string
   dispatchIds: string[]
   error?: string
 }
@@ -149,6 +152,7 @@ export interface ManagedSession {
   error?: string
   pendingQuestionCount: number
   holdsSlot: boolean
+  pendingPrompt?: string
   createdAt: number
   startedAt?: number
   updatedAt: number
@@ -222,7 +226,7 @@ export interface QueuedQuestion {
 
 export interface RouterInboxItem {
   id: string
-  kind: 'transform' | 'question_auto' | 'question_escalated' | 'worker_done' | 'worker_failed' | 'clarify'
+  kind: 'transform' | 'update' | 'reply' | 'question_auto' | 'question_escalated' | 'worker_done' | 'worker_failed' | 'clarify'
   title: string
   body: string
   requestId?: string
@@ -248,14 +252,17 @@ export interface SuperAgentSettings {
   defaultOrchestratorCombo: string
   routerProvider: string
   routerModel: string
+  routerEffort: string
   workerProvider: string
   workerModel: string
+  workerEffort: string
   questionPolicy: QuestionPolicy
   routerTriageTimeoutMs: number
   decisionEnabled: boolean
   decisionBackend: DecisionBackend
   decisionSystemOneProvider: DecisionSystemOneProvider
   decisionModel: string
+  decisionEffort: string
   decisionTimeoutMs: number
   decisionSiteIntakeTriage: boolean
   decisionSiteQuestionTriage: boolean
@@ -292,10 +299,22 @@ export interface OrchestratorComboOption {
   name: string
 }
 
+export interface LlmReasoningEffortOption {
+  id: string
+  name: string
+}
+
+export interface LlmCatalogModel {
+  id: string
+  name: string
+  efforts?: LlmReasoningEffortOption[]
+  defaultEffort?: string
+}
+
 export interface LlmCatalogProvider {
   id: string
   name: string
-  models: Array<{ id: string; name: string }>
+  models: LlmCatalogModel[]
 }
 
 export interface DashboardSnapshot {

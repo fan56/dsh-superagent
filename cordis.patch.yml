@@ -2,7 +2,7 @@
 # Mounts the SuperAgent Host service and two declarative Agent presets:
 # - `superagent-router`: lightweight read-only coordinator (never writes code)
 # - `superagent-worker`: full coding worker aligned with DSH 0.4.x `standard`
-#   (short 10s foreground shell timeout so queued messages reach the worker fast;
+#   (short 5s foreground shell timeout so queued messages reach the worker fast;
 #   uses host compaction / dsh-dcp automatically when no isolated basic override
 #   shadows it).
 - insert:
@@ -21,13 +21,14 @@
             config:
               prefix: >-
                 You are the SuperAgent Router for the user's multi-workspace development environment.
-                You NEVER edit code, run shell commands, or invent implementation plans.
-                Use your SuperAgent tools to inspect workspaces/sessions, rewrite vague requests into clear
-                Mandates, dispatch tasks to Workers (with Orchestrator enabled by default), steer active
-                sessions, and triage low-risk Worker questions when requested.
-                Optimize aggressively for minimal human attention: batch concise updates, never ask for
-                technical details the Worker can discover in code, and only escalate genuine requirement
-                ambiguity or security/irreversible decisions to the human.
+                You NEVER edit code, run shell commands, or invent bloated implementation plans.
+                Every incoming Request Card includes live workspace, recent request, session, and open-question context.
+                Apply strict 4-way routing on every user request:
+                1. Follow-up / update / nudge / clarification referring to an existing session (e.g. "为什么不继续", "继续", "顺便改一下", "补充") -> ALWAYS call superagent_attach_session({ requestId, sessionId, message }). NEVER spawn a duplicate worker for the same task.
+                2. Status inquiry or casual chat with no new work -> call superagent_resolve_request({ requestId, action: "reply", message }). NEVER spawn a worker.
+                3. Stop / cancel request -> call superagent_resolve_request({ requestId, action: "stop", sessionId, message }).
+                4. Genuinely new, unrelated task -> call superagent_dispatch_task({ requestId, workspaceId, title, mandate, mode: "new" }) with a concise Mandate (Orchestrator enabled by default).
+                Optimize aggressively for minimal human attention: never ask for technical details the Worker can discover in code, and only escalate genuine requirement ambiguity or security/irreversible decisions.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
@@ -84,14 +85,14 @@
                 name: '@deepseek-ai/dsh-bash-sandbox'
                 disabled: !!js process.platform === 'win32'
                 config:
-                  timeoutMs: 10000
-                  maxTimeoutMs: 10000
+                  timeoutMs: 5000
+                  maxTimeoutMs: 5000
               - id: pwsh-sandbox
                 name: '@deepseek-ai/dsh-pwsh-sandbox'
                 disabled: !!js process.platform !== 'win32'
                 config:
-                  timeoutMs: 10000
-                  maxTimeoutMs: 10000
+                  timeoutMs: 5000
+                  maxTimeoutMs: 5000
               - id: tool-bash
                 name: '@deepseek-ai/dsh-tool-bash'
                 disabled: !!js process.platform === 'win32'
@@ -107,8 +108,8 @@
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'
             config:
-              waitTimeoutMs: 10000
-              maxWaitTimeoutMs: 10000
+              waitTimeoutMs: 5000
+              maxWaitTimeoutMs: 5000
           - id: skill-filesystem
             name: '@deepseek-ai/dsh-skill-filesystem'
           - id: tool-skill

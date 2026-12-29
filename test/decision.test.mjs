@@ -32,26 +32,32 @@ test('decision layer supports small-llm happy path and fails open on error', asy
   const dir = mkdtempSync(path.join(tmpdir(), 'sa-dec2-'))
   try {
     const telemetry = new TelemetryCollector(dir, { enabled: true })
+    let seenEffort
     const okClient = new DecisionClient({
       getSettings: () => ({
         ...DEFAULT_SETTINGS,
         decisionEnabled: true,
         decisionBackend: 'small-llm',
         decisionModel: 'deepseek/deepseek-flash',
+        decisionEffort: 'low',
       }),
       telemetry,
-      smallLlm: async () => JSON.stringify({
-        answers: {
-          target_workspace: { type: 'choice', selected: 'ws_ui', probabilities: { ws_ui: 0.91, ws_api: 0.09 } },
-          action: { type: 'choice', selected: 'new', probabilities: { new: 0.9, continue: 0.1 } },
-          use_orchestrator: { type: 'noul', value: 0.85 },
-        },
-      }),
+      smallLlm: async ({ reasoningEffort }) => {
+        seenEffort = reasoningEffort
+        return JSON.stringify({
+          answers: {
+            target_workspace: { type: 'choice', selected: 'ws_ui', probabilities: { ws_ui: 0.91, ws_api: 0.09 } },
+            action: { type: 'choice', selected: 'new', probabilities: { new: 0.9, continue: 0.1 } },
+            use_orchestrator: { type: 'noul', value: 0.85 },
+          },
+        })
+      },
     })
     const hint = await okClient.triageIntake('fix navbar', [
-      { id: 'ws_ui', name: 'ui', cwd: '/ui', description: 'web ui', tags: [], defaultOrchestrator: true, maxConcurrency: 2, createdAt: 1, updatedAt: 1 },
-      { id: 'ws_api', name: 'api', cwd: '/api', description: 'backend', tags: [], defaultOrchestrator: true, maxConcurrency: 2, createdAt: 1, updatedAt: 1 },
+      { id: 'ws_ui', name: 'ui', cwd: '/ui', description: 'web ui', tags: [], defaultOrchestrator: true, maxConcurrency: 10, createdAt: 1, updatedAt: 1 },
+      { id: 'ws_api', name: 'api', cwd: '/api', description: 'backend', tags: [], defaultOrchestrator: true, maxConcurrency: 10, createdAt: 1, updatedAt: 1 },
     ], [])
+    assert.equal(seenEffort, 'low')
     assert.equal(hint?.targetWorkspaceId, 'ws_ui')
     assert.equal(hint?.backend, 'small-llm')
 

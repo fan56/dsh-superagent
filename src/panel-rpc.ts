@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
-import { normalizeOrchestratorCombo } from './config.ts'
+import { DEFAULT_WORKSPACE_CONCURRENCY, normalizeOrchestratorCombo } from './config.ts'
 import type { SuperAgentRuntime } from './runtime.ts'
 import type { QuestionAnswerPayload, SuperAgentSettings, WorkspaceConfig } from './types.ts'
 
@@ -115,12 +115,15 @@ export async function dispatchRpc(
         tags: Array.isArray(body.tags) ? body.tags.filter((t): t is string => typeof t === 'string') : (existing?.tags ?? []),
         defaultOrchestrator: typeof body.defaultOrchestrator === 'boolean' ? body.defaultOrchestrator : (existing?.defaultOrchestrator ?? runtime.getSettings().defaultWorkerOrchestrator),
         orchestratorCombo,
-        maxConcurrency: typeof body.maxConcurrency === 'number' && body.maxConcurrency >= 1 ? Math.floor(body.maxConcurrency) : (existing?.maxConcurrency ?? 2),
+        maxConcurrency: typeof body.maxConcurrency === 'number' && Number.isFinite(body.maxConcurrency) && body.maxConcurrency >= 1
+          ? Math.min(64, Math.floor(body.maxConcurrency))
+          : (existing?.maxConcurrency ?? DEFAULT_WORKSPACE_CONCURRENCY),
         paused: typeof body.paused === 'boolean' ? body.paused : (existing?.paused ?? false),
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       }
       runtime.store.upsertWorkspace(ws)
+      await runtime.drainQueuedSessions()
       return { workspace: ws, snapshot: await runtime.snapshotAsync() }
     }
 
@@ -148,14 +151,17 @@ export async function dispatchRpc(
         'defaultOrchestratorCombo',
         'routerProvider',
         'routerModel',
+        'routerEffort',
         'workerProvider',
         'workerModel',
+        'workerEffort',
         'questionPolicy',
         'routerTriageTimeoutMs',
         'decisionEnabled',
         'decisionBackend',
         'decisionSystemOneProvider',
         'decisionModel',
+        'decisionEffort',
         'decisionTimeoutMs',
         'decisionSiteIntakeTriage',
         'decisionSiteQuestionTriage',
@@ -171,8 +177,11 @@ export async function dispatchRpc(
         }
       }
       const settings = runtime.updateSettings(patch)
-      if (patch.routerProvider !== undefined || patch.routerModel !== undefined) {
+      if (patch.routerProvider !== undefined || patch.routerModel !== undefined || patch.routerEffort !== undefined) {
         await runtime.applyRouterModel()
+      }
+      if (patch.maxConcurrentWorkers !== undefined || body.paused === false) {
+        await runtime.drainQueuedSessions()
       }
       return { settings, snapshot: await runtime.snapshotAsync() }
     }

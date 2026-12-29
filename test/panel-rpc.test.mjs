@@ -29,6 +29,15 @@ test('panel rpc handles workspace CRUD, config updates, orchestrator combos, and
           : (provider === 'deepseek'
             ? [{ provider: 'deepseek', id: 'deepseek-flash', name: 'DeepSeek Flash' }]
             : []),
+        resolveModelInfo: async (_provider, _model) => ({
+          reasoning: {
+            efforts: [
+              { id: 'low', name: 'Low' },
+              { id: 'high', name: 'High' },
+            ],
+            defaultEffort: 'medium',
+          },
+        }),
       } : undefined,
       on: () => () => {},
       logger: { info: () => {} },
@@ -42,16 +51,27 @@ test('panel rpc handles workspace CRUD, config updates, orchestrator combos, and
     assert.equal(snap.llmCatalog.length, 1)
     assert.equal(snap.llmCatalog[0].id, 'deepseek')
     assert.equal(snap.llmCatalog[0].models[0].id, 'deepseek-flash')
+    assert.equal(snap.llmCatalog[0].models[0].defaultEffort, 'medium')
+    assert.deepEqual(
+      snap.llmCatalog[0].models[0].efforts,
+      [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
+    )
 
     const added = await dispatchRpc(runtime, 'workspace/upsert', {
       name: 'demo-ws',
       cwd: dir,
       description: 'frontend',
-      maxConcurrency: 3,
       defaultOrchestrator: true,
     })
     assert.equal(added.workspace.name, 'demo-ws')
+    assert.equal(added.workspace.maxConcurrency, 10)
     assert.equal(added.snapshot.workspaces.length, 1)
+
+    const resized = await dispatchRpc(runtime, 'workspace/upsert', {
+      ...added.workspace,
+      maxConcurrency: 12,
+    })
+    assert.equal(resized.workspace.maxConcurrency, 12)
 
     const updated = await dispatchRpc(runtime, 'config/update', {
       decisionEnabled: true,
@@ -59,16 +79,22 @@ test('panel rpc handles workspace CRUD, config updates, orchestrator combos, and
       maxConcurrentWorkers: 8,
       routerProvider: 'deepseek',
       routerModel: 'deepseek-flash',
+      routerEffort: 'high',
       workerProvider: 'deepseek',
       workerModel: 'deepseek-flash',
+      workerEffort: 'low',
+      decisionEffort: 'low',
     })
     assert.equal(updated.settings.decisionEnabled, true)
     assert.equal(updated.settings.questionPolicy, 'router_triage')
     assert.equal(updated.settings.maxConcurrentWorkers, 8)
     assert.equal(updated.settings.routerProvider, 'deepseek')
     assert.equal(updated.settings.routerModel, 'deepseek-flash')
+    assert.equal(updated.settings.routerEffort, 'high')
     assert.equal(updated.settings.workerProvider, 'deepseek')
     assert.equal(updated.settings.workerModel, 'deepseek-flash')
+    assert.equal(updated.settings.workerEffort, 'low')
+    assert.equal(updated.settings.decisionEffort, 'low')
 
     const metrics = await dispatchRpc(runtime, 'metrics', { windowDays: 7 })
     assert.equal(metrics.windowDays, 7)

@@ -13,6 +13,7 @@ import type { SuperAgentSettings } from './types.ts'
 export const DEFAULT_STATE_DIR = path.join(homedir(), '.dsh', 'superagent')
 export const DEFAULT_ORCHESTRATOR_PROVIDER = 'dsh-orchestrator'
 export const DEFAULT_ORCHESTRATOR_COMBO = 'orchestrator'
+export const DEFAULT_WORKSPACE_CONCURRENCY = 10
 
 export function normalizeOrchestratorCombo(raw?: string): string {
   const trimmed = (raw ?? '').trim()
@@ -28,19 +29,22 @@ export function expandHome(input: string): string {
 
 export const DEFAULT_SETTINGS: SuperAgentSettings = {
   stateDir: DEFAULT_STATE_DIR,
-  maxConcurrentWorkers: 5,
+  maxConcurrentWorkers: 10,
   defaultWorkerOrchestrator: true,
   defaultOrchestratorCombo: DEFAULT_ORCHESTRATOR_COMBO,
   routerProvider: '',
   routerModel: '',
+  routerEffort: '',
   workerProvider: '',
   workerModel: '',
+  workerEffort: '',
   questionPolicy: 'human_only',
   routerTriageTimeoutMs: 15_000,
   decisionEnabled: false,
   decisionBackend: 'systemone',
   decisionSystemOneProvider: 'native',
   decisionModel: '',
+  decisionEffort: '',
   decisionTimeoutMs: 3_000,
   decisionSiteIntakeTriage: true,
   decisionSiteQuestionTriage: true,
@@ -54,19 +58,22 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
 
 export const Config = z.object({
   stateDir: z.string().default(DEFAULT_STATE_DIR),
-  maxConcurrentWorkers: z.number().default(5),
+  maxConcurrentWorkers: z.number().default(10),
   defaultWorkerOrchestrator: z.boolean().default(true),
   defaultOrchestratorCombo: z.string().default(DEFAULT_ORCHESTRATOR_COMBO),
   routerProvider: z.string().default(''),
   routerModel: z.string().default(''),
+  routerEffort: z.string().default(''),
   workerProvider: z.string().default(''),
   workerModel: z.string().default(''),
+  workerEffort: z.string().default(''),
   questionPolicy: z.union(['human_only', 'router_triage', 'router_first']).default('human_only'),
   routerTriageTimeoutMs: z.number().default(15_000),
   decisionEnabled: z.boolean().default(false),
   decisionBackend: z.union(['systemone', 'small-llm']).default('systemone'),
   decisionSystemOneProvider: z.union(['native', 'go']).default('native'),
   decisionModel: z.string().default(''),
+  decisionEffort: z.string().default(''),
   decisionTimeoutMs: z.number().default(3_000),
   decisionSiteIntakeTriage: z.boolean().default(true),
   decisionSiteQuestionTriage: z.boolean().default(true),
@@ -85,7 +92,10 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   }
   merged.stateDir = path.resolve(expandHome(merged.stateDir || DEFAULT_STATE_DIR))
   merged.defaultOrchestratorCombo = normalizeOrchestratorCombo(merged.defaultOrchestratorCombo)
-  merged.maxConcurrentWorkers = Math.max(1, Math.min(32, Math.floor(merged.maxConcurrentWorkers || 5)))
+  merged.maxConcurrentWorkers = Math.max(1, Math.min(64, Math.floor(merged.maxConcurrentWorkers || 10)))
+  merged.routerEffort = String(merged.routerEffort ?? '').trim()
+  merged.workerEffort = String(merged.workerEffort ?? '').trim()
+  merged.decisionEffort = String(merged.decisionEffort ?? '').trim()
   merged.routerTriageTimeoutMs = Math.max(2_000, Math.min(120_000, Math.floor(merged.routerTriageTimeoutMs || 15_000)))
   merged.decisionTimeoutMs = Math.max(500, Math.min(30_000, Math.floor(merged.decisionTimeoutMs || 3_000)))
   merged.decisionConfidenceThreshold = Math.max(0, Math.min(1, Number(merged.decisionConfidenceThreshold ?? 0.75)))

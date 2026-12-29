@@ -66,7 +66,7 @@ export type DecisionResult =
   }
 
 export interface SmallLlmInvoker {
-  (params: { provider: string; model: string; prompt: string; signal: AbortSignal }): Promise<string>
+  (params: { provider: string; model: string; prompt: string; reasoningEffort?: string; signal: AbortSignal }): Promise<string>
 }
 
 export interface DecisionClientDeps {
@@ -247,7 +247,13 @@ export class DecisionClient {
       const timer = setTimeout(() => controller.abort(), timeoutMs)
       let text: string
       try {
-        text = await this.deps.smallLlm({ provider, model, prompt, signal: controller.signal })
+        text = await this.deps.smallLlm({
+          provider,
+          model,
+          prompt,
+          ...(settings.decisionEffort ? { reasoningEffort: settings.decisionEffort } : {}),
+          signal: controller.signal,
+        })
       } finally {
         clearTimeout(timer)
       }
@@ -300,6 +306,7 @@ export class DecisionClient {
           workspaceId: s.workspaceId,
           title: s.title,
           state: s.state,
+          lastSummary: s.lastSummary ? redactText(s.lastSummary, 80) : undefined,
         })),
       }),
       questions: {
@@ -307,8 +314,8 @@ export class DecisionClient {
         action: {
           type: 'choice',
           criteria: {
-            new: 'start a fresh worker session for this task',
-            continue: 'follow up on an active/recent session in the same workspace',
+            new: 'start a fresh worker session for a genuinely unrelated task',
+            continue: 'follow up, update, nudge ("为什么不继续", "继续", "顺便改下"), or check progress on an active/recent session',
             clarify: 'too vague to pick a workspace or goal safely',
             wayfinder: 'large open-ended multi-repo design requiring decomposition first',
           },
