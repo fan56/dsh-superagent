@@ -11,6 +11,14 @@ import z from '@deepseek-ai/schemastery'
 import type { SuperAgentSettings } from './types.ts'
 
 export const DEFAULT_STATE_DIR = path.join(homedir(), '.dsh', 'superagent')
+export const DEFAULT_ORCHESTRATOR_PROVIDER = 'dsh-orchestrator'
+export const DEFAULT_ORCHESTRATOR_COMBO = 'orchestrator'
+
+export function normalizeOrchestratorCombo(raw?: string): string {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed || trimmed === DEFAULT_ORCHESTRATOR_PROVIDER) return DEFAULT_ORCHESTRATOR_COMBO
+  return trimmed
+}
 
 export function expandHome(input: string): string {
   if (input === '~') return homedir()
@@ -22,9 +30,11 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   stateDir: DEFAULT_STATE_DIR,
   maxConcurrentWorkers: 5,
   defaultWorkerOrchestrator: true,
-  defaultOrchestratorCombo: 'dsh-orchestrator',
+  defaultOrchestratorCombo: DEFAULT_ORCHESTRATOR_COMBO,
   routerProvider: '',
   routerModel: '',
+  workerProvider: '',
+  workerModel: '',
   questionPolicy: 'human_only',
   routerTriageTimeoutMs: 15_000,
   decisionEnabled: false,
@@ -46,9 +56,11 @@ export const Config = z.object({
   stateDir: z.string().default(DEFAULT_STATE_DIR),
   maxConcurrentWorkers: z.number().default(5),
   defaultWorkerOrchestrator: z.boolean().default(true),
-  defaultOrchestratorCombo: z.string().default('dsh-orchestrator'),
+  defaultOrchestratorCombo: z.string().default(DEFAULT_ORCHESTRATOR_COMBO),
   routerProvider: z.string().default(''),
   routerModel: z.string().default(''),
+  workerProvider: z.string().default(''),
+  workerModel: z.string().default(''),
   questionPolicy: z.union(['human_only', 'router_triage', 'router_first']).default('human_only'),
   routerTriageTimeoutMs: z.number().default(15_000),
   decisionEnabled: z.boolean().default(false),
@@ -72,6 +84,7 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
     ...(raw ?? {}),
   }
   merged.stateDir = path.resolve(expandHome(merged.stateDir || DEFAULT_STATE_DIR))
+  merged.defaultOrchestratorCombo = normalizeOrchestratorCombo(merged.defaultOrchestratorCombo)
   merged.maxConcurrentWorkers = Math.max(1, Math.min(32, Math.floor(merged.maxConcurrentWorkers || 5)))
   merged.routerTriageTimeoutMs = Math.max(2_000, Math.min(120_000, Math.floor(merged.routerTriageTimeoutMs || 15_000)))
   merged.decisionTimeoutMs = Math.max(500, Math.min(30_000, Math.floor(merged.decisionTimeoutMs || 3_000)))

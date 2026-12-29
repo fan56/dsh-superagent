@@ -541,35 +541,134 @@
       cursor: pointer;
     }
 
-    /* Bottom Composer */
+    /* Lifted two-row floating composer card (bottom, above status bar) */
+    .composer-dock {
+      padding: 10px 18px 12px;
+      background: var(--bg);
+      border-top: 1px solid var(--line);
+      flex-shrink: 0;
+    }
+    .composer-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: 0 2px 8px rgba(20, 33, 43, 0.05);
+      transition: border-color var(--transition), box-shadow var(--transition);
+    }
+    .composer-card:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 12%, transparent);
+    }
+    .composer-input {
+      width: 100%;
+      height: 34px;
+      border: none;
+      background: transparent;
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 13.5px;
+      line-height: 1.45;
+      padding: 0 4px;
+      outline: none;
+    }
+    .composer-input::placeholder { color: var(--ink-3); }
     .composer-bar {
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 10px;
-      padding: 12px 24px;
-      background: var(--surface);
-      border-top: 1px solid var(--line);
-      flex-shrink: 0;
       flex-wrap: wrap;
     }
-    .composer-bar .input { flex: 1; min-width: 240px; }
+    .composer-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .composer-bar .select { height: 30px; font-size: 12px; width: 136px; padding: 0 8px; }
     .check-label {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      height: 36px;
+      height: 30px;
       padding: 0 6px;
-      font-size: 12.5px;
+      font-size: 12px;
       color: var(--ink-2);
       cursor: pointer;
       user-select: none;
     }
-    .check-label input { width: 15px; height: 15px; accent-color: var(--accent); margin: 0; }
+    .check-label input { width: 14px; height: 14px; accent-color: var(--accent); margin: 0; }
     .kbd {
       font-family: var(--font-mono);
       font-size: 10.5px;
       opacity: 0.80;
     }
+
+    /* Persistent 30px bottom status bar across all 4 tabs */
+    .statusbar {
+      height: 30px;
+      padding: 0 16px;
+      border-top: 1px solid var(--line);
+      background: var(--surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 11.5px;
+      color: var(--ink-2);
+      flex-shrink: 0;
+      user-select: none;
+      font-variant-numeric: tabular-nums;
+      overflow: hidden;
+    }
+    .sb-zone {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      flex-shrink: 0;
+    }
+    .sb-mid {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    @media (max-width: 960px) {
+      .sb-mid { display: none; }
+    }
+    .sb-sep { color: var(--line-strong); padding: 0 2px; font-size: 10px; }
+    .sb-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--ink-2);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      line-height: 1;
+      height: 22px;
+      padding: 0 6px;
+      border-radius: var(--r-sm);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background var(--transition), color var(--transition);
+    }
+    .sb-btn:hover { background: var(--surface-2); color: var(--ink); }
+    .sb-btn.ok { color: var(--ok); }
+    .sb-btn.warn { color: var(--warn); }
+    .sb-btn.danger { color: var(--danger); }
+    .sb-btn.accent { color: var(--accent); }
+    .sb-btn.muted { color: var(--ink-3); }
 
     /* Question Cards — matches .dsh-orc-cfg__tl-banner */
     .q-card {
@@ -860,18 +959,6 @@
           </svg>
           <span>SuperAgent</span>
         </div>
-        <span class="divider-v" aria-hidden="true"></span>
-        <div class="status-strip no-drag">
-          <span class="status-inline ok"><span class="dot ok"></span>Router · 就绪</span>
-          <span class="status-sep" aria-hidden="true">·</span>
-          <span class="status-inline" id="topSlots">槽位 0/5</span>
-          <span class="status-sep" aria-hidden="true">·</span>
-          <span class="status-inline" id="topDecision">Decision · systemone</span>
-          <button type="button" class="meta-tag danger" id="topPendingBtn" onclick="switchTab('questions')">
-            <svg class="icon sm" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V5a2 2 0 0 0-4 0v9a6 6 0 0 0 6 6h2a6 6 0 0 0 6-6v-3a2 2 0 0 0-2-2"/></svg>
-            <span id="topPendingCount">2</span> 待拍板
-          </button>
-        </div>
       </div>
 
       <div class="topbar-right">
@@ -921,26 +1008,32 @@
           </section>
         </div>
 
-        <footer class="composer-bar">
-          <select class="select" id="composerWs" aria-label="目标 Workspace">
-            <option value="">自动路由</option>
-            <option value="ws_tui">dsh-tui-pi</option>
-            <option value="ws_geo">cs-geely-geo</option>
-            <option value="ws_mem">dsh-topics-memory</option>
-          </select>
-          <select class="select" id="composerMode" aria-label="派发模式" style="width:128px;">
-            <option value="fast">快速派单</option>
-            <option value="wayfinder">先拆解</option>
-          </select>
-          <label class="check-label">
-            <input type="checkbox" id="composerOrch" checked>
-            <span>Orchestrator</span>
-          </label>
-          <input class="input" id="composerInput" type="text" placeholder="输入需求，按 Enter 生成卡片投入 Router…" onkeydown="if(event.key==='Enter'){submitRequest();}">
-          <button class="btn primary" type="button" onclick="submitRequest()">
-            投入 Router <span class="kbd">⏎</span>
-          </button>
-        </footer>
+        <div class="composer-dock">
+          <div class="composer-card">
+            <input class="composer-input" id="composerInput" type="text" placeholder="输入需求，按 Enter 生成卡片投入 Router…" onkeydown="if(event.key==='Enter'){submitRequest();}">
+            <div class="composer-bar">
+              <div class="composer-controls">
+                <select class="select" id="composerWs" aria-label="目标 Workspace">
+                  <option value="">自动路由</option>
+                  <option value="ws_tui">dsh-tui-pi</option>
+                  <option value="ws_geo">cs-geely-geo</option>
+                  <option value="ws_mem">dsh-topics-memory</option>
+                </select>
+                <select class="select" id="composerMode" aria-label="派发模式" style="width:118px;">
+                  <option value="fast">快速派单</option>
+                  <option value="wayfinder">先拆解</option>
+                </select>
+                <label class="check-label">
+                  <input type="checkbox" id="composerOrch" checked>
+                  <span>Orchestrator</span>
+                </label>
+              </div>
+              <button class="btn primary sm" type="button" onclick="submitRequest()">
+                投入 Router <span class="kbd">⏎</span>
+              </button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- TAB 2: ATTENTION QUEUE -->
@@ -1032,6 +1125,37 @@
         </div>
       </section>
     </main>
+
+    <footer class="statusbar" role="status" aria-label="SuperAgent 状态栏">
+      <div class="sb-zone">
+        <button type="button" class="sb-btn ok" id="sbRouterBtn" title="点击暂停或恢复自动派单" onclick="toggleSetting('paused')">
+          <span class="dot ok" id="sbRouterDot"></span>
+          <span id="sbRouterLabel">Router · 就绪</span>
+        </button>
+        <span class="sb-sep" aria-hidden="true">·</span>
+        <button type="button" class="sb-btn" id="sbSlotsBtn" title="回到指挥台" onclick="switchTab('flow')">槽位 0/5</button>
+        <span class="sb-sep" aria-hidden="true">·</span>
+        <button type="button" class="sb-btn danger" id="sbPendingBtn" title="查看待拍板提问队列" onclick="switchTab('questions')">
+          <svg class="icon sm" viewBox="0 0 24 24" aria-hidden="true" style="width:12px;height:12px;"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V5a2 2 0 0 0-4 0v9a6 6 0 0 0 6 6h2a6 6 0 0 0 6-6v-3a2 2 0 0 0-2-2"/></svg>
+          <span id="sbPendingLabel">2 待拍板 (P0:1)</span>
+        </button>
+      </div>
+      <div class="sb-mid">
+        <button type="button" class="sb-btn" id="sbPolicyBtn" title="配置提问与注意力策略" onclick="switchTab('settings');switchConfigSection('attention');">策略: Router 预筛</button>
+        <span class="sb-sep" aria-hidden="true">·</span>
+        <button type="button" class="sb-btn accent" id="sbDecisionBtn" title="配置 Decision 快速决策层" onclick="switchTab('settings');switchConfigSection('decision');">Decision: systemone · 184ms</button>
+        <span class="sb-sep" aria-hidden="true">·</span>
+        <button type="button" class="sb-btn ok" id="sbOrchBtn" title="配置 Router 与执行策略" onclick="switchTab('settings');switchConfigSection('execution');">Orch: ON</button>
+      </div>
+      <div class="sb-zone">
+        <button type="button" class="sb-btn mono" id="sbUsageBtn" title="查看监控与效能" onclick="switchTab('metrics')">19 轮 · 87.2k tok</button>
+        <span class="sb-sep" aria-hidden="true">·</span>
+        <button type="button" class="sb-btn muted" id="sbSyncBtn" title="立即刷新快照" onclick="showToast('已同步最新快照')">
+          <span class="dot"></span>
+          <span>已同步</span>
+        </button>
+      </div>
+    </footer>
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -1045,7 +1169,21 @@
       settings: {
         paused: false,
         defaultOrchestrator: true,
-        combo: 'dsh-orchestrator',
+        combo: 'orchestrator',
+        combos: [
+          { id: 'orchestrator', name: 'Orchestrator（默认）' },
+          { id: 'orchestrator-glm', name: 'Orchestrator · glm' },
+          { id: 'orchestrator-deepseek-fast', name: 'Orchestrator · deepseek-fast' }
+        ],
+        routerProvider: '',
+        routerModel: '',
+        workerProvider: '',
+        workerModel: '',
+        llmCatalog: [
+          { id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash' }, { id: 'deepseek-chat', name: 'DeepSeek Chat' }] },
+          { id: 'anthropic', name: 'Anthropic', models: [{ id: 'claude-sonnet-4', name: 'Claude Sonnet 4' }] },
+          { id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini' }] }
+        ],
         maxSlots: 5,
         questionPolicy: 'router_triage',
         triageTimeoutMs: 15000,
@@ -1220,18 +1358,59 @@
         + '</div></div>';
     }
 
+    function renderStatusBar() {
+      var oq = openQuestions();
+      var p0 = oq.filter(function (q) { return q.priority === 0; }).length;
+      var activeSlots = state.sessions.filter(function (s) { return s.state === 'running'; }).length;
+      var totalTurns = state.sessions.reduce(function (acc, s) { return acc + (s.turns || 0); }, 0);
+      var totalTokK = state.sessions.reduce(function (acc, s) { return acc + (parseFloat(s.tok) || 0); }, 0);
+
+      var rb = document.getElementById('sbRouterBtn');
+      var rd = document.getElementById('sbRouterDot');
+      var rl = document.getElementById('sbRouterLabel');
+      if (state.settings.paused) {
+        rb.className = 'sb-btn muted'; rd.className = 'dot'; rl.textContent = 'Router · 已暂停';
+      } else {
+        rb.className = 'sb-btn ok'; rd.className = 'dot ok'; rl.textContent = 'Router · 就绪';
+      }
+
+      var sbSlots = document.getElementById('sbSlotsBtn');
+      sbSlots.textContent = '槽位 ' + activeSlots + '/' + state.settings.maxSlots;
+      sbSlots.className = 'sb-btn' + (activeSlots >= state.settings.maxSlots ? ' warn' : '');
+
+      var sbPend = document.getElementById('sbPendingBtn');
+      var sbPendL = document.getElementById('sbPendingLabel');
+      sbPend.className = 'sb-btn ' + (p0 > 0 ? 'danger' : (oq.length > 0 ? 'warn' : 'muted'));
+      sbPendL.textContent = oq.length > 0 ? (oq.length + ' 待拍板' + (p0 > 0 ? ' (P0:' + p0 + ')' : '')) : '0 待拍板';
+
+      var polMap = { human_only: '全转人工', router_triage: 'Router 预筛', router_first: '优先代答' };
+      document.getElementById('sbPolicyBtn').textContent = '策略: ' + (polMap[state.settings.questionPolicy] || state.settings.questionPolicy);
+
+      var sbDec = document.getElementById('sbDecisionBtn');
+      if (state.settings.decisionEnabled) {
+        sbDec.className = 'sb-btn accent';
+        sbDec.textContent = 'Decision: ' + state.settings.decisionBackend + ' · 184ms';
+      } else {
+        sbDec.className = 'sb-btn muted';
+        sbDec.textContent = 'Decision: OFF';
+      }
+
+      var sbOrch = document.getElementById('sbOrchBtn');
+      sbOrch.className = 'sb-btn ' + (state.settings.defaultOrchestrator ? 'ok' : 'muted');
+      sbOrch.textContent = 'Orch: ' + (state.settings.defaultOrchestrator ? 'ON' : 'OFF');
+
+      document.getElementById('sbUsageBtn').textContent = totalTurns + ' 轮 · ' + totalTokK.toFixed(1) + 'k tok';
+    }
+
     function renderFlow() {
       var oq = openQuestions();
       var activeSlots = state.sessions.filter(function (s) { return s.state === 'running'; }).length;
-      document.getElementById('topSlots').textContent = '槽位 ' + activeSlots + '/' + state.settings.maxSlots;
       document.getElementById('colSlotsBadge').textContent = '槽位 ' + activeSlots + '/' + state.settings.maxSlots;
-      document.getElementById('topPendingCount').textContent = String(oq.length);
-      document.getElementById('topPendingBtn').classList.toggle('hidden', oq.length === 0);
       var qc = document.getElementById('tabQCount');
       qc.textContent = String(oq.length);
       qc.classList.toggle('hidden', oq.length === 0);
       document.getElementById('reqCountBadge').textContent = String(state.requests.length);
-      document.getElementById('topDecision').textContent = 'Decision · ' + (state.settings.decisionEnabled ? state.settings.decisionBackend : 'OFF');
+      renderStatusBar();
 
       // 01 Requests
       document.getElementById('colRequests').innerHTML = state.requests.map(function (r) {
@@ -1373,6 +1552,31 @@
       renderConfig();
     }
 
+    function setCatalogProvider(provKey, modelKey, prov) {
+      state.settings[provKey] = prov;
+      if (!prov) {
+        state.settings[modelKey] = '';
+      } else {
+        var entry = state.settings.llmCatalog.find(function (p) { return p.id === prov; });
+        state.settings[modelKey] = (entry && entry.models[0]) ? entry.models[0].id : '';
+      }
+      showToast('已保存');
+      renderAll();
+      renderConfig();
+    }
+
+    function setSmallLlmProvider(prov) {
+      if (!prov) {
+        state.settings.decisionModel = '';
+      } else {
+        var entry = state.settings.llmCatalog.find(function (p) { return p.id === prov; });
+        state.settings.decisionModel = (entry && entry.models[0]) ? (prov + '/' + entry.models[0].id) : '';
+      }
+      showToast('已保存');
+      renderAll();
+      renderConfig();
+    }
+
     function renderSwitch(key, title, desc) {
       var on = !!state.settings[key];
       return '<div class="switch-row"><div><strong>' + title + '</strong><span>' + desc + '</span></div>'
@@ -1393,12 +1597,38 @@
           }).join('')
           + '</tbody></table></div>';
       } else if (sec === 'execution') {
-        html = '<div class="panel"><div class="panel-head"><div><h2>Router 与执行策略</h2><p>管理全局并发槽位与 Worker 默认 Orchestrator 行为。</p></div></div>'
+        var comboOpts = state.settings.combos.map(function (c) {
+          return '<option value="' + c.id + '"' + (state.settings.combo === c.id ? ' selected' : '') + '>' + c.name + '</option>';
+        }).join('');
+        var catalog = state.settings.llmCatalog;
+        var renderPair = function (prefix, provKey, modelKey) {
+          var pv = state.settings[provKey] || '';
+          var mv = state.settings[modelKey] || '';
+          var pe = catalog.find(function (p) { return p.id === pv; });
+          var pOpts = '<option value="">跟随宿主默认</option>' + catalog.map(function (p) {
+            return '<option value="' + p.id + '"' + (pv === p.id ? ' selected' : '') + '>' + p.name + '</option>';
+          }).join('');
+          var mHtml = !pv
+            ? '<select class="select" disabled><option value="">跟随 DSH 默认模型</option></select>'
+            : '<select class="select" onchange="setSetting(\'' + modelKey + '\', this.value)">' + (pe ? pe.models : []).map(function (m) {
+              return '<option value="' + m.id + '"' + (mv === m.id ? ' selected' : '') + '>' + m.name + '</option>';
+            }).join('') + '</select>';
+          return '<label class="field">' + prefix + ' Provider<select class="select" onchange="setCatalogProvider(\'' + provKey + '\', \'' + modelKey + '\', this.value)">' + pOpts + '</select></label>'
+            + '<label class="field">' + prefix + ' 模型' + mHtml + '</label>';
+        };
+        html = '<div class="panel"><div class="panel-head"><div><h2>Router 与执行策略</h2><p>管理全局并发槽位、Router 模型与 Worker 默认 Orchestrator 行为。</p></div></div>'
           + renderSwitch('paused', '暂停自动派单', '新需求卡保留在队列中，已运行的 Worker 不受影响。')
-          + renderSwitch('defaultOrchestrator', 'Worker 默认开启 dsh-orchestrator', '新派发会话默认走 Planner → Executor → Review 闭环。')
           + '<div class="form-grid">'
           + '<label class="field">全局最大并发槽位<input class="input mono" type="number" value="' + state.settings.maxSlots + '" onchange="setSetting(\'maxSlots\', Number(this.value)||5)"></label>'
-          + '<label class="field">默认 Orchestrator 组合<input class="input mono" type="text" value="' + state.settings.combo + '" onchange="setSetting(\'combo\', this.value)"></label>'
+          + renderPair('Router', 'routerProvider', 'routerModel')
+          + '</div>'
+          + '<div style="border-top:1px solid var(--line);padding-top:12px;display:flex;flex-direction:column;gap:12px;">'
+          + renderSwitch('defaultOrchestrator', 'Worker 默认开启 dsh-orchestrator', '新派发会话默认走 Planner → Executor → Review 闭环。')
+          + '<div class="form-grid">'
+          + '<label class="field">默认 Orchestrator 组合<select class="select" onchange="setSetting(\'combo\', this.value)">' + comboOpts + '</select></label>'
+          + '</div>'
+          + '<div style="font-size:12px;color:var(--ink-2);font-weight:600;">Worker 直连模型（关闭 Orchestrator 时生效）</div>'
+          + '<div class="form-grid">' + renderPair('Worker', 'workerProvider', 'workerModel') + '</div>'
           + '</div></div>';
       } else if (sec === 'attention') {
         var pols = [
@@ -1410,17 +1640,46 @@
           + '<div class="seg-grid">' + pols.map(function (p) {
             var active = state.settings.questionPolicy === p[0];
             return '<button type="button" class="seg-card" role="radio" aria-checked="' + (active ? 'true' : 'false') + '" onclick="setSetting(\'questionPolicy\', \'' + p[0] + '\')"><strong>' + p[1] + '</strong><span>' + p[2] + '</span></button>';
-          }).join('') + '</div></div>';
+          }).join('') + '</div>'
+          + '<div class="form-grid">'
+          + '<label class="field">Router 预筛超时（秒，超时自动 fail-open 至人工）<input class="input mono" type="number" min="2" max="120" step="1" value="' + Math.round((state.settings.triageTimeoutMs || 15000) / 1000) + '" onchange="setSetting(\'triageTimeoutMs\', Math.max(2000, Math.min(120000, Math.round((Number(this.value)||15)*1000))))"></label>'
+          + '</div></div>';
       } else if (sec === 'decision') {
-        html = '<div class="panel"><div class="panel-head"><div><h2>Decision 快速决策层</h2><p>可选 200ms 级分诊层。关闭或异常时严格 Fail-Open，退回纯 LLM 与人工路径。</p></div></div>'
+        var decModelHtml = '';
+        if (state.settings.decisionBackend === 'systemone') {
+          var defModel = state.settings.decisionProvider === 'go' ? 'jev-1.14' : 'jev-1.13.0';
+          var dmOpts = [
+            ['', '后端默认（' + defModel + '）'],
+            ['jev-1.13.0', 'jev-1.13.0'],
+            ['jev-1.14', 'jev-1.14'],
+            ['gemini-decision-1', 'gemini-decision-1（仅 go 网关）']
+          ].map(function (o) {
+            return '<option value="' + o[0] + '"' + (state.settings.decisionModel === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+          }).join('');
+          decModelHtml = '<label class="field">System One 提供方<select class="select" onchange="setSetting(\'decisionProvider\', this.value)"><option value="native"' + (state.settings.decisionProvider === 'native' ? ' selected' : '') + '>native (api.typesafe.ai)</option><option value="go"' + (state.settings.decisionProvider === 'go' ? ' selected' : '') + '>go (opencode.ai)</option></select></label>'
+            + '<label class="field">Decision 模型<select class="select" onchange="setSetting(\'decisionModel\', this.value)">' + dmOpts + '</select></label>';
+        } else {
+          var smParts = String(state.settings.decisionModel || '').split('/');
+          var smP = smParts.length > 1 ? smParts[0] : '';
+          var smM = smParts.length > 1 ? smParts.slice(1).join('/') : '';
+          var smPEntry = state.settings.llmCatalog.find(function (p) { return p.id === smP; });
+          decModelHtml = '<label class="field">小模型 Provider<select class="select" onchange="setSmallLlmProvider(this.value)"><option value="">请选择 Provider…</option>'
+            + state.settings.llmCatalog.map(function (p) { return '<option value="' + p.id + '"' + (smP === p.id ? ' selected' : '') + '>' + p.name + '</option>'; }).join('')
+            + '</select></label>'
+            + '<label class="field">小模型 Model' + (!smP
+              ? '<select class="select" disabled><option value="">先选 Provider</option></select>'
+              : '<select class="select" onchange="setSetting(\'decisionModel\', \'' + smP + '/\' + this.value)">' + (smPEntry ? smPEntry.models : []).map(function (m) { return '<option value="' + m.id + '"' + (smM === m.id ? ' selected' : '') + '>' + m.name + '</option>'; }).join('') + '</select>')
+            + '</label>';
+        }
+        html = '<div class="panel"><div class="panel-head"><div><h2>Decision 快速决策层</h2><p>可选的亚秒级快速分诊层。关闭或异常时严格 Fail-Open，退回纯 LLM 与人工路径。</p></div></div>'
           + renderSwitch('decisionEnabled', '启用 Decision 决策层', '关闭后零外部请求，完全按纯 LLM 运行。')
           + '<div class="seg-grid">'
           + '<button type="button" class="seg-card" role="radio" aria-checked="' + (state.settings.decisionBackend === 'systemone' ? 'true' : 'false') + '" onclick="setSetting(\'decisionBackend\', \'systemone\')"><strong>System One</strong><span>TypeSafe Jev / gemini-decision-1 校准分类与打分。</span></button>'
           + '<button type="button" class="seg-card" role="radio" aria-checked="' + (state.settings.decisionBackend === 'small-llm' ? 'true' : 'false') + '" onclick="setSetting(\'decisionBackend\', \'small-llm\')"><strong>极快小模型 (ctx.llm)</strong><span>复用宿主已配置的快模型输出结构化 JSON。</span></button>'
           + '</div>'
           + '<div class="form-grid">'
-          + '<label class="field">System One 提供方<select class="select" onchange="setSetting(\'decisionProvider\', this.value)"><option value="native">native (api.typesafe.ai)</option><option value="go">go (opencode.ai)</option></select></label>'
-          + '<label class="field">模型 ID<input class="input mono" value="' + state.settings.decisionModel + '" onchange="setSetting(\'decisionModel\', this.value)"></label>'
+          + decModelHtml
+          + '<label class="field">超时阈值（秒）<input class="input mono" type="number" min="0.5" max="30" step="0.5" value="' + Number(((state.settings.decisionTimeoutMs || 3000) / 1000).toFixed(1)) + '" onchange="setSetting(\'decisionTimeoutMs\', Math.max(500, Math.min(30000, Math.round((Number(this.value)||3)*1000))))"></label>'
           + '</div>'
           + renderSwitch('siteIntake', 'intake_triage', '入口需求预判目标 Workspace 与动作。')
           + renderSwitch('siteQuestion', 'question_triage', 'Worker 提问风险定级与代答分诊。')

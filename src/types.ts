@@ -248,6 +248,8 @@ export interface SuperAgentSettings {
   defaultOrchestratorCombo: string
   routerProvider: string
   routerModel: string
+  workerProvider: string
+  workerModel: string
   questionPolicy: QuestionPolicy
   routerTriageTimeoutMs: number
   decisionEnabled: boolean
@@ -285,6 +287,17 @@ export interface WorkerSnapshot extends WorkspaceConfig {
   failedSessions: number
 }
 
+export interface OrchestratorComboOption {
+  id: string
+  name: string
+}
+
+export interface LlmCatalogProvider {
+  id: string
+  name: string
+  models: Array<{ id: string; name: string }>
+}
+
 export interface DashboardSnapshot {
   now: number
   runtime: RuntimeMeta
@@ -307,6 +320,9 @@ export interface DashboardSnapshot {
     avgLatencyMs: number
   }
   dshWorkspaces?: Array<{ id: string; title: string; cwd: string }>
+  orchestratorCombos?: OrchestratorComboOption[]
+  orchestratorAvailable?: boolean
+  llmCatalog?: LlmCatalogProvider[]
 }
 
 export interface TelemetryEvent {

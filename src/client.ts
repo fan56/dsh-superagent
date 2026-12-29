@@ -263,24 +263,89 @@ void (function dshSuperAgentClient() {
     .sa-btn.sm { height: 30px; padding: 0 11px; font-size: 12px; }
     .sa-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 
-    /* Bottom composer */
-    .sa-composer-wrap {
-      padding: 12px 22px; border-top: 1px solid var(--sa-border);
-      background: var(--sa-surface); flex-shrink: 0;
+    /* Lifted two-row floating composer card (bottom, above status bar) */
+    .sa-composer-dock {
+      padding: 10px 18px 12px;
+      background: var(--sa-bg);
+      border-top: 1px solid var(--sa-border);
+      flex-shrink: 0;
     }
     .sa-composer-chips {
       display: flex; align-items: center; gap: 6px; margin-bottom: 8px; flex-wrap: wrap;
     }
     .sa-chip {
-      border: 1px solid var(--sa-border); background: var(--sa-surface-2); color: var(--sa-fg-2);
+      border: 1px solid var(--sa-border); background: var(--sa-surface); color: var(--sa-fg-2);
       border-radius: var(--sa-r-pill); padding: 2px 10px; font-size: 11px; cursor: pointer; font-family: inherit;
       transition: color 150ms var(--sa-ease), border-color 150ms var(--sa-ease);
     }
     .sa-chip:hover { color: var(--sa-fg); border-color: var(--sa-border-strong); }
-    .sa-composer { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
-    .sa-composer .sa-input { flex: 1; min-width: 220px; }
-    .sa-composer input[type="checkbox"] { accent-color: var(--sa-accent); width: 15px; height: 15px; margin: 0; }
+    .sa-composer-card {
+      background: var(--sa-surface);
+      border: 1px solid var(--sa-border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: flex; flex-direction: column; gap: 8px;
+      box-shadow: 0 2px 8px rgba(20, 33, 43, 0.05);
+      transition: border-color 150ms var(--sa-ease), box-shadow 150ms var(--sa-ease);
+    }
+    .sa-composer-card:focus-within {
+      border-color: var(--sa-accent);
+      box-shadow: 0 2px 10px color-mix(in srgb, var(--sa-accent) 12%, transparent);
+    }
+    .sa-composer-input {
+      width: 100%; height: 34px;
+      border: none; background: transparent; color: var(--sa-fg);
+      font-family: inherit; font-size: 13.5px; line-height: 1.45;
+      padding: 0 4px; outline: none;
+    }
+    .sa-composer-input::placeholder { color: var(--sa-muted); }
+    .sa-composer-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
+    .sa-composer-controls {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .sa-composer-bar .sa-select { height: 30px; font-size: 12px; padding: 0 9px; }
+    .sa-composer-bar input[type="checkbox"] { accent-color: var(--sa-accent); width: 14px; height: 14px; margin: 0; }
     .sa-kbd { font-family: var(--sa-mono); font-size: 10.5px; opacity: 0.80; }
+
+    /* Persistent 30px bottom status bar across all tabs */
+    .sa-statusbar {
+      height: 30px; padding: 0 16px;
+      border-top: 1px solid var(--sa-border);
+      background: var(--sa-surface);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      font-size: 11.5px; color: var(--sa-fg-2);
+      flex-shrink: 0; user-select: none;
+      font-variant-numeric: tabular-nums;
+      overflow: hidden;
+    }
+    .sa-sb-zone {
+      display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex-shrink: 0;
+    }
+    .sa-sb-mid {
+      display: inline-flex; align-items: center; gap: 4px; min-width: 0;
+      overflow: hidden;
+    }
+    @media (max-width: 960px) {
+      .sa-sb-mid { display: none; }
+    }
+    .sa-sb-sep { color: var(--sa-border-strong); padding: 0 2px; font-size: 10px; }
+    .sa-sb-btn {
+      appearance: none; border: none; background: transparent; color: var(--sa-fg-2);
+      font-family: inherit; font-size: 11.5px; font-weight: 500; line-height: 1;
+      height: 22px; padding: 0 6px; border-radius: var(--sa-r-sm);
+      display: inline-flex; align-items: center; gap: 5px;
+      cursor: pointer; white-space: nowrap; flex-shrink: 0;
+      transition: background 140ms var(--sa-ease), color 140ms var(--sa-ease);
+    }
+    .sa-sb-btn:hover { background: var(--sa-surface-2); color: var(--sa-fg); }
+    .sa-sb-btn:focus-visible { outline: 2px solid var(--sa-focus); outline-offset: -1px; }
+    .sa-sb-btn.ok { color: var(--sa-ok-fg); }
+    .sa-sb-btn.warn { color: var(--sa-warn-fg); }
+    .sa-sb-btn.err { color: var(--sa-err-fg); }
+    .sa-sb-btn.accent { color: var(--sa-accent); }
+    .sa-sb-btn.muted { color: var(--sa-muted); }
 
     /* Inputs & native select (no extra background-image chevron) */
     .sa-input, .sa-select, .sa-textarea {
@@ -752,7 +817,7 @@ void (function dshSuperAgentClient() {
         const [sending, setSending] = useState(false)
         const [steerDraft, setSteerDraft] = useState({})
         const [steerOpen, setSteerOpen] = useState('')
-        const [wsForm, setWsForm] = useState({ name: '', cwd: '', description: '', maxConcurrency: 2, defaultOrchestrator: true, orchestratorCombo: 'dsh-orchestrator' })
+        const [wsForm, setWsForm] = useState({ name: '', cwd: '', description: '', maxConcurrency: 2, defaultOrchestrator: true, orchestratorCombo: '' })
         const [windowDays, setWindowDays] = useState(7)
 
         const notify = useCallback((msg: string) => {
@@ -906,7 +971,7 @@ void (function dshSuperAgentClient() {
           }
           const ok = await upsertWorkspace(wsForm)
           if (ok) {
-            setWsForm({ name: '', cwd: '', description: '', maxConcurrency: 2, defaultOrchestrator: true, orchestratorCombo: 'dsh-orchestrator' })
+            setWsForm({ name: '', cwd: '', description: '', maxConcurrency: 2, defaultOrchestrator: true, orchestratorCombo: '' })
           }
         }
 
@@ -1132,8 +1197,8 @@ void (function dshSuperAgentClient() {
             ),
           ),
 
-          // Docked bottom composer
-          h('div', { className: 'sa-composer-wrap' },
+          // Lifted two-row floating composer card (bottom, above status bar)
+          h('div', { className: 'sa-composer-dock' },
             requests.length === 0
               ? h('div', { className: 'sa-composer-chips' },
                   h('span', { className: 'sa-card-meta' }, '示例：'),
@@ -1142,30 +1207,34 @@ void (function dshSuperAgentClient() {
                   ),
                 )
               : null,
-            h('div', { className: 'sa-composer' },
-              h('select', { className: 'sa-select', value: composerWs, onChange: (e: any) => setComposerWs(e.target.value) },
-                h('option', { value: '' }, '自动路由'),
-                ...workspaces.map((ws: any) => h('option', { key: ws.id, value: ws.id }, ws.name)),
-              ),
-              h('select', { className: 'sa-select', value: composerMode, onChange: (e: any) => setComposerMode(e.target.value) },
-                h('option', { value: 'fast' }, '快速派单'),
-                h('option', { value: 'wayfinder' }, '先拆解'),
-              ),
-              h('label', { className: 'sa-row', style: { fontSize: '12px', color: 'var(--sa-muted)', cursor: 'pointer', gap: '5px' } },
-                h('input', { type: 'checkbox', checked: composerOrch, onChange: (e: any) => setComposerOrch(!!e.target.checked) }),
-                'Orchestrator',
-              ),
+            h('div', { className: 'sa-composer-card' },
               h('input', {
-                className: 'sa-input',
-                placeholder: '输入需求，回车生成卡片投入 Router…',
+                className: 'sa-composer-input',
+                placeholder: '输入需求，按 Enter 生成卡片投入 Router…',
                 value: composerText,
                 onChange: (e: any) => setComposerText(e.target.value),
                 onKeyDown: (e: any) => { if (e.key === 'Enter' && !e.shiftKey) handleSubmit() },
               }),
-              h('button', {
-                type: 'button', className: 'sa-btn primary', disabled: sending || !composerText.trim(),
-                onClick: handleSubmit,
-              }, sending ? '派发中…' : '投入 Router', sending ? null : h('kbd', { className: 'sa-kbd' }, '⏎')),
+              h('div', { className: 'sa-composer-bar' },
+                h('div', { className: 'sa-composer-controls' },
+                  h('select', { className: 'sa-select', 'aria-label': '目标 Workspace', value: composerWs, onChange: (e: any) => setComposerWs(e.target.value) },
+                    h('option', { value: '' }, '自动路由'),
+                    ...workspaces.map((ws: any) => h('option', { key: ws.id, value: ws.id }, ws.name)),
+                  ),
+                  h('select', { className: 'sa-select', 'aria-label': '派发模式', value: composerMode, onChange: (e: any) => setComposerMode(e.target.value) },
+                    h('option', { value: 'fast' }, '快速派单'),
+                    h('option', { value: 'wayfinder' }, '先拆解'),
+                  ),
+                  h('label', { className: 'sa-row', style: { fontSize: '12px', color: 'var(--sa-fg-2)', cursor: 'pointer', gap: '5px', padding: '0 4px' } },
+                    h('input', { type: 'checkbox', checked: composerOrch, onChange: (e: any) => setComposerOrch(!!e.target.checked) }),
+                    'Orchestrator',
+                  ),
+                ),
+                h('button', {
+                  type: 'button', className: 'sa-btn primary sm', disabled: sending || !composerText.trim(),
+                  onClick: handleSubmit,
+                }, sending ? '派发中…' : '投入 Router', sending ? null : h('kbd', { className: 'sa-kbd' }, '⏎')),
+              ),
             ),
           ),
         )
@@ -1313,7 +1382,77 @@ void (function dshSuperAgentClient() {
           )
         }
 
+        const comboOptions = (() => {
+          const live = Array.isArray(data?.orchestratorCombos) && data.orchestratorCombos.length > 0
+            ? data.orchestratorCombos
+            : [{ id: 'orchestrator', name: 'Orchestrator（默认）' }]
+          return live
+        })()
+
+        const normalizeCombo = (raw: any): string => {
+          const s = typeof raw === 'string' ? raw.trim() : ''
+          return (!s || s === 'dsh-orchestrator') ? 'orchestrator' : s
+        }
+
+        const renderCatalogModelPair = (
+          labelPrefix: string,
+          curProvider: string,
+          curModel: string,
+          catalog: any[],
+          onChangePair: (provider: string, model: string) => void,
+          emptyLabel = '跟随宿主默认',
+        ) => {
+          const prov = curProvider || ''
+          const model = curModel || ''
+          const provEntry = catalog.find((p: any) => p.id === prov)
+          const hasProv = !prov || !!provEntry
+          const models = provEntry?.models ?? []
+          const hasModel = !model || models.some((m: any) => m.id === model)
+          return [
+            h('label', { key: `${labelPrefix}-p`, className: 'sa-field' }, `${labelPrefix} Provider`,
+              h('select', {
+                className: 'sa-select', value: prov,
+                onChange: (e: any) => {
+                  const nextProv = e.target.value
+                  if (!nextProv) {
+                    onChangePair('', '')
+                    return
+                  }
+                  const nextEntry = catalog.find((p: any) => p.id === nextProv)
+                  const firstModel = nextEntry?.models?.[0]?.id ?? ''
+                  onChangePair(nextProv, firstModel)
+                },
+              },
+                h('option', { value: '' }, emptyLabel),
+                ...catalog.map((p: any) => h('option', { key: p.id, value: p.id }, p.name || p.id)),
+                !hasProv ? h('option', { value: prov }, `${prov}（当前值，目录中不可见）`) : null,
+              ),
+            ),
+            h('label', { key: `${labelPrefix}-m`, className: 'sa-field' }, `${labelPrefix} 模型`,
+              !prov
+                ? h('select', { className: 'sa-select', value: '', disabled: true },
+                    h('option', { value: '' }, '跟随 DSH 默认模型'),
+                  )
+                : (models.length > 0
+                  ? h('select', {
+                      className: 'sa-select', value: model,
+                      onChange: (e: any) => onChangePair(prov, e.target.value),
+                    },
+                      ...models.map((m: any) => h('option', { key: m.id, value: m.id }, m.name || m.id)),
+                      !hasModel ? h('option', { value: model }, `${model}（当前值，目录中不可见）`) : null,
+                    )
+                  : h('input', {
+                      className: 'sa-input sa-mono', placeholder: '输入模型 ID',
+                      value: model,
+                      onBlur: (e: any) => onChangePair(prov, e.target.value.trim()),
+                      onChange: (e: any) => onChangePair(prov, e.target.value),
+                    })),
+            ),
+          ]
+        }
+
         const renderConfigContent = () => {
+          const llmCatalog = Array.isArray(data?.llmCatalog) ? data.llmCatalog : []
           if (configSection === 'workspaces') {
             return h('section', { className: 'sa-section' },
               h('div', { className: 'sa-section-hd' },
@@ -1366,6 +1505,15 @@ void (function dshSuperAgentClient() {
                     h('input', { className: 'sa-input', value: wsForm.description, placeholder: '如：Desktop TUI / Go API 服务', onChange: (e: any) => setWsForm({ ...wsForm, description: e.target.value }) })),
                   h('label', { className: 'sa-field' }, '单仓并发上限',
                     h('input', { className: 'sa-input sa-mono', type: 'number', min: 1, max: 16, value: wsForm.maxConcurrency, onChange: (e: any) => setWsForm({ ...wsForm, maxConcurrency: Math.max(1, Number(e.target.value) || 2) }) })),
+                  h('label', { className: 'sa-field' }, 'Orchestrator 组合',
+                    h('select', {
+                      className: 'sa-select', value: wsForm.orchestratorCombo,
+                      onChange: (e: any) => setWsForm({ ...wsForm, orchestratorCombo: e.target.value }),
+                    },
+                      h('option', { value: '' }, '跟随全局默认'),
+                      ...comboOptions.map((c: any) => h('option', { key: c.id, value: c.id }, c.name || c.id)),
+                    ),
+                  ),
                 ),
                 h('div', { className: 'sa-row', style: { marginTop: '10px', justifyContent: 'space-between' } },
                   h('label', { className: 'sa-row', style: { fontSize: '12px', color: 'var(--sa-fg)', cursor: 'pointer' } },
@@ -1379,6 +1527,8 @@ void (function dshSuperAgentClient() {
           }
 
           if (configSection === 'execution') {
+            const curCombo = normalizeCombo(settings.defaultOrchestratorCombo)
+            const hasCurCombo = comboOptions.some((c: any) => c.id === curCombo)
             return h('section', { className: 'sa-section' },
               h('div', { className: 'sa-section-hd' },
                 h('div', null,
@@ -1392,12 +1542,6 @@ void (function dshSuperAgentClient() {
                 desc: '暂停后需求卡片仍会入队保留，已运行中的 Worker 不受影响。',
                 onChange: (v: boolean) => updateConfig({ paused: v }),
               }),
-              h(ToggleSwitch, {
-                checked: !!settings.defaultWorkerOrchestrator,
-                title: 'Worker 默认开启 dsh-orchestrator',
-                desc: '新派发的 Worker 会话默认走 Planner → Executor → Review 闭环。',
-                onChange: (v: boolean) => updateConfig({ defaultWorkerOrchestrator: v }),
-              }),
               h('div', { className: 'sa-form-grid' },
                 h('label', { className: 'sa-field' }, '全局最大并发 Worker',
                   h('input', {
@@ -1407,29 +1551,46 @@ void (function dshSuperAgentClient() {
                     onChange: (e: any) => setSnap({ ...data, settings: { ...settings, maxConcurrentWorkers: Number(e.target.value) } }),
                   }),
                 ),
-                h('label', { className: 'sa-field' }, '默认 Orchestrator 组合',
-                  h('input', {
-                    className: 'sa-input sa-mono',
-                    value: settings.defaultOrchestratorCombo ?? 'dsh-orchestrator',
-                    onBlur: (e: any) => updateConfig({ defaultOrchestratorCombo: e.target.value }),
-                    onChange: (e: any) => setSnap({ ...data, settings: { ...settings, defaultOrchestratorCombo: e.target.value } }),
-                  }),
+                ...renderCatalogModelPair(
+                  'Router',
+                  settings.routerProvider ?? '',
+                  settings.routerModel ?? '',
+                  llmCatalog,
+                  (routerProvider, routerModel) => updateConfig({ routerProvider, routerModel }),
+                  '跟随宿主默认',
                 ),
-                h('label', { className: 'sa-field' }, 'Router Provider（留空用宿主默认）',
-                  h('input', {
-                    className: 'sa-input sa-mono', placeholder: 'deepseek',
-                    value: settings.routerProvider ?? '',
-                    onBlur: (e: any) => updateConfig({ routerProvider: e.target.value }),
-                    onChange: (e: any) => setSnap({ ...data, settings: { ...settings, routerProvider: e.target.value } }),
-                  }),
+              ),
+              h('div', { style: { borderTop: '1px solid var(--sa-border)', paddingTop: '14px', display: 'flex', flexDirection: 'column', gap: '12px' } },
+                h(ToggleSwitch, {
+                  checked: !!settings.defaultWorkerOrchestrator,
+                  title: 'Worker 默认开启 dsh-orchestrator',
+                  desc: '新派发的 Worker 会话默认走 Planner → Executor → Review 闭环。',
+                  onChange: (v: boolean) => updateConfig({ defaultWorkerOrchestrator: v }),
+                }),
+                h('div', { className: 'sa-form-grid' },
+                  h('label', { className: 'sa-field' }, '默认 Orchestrator 组合（开启 Orchestrator 时生效）',
+                    h('select', {
+                      className: 'sa-select', value: curCombo,
+                      onChange: (e: any) => updateConfig({ defaultOrchestratorCombo: e.target.value }),
+                    },
+                      ...comboOptions.map((c: any) => h('option', { key: c.id, value: c.id }, c.name || c.id)),
+                      !hasCurCombo ? h('option', { value: curCombo }, `${curCombo}（当前值，目录中不可见）`) : null,
+                    ),
+                    data?.orchestratorAvailable === false
+                      ? h('span', { style: { fontSize: '11px', color: 'var(--sa-muted)', fontWeight: 400 } }, '未检测到已启用的 dsh-orchestrator 组合，将使用默认 orchestrator')
+                      : null,
+                  ),
                 ),
-                h('label', { className: 'sa-field' }, 'Router Model（留空用宿主默认）',
-                  h('input', {
-                    className: 'sa-input sa-mono', placeholder: 'deepseek-flash',
-                    value: settings.routerModel ?? '',
-                    onBlur: (e: any) => updateConfig({ routerModel: e.target.value }),
-                    onChange: (e: any) => setSnap({ ...data, settings: { ...settings, routerModel: e.target.value } }),
-                  }),
+                h('div', { style: { fontSize: '12px', color: 'var(--sa-fg-2)', fontWeight: 600, marginTop: '2px' } }, 'Worker 直连模型（关闭 Orchestrator 时生效）'),
+                h('div', { className: 'sa-form-grid' },
+                  ...renderCatalogModelPair(
+                    'Worker',
+                    settings.workerProvider ?? '',
+                    settings.workerModel ?? '',
+                    llmCatalog,
+                    (workerProvider, workerModel) => updateConfig({ workerProvider, workerModel }),
+                    '跟随宿主默认',
+                  ),
                 ),
               ),
             )
@@ -1461,12 +1622,12 @@ void (function dshSuperAgentClient() {
                 ),
               ),
               h('div', { className: 'sa-form-grid' },
-                h('label', { className: 'sa-field' }, 'Router 预筛超时（ms，超时自动 fail-open 至人工）',
+                h('label', { className: 'sa-field' }, 'Router 预筛超时（秒，超时自动 fail-open 至人工）',
                   h('input', {
-                    className: 'sa-input sa-mono', type: 'number', min: 2000, max: 120000, step: 1000,
-                    value: settings.routerTriageTimeoutMs ?? 15000,
-                    onBlur: (e: any) => updateConfig({ routerTriageTimeoutMs: Math.max(2000, Number(e.target.value) || 15000) }),
-                    onChange: (e: any) => setSnap({ ...data, settings: { ...settings, routerTriageTimeoutMs: Number(e.target.value) } }),
+                    className: 'sa-input sa-mono', type: 'number', min: 2, max: 120, step: 1,
+                    value: Math.round((settings.routerTriageTimeoutMs ?? 15000) / 1000),
+                    onBlur: (e: any) => updateConfig({ routerTriageTimeoutMs: Math.max(2000, Math.min(120000, Math.round((Number(e.target.value) || 15) * 1000))) }),
+                    onChange: (e: any) => setSnap({ ...data, settings: { ...settings, routerTriageTimeoutMs: Math.round((Number(e.target.value) || 0) * 1000) } }),
                   }),
                 ),
               ),
@@ -1474,23 +1635,31 @@ void (function dshSuperAgentClient() {
           }
 
           if (configSection === 'decision') {
+            const backend = settings.decisionBackend ?? 'systemone'
+            const sysProvider = settings.decisionSystemOneProvider ?? 'native'
+            const rawDecModel = String(settings.decisionModel ?? '')
+            const knownSysModels = ['', 'jev-1.13.0', 'jev-1.14', 'gemini-decision-1']
+            const hasSysModel = knownSysModels.includes(rawDecModel)
+            const slash = rawDecModel.indexOf('/')
+            const smProvider = slash > 0 ? rawDecModel.slice(0, slash) : ''
+            const smModel = slash > 0 ? rawDecModel.slice(slash + 1) : ''
             return h('section', { className: 'sa-section' },
               h('div', { className: 'sa-section-hd' },
                 h('div', null,
                   h('div', { className: 'sa-section-title' }, 'Decision 快速决策层'),
-                  h('div', { className: 'sa-section-desc' }, '可选的 200ms 级分诊层。关闭或调用异常时严格 Fail-Open，退回纯 LLM / 人工路径。'),
+                  h('div', { className: 'sa-section-desc' }, '可选的亚秒级快速分诊层。关闭或调用异常时严格 Fail-Open，退回纯 LLM / 人工路径。'),
                 ),
               ),
               h(ToggleSwitch, {
                 checked: !!settings.decisionEnabled,
                 title: '启用 Decision 决策层',
-                desc: settings.decisionEnabled ? `当前后端：${settings.decisionBackend}` : '当前已关闭（零外部调用，纯 LLM 运行）',
+                desc: settings.decisionEnabled ? `当前后端：${backend}` : '当前已关闭（零外部调用，纯 LLM 运行）',
                 onChange: (v: boolean) => updateConfig({ decisionEnabled: v }),
               }),
               h('div', { className: 'sa-seg' },
                 h('button', {
                   type: 'button',
-                  className: `sa-seg-opt ${(settings.decisionBackend ?? 'systemone') === 'systemone' ? 'active' : ''}`,
+                  className: `sa-seg-opt ${backend === 'systemone' ? 'active' : ''}`,
                   onClick: () => updateConfig({ decisionBackend: 'systemone' }),
                 },
                   h('span', { className: 'sa-seg-opt-title' }, 'System One'),
@@ -1498,7 +1667,7 @@ void (function dshSuperAgentClient() {
                 ),
                 h('button', {
                   type: 'button',
-                  className: `sa-seg-opt ${settings.decisionBackend === 'small-llm' ? 'active' : ''}`,
+                  className: `sa-seg-opt ${backend === 'small-llm' ? 'active' : ''}`,
                   onClick: () => updateConfig({ decisionBackend: 'small-llm' }),
                 },
                   h('span', { className: 'sa-seg-opt-title' }, '极快小模型 (ctx.llm)'),
@@ -1506,30 +1675,44 @@ void (function dshSuperAgentClient() {
                 ),
               ),
               h('div', { className: 'sa-form-grid' },
-                h('label', { className: 'sa-field' }, 'System One 提供方',
-                  h('select', {
-                    className: 'sa-select', value: settings.decisionSystemOneProvider ?? 'native',
-                    onChange: (e: any) => updateConfig({ decisionSystemOneProvider: e.target.value }),
-                  },
-                    h('option', { value: 'native' }, 'native (api.typesafe.ai)'),
-                    h('option', { value: 'go' }, 'go (opencode.ai/inference/go)'),
-                  ),
-                ),
-                h('label', { className: 'sa-field' }, '模型 ID（small-llm 填 provider/model）',
+                ...(backend === 'systemone'
+                  ? [
+                      h('label', { key: 'sys-prov', className: 'sa-field' }, 'System One 提供方',
+                        h('select', {
+                          className: 'sa-select', value: sysProvider,
+                          onChange: (e: any) => updateConfig({ decisionSystemOneProvider: e.target.value }),
+                        },
+                          h('option', { value: 'native' }, 'native (api.typesafe.ai)'),
+                          h('option', { value: 'go' }, 'go (opencode.ai/inference/go)'),
+                        ),
+                      ),
+                      h('label', { key: 'sys-model', className: 'sa-field' }, 'Decision 模型',
+                        h('select', {
+                          className: 'sa-select', value: rawDecModel,
+                          onChange: (e: any) => updateConfig({ decisionModel: e.target.value }),
+                        },
+                          h('option', { value: '' }, `后端默认（${sysProvider === 'go' ? 'jev-1.14' : 'jev-1.13.0'}）`),
+                          h('option', { value: 'jev-1.13.0' }, 'jev-1.13.0'),
+                          h('option', { value: 'jev-1.14' }, 'jev-1.14'),
+                          h('option', { value: 'gemini-decision-1' }, 'gemini-decision-1（仅 go 网关）'),
+                          !hasSysModel ? h('option', { value: rawDecModel }, `${rawDecModel}（当前值）`) : null,
+                        ),
+                      ),
+                    ]
+                  : renderCatalogModelPair(
+                      '小模型',
+                      smProvider,
+                      smModel,
+                      llmCatalog,
+                      (p, m) => updateConfig({ decisionModel: p && m ? `${p}/${m}` : '' }),
+                      '请选择 Provider…',
+                    )),
+                h('label', { className: 'sa-field' }, '超时阈值（秒）',
                   h('input', {
-                    className: 'sa-input sa-mono',
-                    value: settings.decisionModel ?? '',
-                    placeholder: settings.decisionBackend === 'small-llm' ? 'deepseek/deepseek-flash' : '留空用默认 jev-1.13.0',
-                    onBlur: (e: any) => updateConfig({ decisionModel: e.target.value }),
-                    onChange: (e: any) => setSnap({ ...data, settings: { ...settings, decisionModel: e.target.value } }),
-                  }),
-                ),
-                h('label', { className: 'sa-field' }, '超时阈值（ms）',
-                  h('input', {
-                    className: 'sa-input sa-mono', type: 'number', min: 500, max: 30000, step: 500,
-                    value: settings.decisionTimeoutMs ?? 3000,
-                    onBlur: (e: any) => updateConfig({ decisionTimeoutMs: Math.max(500, Number(e.target.value) || 3000) }),
-                    onChange: (e: any) => setSnap({ ...data, settings: { ...settings, decisionTimeoutMs: Number(e.target.value) } }),
+                    className: 'sa-input sa-mono', type: 'number', min: 0.5, max: 30, step: 0.5,
+                    value: Number(((settings.decisionTimeoutMs ?? 3000) / 1000).toFixed(1)),
+                    onBlur: (e: any) => updateConfig({ decisionTimeoutMs: Math.max(500, Math.min(30000, Math.round((Number(e.target.value) || 3) * 1000))) }),
+                    onChange: (e: any) => setSnap({ ...data, settings: { ...settings, decisionTimeoutMs: Math.round((Number(e.target.value) || 0) * 1000) } }),
                   }),
                 ),
                 h('label', { className: 'sa-field' }, '置信度下限（0–1）',
@@ -1609,28 +1792,26 @@ void (function dshSuperAgentClient() {
           ),
         )
 
+        const activeSlots = data?.activeSlots ?? 0
+        const maxSlots = data?.maxSlots ?? 5
+        const p0Count = openQuestions.filter((q: any) => q.priority === 0).length
+        const totalTurns = sessions.reduce((acc: number, s: any) => acc + (s.turns ?? 0), 0)
+        const totalTokens = sessions.reduce((acc: number, s: any) => acc + (s.inputTokens ?? 0) + (s.outputTokens ?? 0), 0)
+        const policyShort = settings.questionPolicy === 'router_first'
+          ? '优先代答'
+          : (settings.questionPolicy === 'router_triage' ? 'Router 预筛' : '全转人工')
+        const pendingTone = p0Count > 0 ? 'err' : (openQuestions.length > 0 ? 'warn' : 'muted')
+        const decisionTone = !dHealth.enabled ? 'muted' : ((dHealth.failures ?? 0) > 0 ? 'err' : 'accent')
+        const decisionLabel = dHealth.enabled
+          ? `Decision: ${dHealth.backend}${dHealth.avgLatencyMs ? ` · ${fmtMs(dHealth.avgLatencyMs)}` : ''}`
+          : 'Decision: OFF'
+
         return h('div', { className: `sa-root ${isDark ? 'sa-dark' : 'sa-light'}` },
           h('header', { className: 'sa-topbar' },
             h('div', { className: 'sa-brand-group' },
               h('div', { className: 'sa-brand' },
                 h('span', { className: 'sa-brand-mark' }, h(SuperAgentIcon, { size: 17 })),
                 h('span', null, 'SuperAgent'),
-              ),
-              h('span', { className: 'sa-divider-v', 'aria-hidden': true }),
-              h('div', { className: 'sa-status-strip sa-no-drag' },
-                h('span', { className: `sa-status-inline ${routerState === 'paused' ? '' : (routerState === 'error' ? 'err' : 'ok')}` },
-                  h('span', { className: `sa-dot ${routerState === 'paused' ? '' : (routerState === 'error' ? 'err' : 'ok')}${routerState !== 'idle' && routerState !== 'paused' ? ' sa-pulse' : ''}` }),
-                  `Router · ${stateLabel(routerState)}`,
-                ),
-                h('span', { className: 'sa-status-sep', 'aria-hidden': true }, '·'),
-                h('span', { className: 'sa-status-inline' }, `槽位 ${data?.activeSlots ?? 0}/${data?.maxSlots ?? 5}`),
-                h('span', { className: 'sa-status-sep', 'aria-hidden': true }, '·'),
-                h('span', { className: 'sa-status-inline' }, `Decision · ${dHealth.enabled ? dHealth.backend : 'OFF'}`),
-                openQuestions.length > 0
-                  ? h('button', { type: 'button', className: 'sa-badge err', onClick: () => setTab('questions') },
-                      HandIcon(11), `${openQuestions.length} 待拍板`,
-                    )
-                  : null,
               ),
             ),
             h('nav', { className: 'sa-tabs', 'aria-label': 'SuperAgent 导航' },
@@ -1654,6 +1835,75 @@ void (function dshSuperAgentClient() {
               : tab === 'questions' ? renderQuestionsTab()
               : tab === 'metrics' ? renderMetricsTab()
               : renderSettingsTab(),
+          ),
+          h('footer', { className: 'sa-statusbar', role: 'status', 'aria-label': 'SuperAgent 状态栏' },
+            h('div', { className: 'sa-sb-zone' },
+              h('button', {
+                type: 'button',
+                className: `sa-sb-btn ${routerState === 'paused' ? 'muted' : (routerState === 'error' ? 'err' : 'ok')}`,
+                title: `Router 模型: ${settings.routerProvider && settings.routerModel ? `${settings.routerProvider}/${settings.routerModel}` : '宿主默认'} · 点击${data?.runtime?.paused ? '恢复' : '暂停'}自动派单`,
+                onClick: () => updateConfig({ paused: !data?.runtime?.paused }),
+              },
+                h('span', { className: `sa-dot ${routerState === 'paused' ? '' : (routerState === 'error' ? 'err' : 'ok')}${routerState !== 'idle' && routerState !== 'paused' ? ' sa-pulse' : ''}` }),
+                `Router · ${stateLabel(routerState)}`,
+              ),
+              h('span', { className: 'sa-sb-sep', 'aria-hidden': true }, '·'),
+              h('button', {
+                type: 'button',
+                className: `sa-sb-btn ${activeSlots >= maxSlots ? 'warn' : ''}`,
+                title: `当前活跃 Workspace 数：${workspaces.filter((w: any) => w.activeSessions > 0).length}（点击回到指挥台）`,
+                onClick: () => setTab('flow'),
+              }, `槽位 ${activeSlots}/${maxSlots}`),
+              h('span', { className: 'sa-sb-sep', 'aria-hidden': true }, '·'),
+              h('button', {
+                type: 'button',
+                className: `sa-sb-btn ${pendingTone}`,
+                title: '点击查看待拍板提问队列',
+                onClick: () => setTab('questions'),
+              },
+                openQuestions.length > 0 ? HandIcon(12) : null,
+                openQuestions.length > 0
+                  ? `${openQuestions.length} 待拍板${p0Count > 0 ? ` (P0:${p0Count})` : ''}`
+                  : '0 待拍板',
+              ),
+            ),
+            h('div', { className: 'sa-sb-mid' },
+              h('button', {
+                type: 'button', className: 'sa-sb-btn',
+                title: '点击配置提问与注意力策略',
+                onClick: () => { setTab('settings'); setConfigSection('attention') },
+              }, `策略: ${policyShort}`),
+              h('span', { className: 'sa-sb-sep', 'aria-hidden': true }, '·'),
+              h('button', {
+                type: 'button', className: `sa-sb-btn ${decisionTone}`,
+                title: '点击配置 Decision 快速决策层',
+                onClick: () => { setTab('settings'); setConfigSection('decision') },
+              }, decisionLabel),
+              h('span', { className: 'sa-sb-sep', 'aria-hidden': true }, '·'),
+              h('button', {
+                type: 'button',
+                className: `sa-sb-btn ${settings.defaultWorkerOrchestrator !== false ? 'ok' : 'muted'}`,
+                title: '点击配置 Router 与 Worker 执行策略',
+                onClick: () => { setTab('settings'); setConfigSection('execution') },
+              }, `Orch: ${settings.defaultWorkerOrchestrator !== false ? 'ON' : 'OFF'}`),
+            ),
+            h('div', { className: 'sa-sb-zone' },
+              h('button', {
+                type: 'button', className: 'sa-sb-btn sa-mono',
+                title: '点击查看监控与效能',
+                onClick: () => setTab('metrics'),
+              }, `${totalTurns} 轮 · ${fmtTokens(totalTokens)} tok`),
+              h('span', { className: 'sa-sb-sep', 'aria-hidden': true }, '·'),
+              h('button', {
+                type: 'button',
+                className: `sa-sb-btn ${error ? 'err' : 'muted'}`,
+                title: '点击立即刷新快照',
+                onClick: refresh,
+              },
+                h('span', { className: `sa-dot ${error ? 'err' : ''}` }),
+                error ? '断连重试' : '已同步',
+              ),
+            ),
           ),
           toast ? h('div', { className: 'sa-toast' }, CheckIcon(13), toast) : null,
         )

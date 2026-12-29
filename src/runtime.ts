@@ -15,14 +15,16 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import { resolveSettings } from './config.ts'
+import { DEFAULT_ORCHESTRATOR_COMBO, DEFAULT_ORCHESTRATOR_PROVIDER, normalizeOrchestratorCombo, resolveSettings } from './config.ts'
 import { DecisionClient } from './decision.ts'
 import { QuestionQueue } from './question-queue.ts'
 import { isQuestionOpen, sortQuestions, SuperAgentStore } from './store.ts'
 import { redactText, TelemetryCollector } from './telemetry.ts'
 import type {
   DashboardSnapshot,
+  LlmCatalogProvider,
   ManagedSession,
+  OrchestratorComboOption,
   QuestionAnswerPayload,
   QueuedQuestion,
   SuperAgentSettings,
@@ -580,7 +582,7 @@ export class SuperAgentRuntime {
     if (!controller || !wsRegistry) return { ok: false, error: 'Host session/workspace services unavailable' }
 
     const useOrchestrator = params.useOrchestrator ?? ws.defaultOrchestrator ?? this.settings.defaultWorkerOrchestrator
-    const combo = ws.orchestratorCombo || this.settings.defaultOrchestratorCombo || 'dsh-orchestrator'
+    const combo = normalizeOrchestratorCombo(ws.orchestratorCombo || this.settings.defaultOrchestratorCombo)
     const now = Date.now()
     const activeSlots = this.store.activeSlotCount()
     const wsActive = this.store.data.sessions.filter(s => s.workspaceId === ws.id && s.holdsSlot && (s.state === 'running' || s.state === 'starting')).length
@@ -601,15 +603,30 @@ export class SuperAgentRuntime {
         try {
           await controller.selectModel({
             sessionId: created.sessionId,
-            provider: combo,
+            provider: DEFAULT_ORCHESTRATOR_PROVIDER,
             model: combo,
           })
         } catch {
           // Orchestrator plugin may not expose combo under this name; continue on default model.
         }
+      } else if (this.settings.workerProvider && this.settings.workerModel) {
+        try {
+          await controller.selectModel({
+            sessionId: created.sessionId,
+            provider: this.settings.workerProvider,
+            model: this.settings.workerModel,
+          })
+        } catch {
+          // Host may reject the configured worker model; continue on default model.
+        }
       }
     }
 
+    const modelLabel = useOrchestrator
+      ? combo
+      : (this.settings.workerProvider && this.settings.workerModel
+        ? `${this.settings.workerProvider}/${this.settings.workerModel}`
+        : 'default')
     const dispatchId = newId('dsp')
     const dispatch = this.store.addDispatch({
       id: dispatchId,
@@ -619,7 +636,7 @@ export class SuperAgentRuntime {
       mode: params.mode,
       mandate: params.mandate,
       useOrchestrator,
-      modelLabel: useOrchestrator ? combo : 'default',
+      modelLabel,
       createdAt: now,
     })
 
@@ -634,7 +651,7 @@ export class SuperAgentRuntime {
         title: params.title.slice(0, 64),
         state: hasSlot ? 'starting' : 'queued',
         orchestratorEnabled: useOrchestrator,
-        modelLabel: useOrchestrator ? combo : 'default',
+        modelLabel,
         turns: 0,
         inputTokens: 0,
         outputTokens: 0,
@@ -773,6 +790,29 @@ export class SuperAgentRuntime {
     }
   }
 
+  async listOrchestratorCombos(): Promise<{ combos: OrchestratorComboOption[]; available: boolean }> {
+    const llm = this.ctx.get('llm') as {
+      listModels?(provider: string): Promise<readonly { id: string; name?: string }[]>
+    } | undefined
+    if (typeof llm?.listModels === 'function') {
+      try {
+        const listed = await llm.listModels(DEFAULT_ORCHESTRATOR_PROVIDER)
+        if (Array.isArray(listed) && listed.length > 0) {
+          return {
+            available: true,
+            combos: listed.map(m => ({ id: m.id, name: m.name || m.id })),
+          }
+        }
+      } catch {
+        // Fall through to default placeholder when orchestrator plugin is unavailable.
+      }
+    }
+    return {
+      available: false,
+      combos: [{ id: DEFAULT_ORCHESTRATOR_COMBO, name: 'Orchestrator（默认）' }],
+    }
+  }
+
   snapshot(): DashboardSnapshot {
     const sortedQs = sortQuestions(this.store.data.questions)
     const pendingQuestionsTotal = sortedQs.filter(q => isQuestionOpen(q.state)).length
@@ -791,6 +831,60 @@ export class SuperAgentRuntime {
       settings: { ...this.settings },
       decisionHealth: this.decision.health(),
       dshWorkspaces: this.listDshWorkspaces(),
+    }
+  }
+
+  async applyRouterModel(): Promise<void> {
+    const rid = this.store.data.runtime.routerSessionId
+    if (!rid || !this.settings.routerProvider || !this.settings.routerModel) return
+    const controller = this.ctx.get('sessionController')
+    if (!controller?.selectModel) return
+    try {
+      await controller.selectModel({
+        sessionId: rid as SessionId,
+        provider: this.settings.routerProvider,
+        model: this.settings.routerModel,
+      })
+    } catch {
+      // Non-fatal if host rejects the model selection.
+    }
+  }
+
+  async listLlmCatalog(): Promise<LlmCatalogProvider[]> {
+    const llm = this.ctx.get('llm') as {
+      listProviders?(): readonly { id: string; name?: string }[]
+      listModels?(provider: string): Promise<readonly { id: string; name?: string }[]>
+    } | undefined
+    if (typeof llm?.listProviders !== 'function') return []
+    let providers: readonly { id: string; name?: string }[] = []
+    try {
+      providers = llm.listProviders().filter(p => p.id !== DEFAULT_ORCHESTRATOR_PROVIDER)
+    } catch {
+      return []
+    }
+    return await Promise.all(providers.map(async (p): Promise<LlmCatalogProvider> => {
+      const models = typeof llm.listModels === 'function'
+        ? await llm.listModels(p.id).catch(() => [])
+        : []
+      return {
+        id: p.id,
+        name: p.name || p.id,
+        models: models.map(m => ({ id: m.id, name: m.name || m.id })),
+      }
+    }))
+  }
+
+  async snapshotAsync(): Promise<DashboardSnapshot> {
+    const base = this.snapshot()
+    const [{ combos, available }, llmCatalog] = await Promise.all([
+      this.listOrchestratorCombos(),
+      this.listLlmCatalog(),
+    ])
+    return {
+      ...base,
+      orchestratorCombos: combos,
+      orchestratorAvailable: available,
+      llmCatalog,
     }
   }
 

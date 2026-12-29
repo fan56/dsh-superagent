@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
+import { normalizeOrchestratorCombo } from './config.ts'
 import type { SuperAgentRuntime } from './runtime.ts'
 import type { QuestionAnswerPayload, SuperAgentSettings, WorkspaceConfig } from './types.ts'
 
@@ -54,7 +55,7 @@ export async function dispatchRpc(
   const body = isRecord(payload) ? payload : {}
   switch (endpoint) {
     case 'snapshot':
-      return runtime.snapshot()
+      return await runtime.snapshotAsync()
 
     case 'submit': {
       const text = typeof body.text === 'string' ? body.text : ''
@@ -62,7 +63,7 @@ export async function dispatchRpc(
       const forceOrchestrator = typeof body.forceOrchestrator === 'boolean' ? body.forceOrchestrator : undefined
       const mode = body.mode === 'wayfinder' ? 'wayfinder' : 'fast'
       const card = await runtime.submitRequest({ text, workspaceId, forceOrchestrator, mode })
-      return { card, snapshot: runtime.snapshot() }
+      return { card, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'question/answer': {
@@ -78,7 +79,7 @@ export async function dispatchRpc(
       }
       const res = await runtime.questions.answer(questionId, answer, 'dashboard')
       if (!res.ok) throw new Error(res.error)
-      return { question: res.question, snapshot: runtime.snapshot() }
+      return { question: res.question, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'session/steer': {
@@ -86,14 +87,14 @@ export async function dispatchRpc(
       const message = typeof body.message === 'string' ? body.message.trim() : ''
       if (!sessionId || !message) throw new Error('sessionId and message are required')
       await runtime.steerSession(sessionId, message)
-      return { ok: true, snapshot: runtime.snapshot() }
+      return { ok: true, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'session/stop': {
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
       if (!sessionId) throw new Error('sessionId is required')
       await runtime.stopSession(sessionId)
-      return { ok: true, snapshot: runtime.snapshot() }
+      return { ok: true, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'workspace/upsert': {
@@ -102,6 +103,10 @@ export async function dispatchRpc(
       const now = Date.now()
       const existingId = typeof body.id === 'string' && body.id ? body.id : undefined
       const existing = existingId ? runtime.store.getWorkspace(existingId) : runtime.store.getWorkspaceByCwd(cwd)
+      const rawCombo = typeof body.orchestratorCombo === 'string' ? body.orchestratorCombo.trim() : undefined
+      const orchestratorCombo = rawCombo === undefined
+        ? (existing?.orchestratorCombo ? normalizeOrchestratorCombo(existing.orchestratorCombo) : '')
+        : (rawCombo === '' ? '' : normalizeOrchestratorCombo(rawCombo))
       const ws: WorkspaceConfig = {
         id: existing?.id ?? existingId ?? `ws_${randomUUID().slice(0, 8)}`,
         name: (typeof body.name === 'string' && body.name.trim()) ? body.name.trim() : (cwd.split('/').filter(Boolean).pop() ?? 'workspace'),
@@ -109,27 +114,25 @@ export async function dispatchRpc(
         description: typeof body.description === 'string' ? body.description.trim() : (existing?.description ?? ''),
         tags: Array.isArray(body.tags) ? body.tags.filter((t): t is string => typeof t === 'string') : (existing?.tags ?? []),
         defaultOrchestrator: typeof body.defaultOrchestrator === 'boolean' ? body.defaultOrchestrator : (existing?.defaultOrchestrator ?? runtime.getSettings().defaultWorkerOrchestrator),
-        orchestratorCombo: typeof body.orchestratorCombo === 'string' && body.orchestratorCombo.trim()
-          ? body.orchestratorCombo.trim()
-          : (existing?.orchestratorCombo ?? runtime.getSettings().defaultOrchestratorCombo),
+        orchestratorCombo,
         maxConcurrency: typeof body.maxConcurrency === 'number' && body.maxConcurrency >= 1 ? Math.floor(body.maxConcurrency) : (existing?.maxConcurrency ?? 2),
         paused: typeof body.paused === 'boolean' ? body.paused : (existing?.paused ?? false),
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       }
       runtime.store.upsertWorkspace(ws)
-      return { workspace: ws, snapshot: runtime.snapshot() }
+      return { workspace: ws, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'workspace/remove': {
       const id = typeof body.id === 'string' ? body.id : ''
       runtime.store.removeWorkspace(id)
-      return { ok: true, snapshot: runtime.snapshot() }
+      return { ok: true, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'workspace/import': {
       const imported = await runtime.importDshWorkspaces()
-      return { imported, snapshot: runtime.snapshot() }
+      return { imported, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'config/update': {
@@ -145,6 +148,8 @@ export async function dispatchRpc(
         'defaultOrchestratorCombo',
         'routerProvider',
         'routerModel',
+        'workerProvider',
+        'workerModel',
         'questionPolicy',
         'routerTriageTimeoutMs',
         'decisionEnabled',
@@ -166,7 +171,10 @@ export async function dispatchRpc(
         }
       }
       const settings = runtime.updateSettings(patch)
-      return { settings, snapshot: runtime.snapshot() }
+      if (patch.routerProvider !== undefined || patch.routerModel !== undefined) {
+        await runtime.applyRouterModel()
+      }
+      return { settings, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'metrics': {
