@@ -460,6 +460,30 @@ void (function dshSuperAgentClient() {
       padding: 2px 4px 6px; border-bottom: 1px solid var(--sa-border);
       font-size: 12px; font-weight: 600; color: var(--sa-fg);
     }
+    .sa-cmp-menu-3col {
+      width: min(560px, calc(100vw - 36px));
+      max-height: none; overflow: hidden; padding: 0; gap: 0;
+    }
+    .sa-cmp-menu-3col .sa-cmp-menu-hd { padding: 8px 12px; margin: 0; }
+    .sa-cmp-cols {
+      display: grid; grid-template-columns: 152px minmax(190px, 1fr) 136px;
+      height: 256px; min-height: 0;
+    }
+    @media (max-width: 640px) {
+      .sa-cmp-cols { grid-template-columns: 1fr 1.2fr 0.9fr; }
+    }
+    .sa-cmp-col {
+      display: flex; flex-direction: column; min-height: 0; overflow-y: auto;
+      padding: 6px; border-right: 1px solid var(--sa-border);
+    }
+    .sa-cmp-col:last-child { border-right: none; }
+    .sa-cmp-col-hd {
+      font-size: 10.5px; font-weight: 600; color: var(--sa-muted);
+      padding: 2px 6px 6px; letter-spacing: 0.02em;
+      position: sticky; top: 0; background: var(--sa-surface); z-index: 1;
+    }
+    .sa-cmp-item-sub { font-size: 10px; color: var(--sa-muted); font-family: var(--sa-mono); }
+    .sa-cmp-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--sa-accent); flex-shrink: 0; }
     .sa-cmp-group-title {
       font-size: 10.5px; font-weight: 600; color: var(--sa-muted);
       padding: 4px 6px 2px; letter-spacing: 0.02em;
@@ -1047,6 +1071,8 @@ void (function dshSuperAgentClient() {
         const [steerDraft, setSteerDraft] = useState({})
         const [pinnedSessionId, setPinnedSessionId] = useState('')
         const [openPicker, setOpenPicker] = useState('' as '' | 'router' | 'worker')
+        const [pickerProv, setPickerProv] = useState('')
+        const [pickerModel, setPickerModel] = useState('')
         const [forceCleanArmId, setForceCleanArmId] = useState('')
         const [wsConcDraft, setWsConcDraft] = useState({} as Record<string, string>)
         const [wsForm, setWsForm] = useState({ name: '', cwd: '', description: '', maxConcurrency: 10, defaultOrchestrator: true, orchestratorCombo: '', worktreeIsolation: true })
@@ -1733,6 +1759,22 @@ void (function dshSuperAgentClient() {
           return sloganOf(me?.name || model, 18)
         }
 
+        const openRolePicker = (role: 'router' | 'worker') => {
+          if (openPicker === role) {
+            setOpenPicker('')
+            return
+          }
+          const catalog = Array.isArray(data?.llmCatalog) ? data.llmCatalog : []
+          const curProv = role === 'router' ? (settings.routerProvider ?? '') : (settings.workerProvider ?? '')
+          const curModel = role === 'router' ? (settings.routerModel ?? '') : (settings.workerModel ?? '')
+          const initProv = curProv || catalog[0]?.id || ''
+          const provEntry = catalog.find((p: any) => p.id === initProv)
+          const initModel = (curProv === initProv && curModel) ? curModel : (provEntry?.models?.[0]?.id ?? '')
+          setPickerProv(initProv)
+          setPickerModel(initModel)
+          setOpenPicker(role)
+        }
+
         const renderModelPopover = (role: 'router' | 'worker') => {
           const catalog = Array.isArray(data?.llmCatalog) ? data.llmCatalog : []
           const curCombo = (() => {
@@ -1747,69 +1789,121 @@ void (function dshSuperAgentClient() {
             { id: 'medium', name: 'medium' }, { id: 'high', name: 'high' }, { id: 'xhigh', name: 'xhigh' },
           ]
 
-          const renderCatalogPickerBody = (
+          const renderThreeColumnPicker = (
             curProv: string,
             curModel: string,
             curEffort: string,
-            onPick: (prov: string, model: string, effort: string) => void,
-            onEffort: (effort: string) => void,
+            onPickModel: (prov: string, model: string, effort: string) => void,
+            onPickEffort: (prov: string, model: string, effort: string) => void,
           ) => {
-            const provEntry = catalog.find((p: any) => p.id === curProv)
-            const modelEntry = provEntry?.models?.find((m: any) => m.id === curModel)
-            const rawEfforts = modelEntry?.efforts
+            if (catalog.length === 0) {
+              return h('div', { className: 'sa-card-meta', style: { padding: '16px', textAlign: 'center' } }, '未读取到可用模型目录')
+            }
+            const activeProvId = pickerProv && catalog.some((p: any) => p.id === pickerProv)
+              ? pickerProv
+              : (curProv && catalog.some((p: any) => p.id === curProv) ? curProv : (catalog[0]?.id ?? ''))
+            const activeProvEntry = catalog.find((p: any) => p.id === activeProvId)
+            const modelsList = activeProvEntry?.models ?? []
+            const previewModelId = pickerModel && modelsList.some((m: any) => m.id === pickerModel)
+              ? pickerModel
+              : (activeProvId === curProv && curModel && modelsList.some((m: any) => m.id === curModel)
+                ? curModel
+                : (modelsList[0]?.id ?? ''))
+            const previewModelEntry = modelsList.find((m: any) => m.id === previewModelId)
+            const rawEfforts = previewModelEntry?.efforts
             const effortsKnown = Array.isArray(rawEfforts)
             const effortsList = effortsKnown ? rawEfforts : fallbackEfforts
             const noEfforts = effortsKnown && rawEfforts.length === 0
-            return [
-              ...(catalog.length === 0
-                ? [h('div', { key: 'empty', className: 'sa-card-meta', style: { padding: '6px' } }, '未读取到可用模型目录')]
-                : catalog.map((p: any) =>
-                    h('div', { key: p.id },
-                      h('div', { className: 'sa-cmp-group-title' }, p.name || p.id),
-                      ...(p.models ?? []).map((m: any) => {
-                        const active = curProv === p.id && curModel === m.id
-                        return h('button', {
-                          key: `${p.id}/${m.id}`, type: 'button',
-                          className: `sa-cmp-item ${active ? 'active' : ''}`,
+            const isSavedModelPreviewed = activeProvId === curProv && previewModelId === curModel
+
+            return h('div', { className: 'sa-cmp-cols' },
+              // Left column: Provider
+              h('div', { className: 'sa-cmp-col', role: 'listbox', 'aria-label': 'Provider' },
+                h('div', { className: 'sa-cmp-col-hd' }, 'Provider'),
+                ...catalog.map((p: any) => {
+                  const browsing = p.id === activeProvId
+                  const hasSaved = p.id === curProv && !!curModel
+                  const selectBrowse = () => {
+                    setPickerProv(p.id)
+                    setPickerModel(p.id === curProv && curModel ? curModel : (p.models?.[0]?.id ?? ''))
+                  }
+                  return h('button', {
+                    key: p.id, type: 'button',
+                    className: `sa-cmp-item ${browsing ? 'active' : ''}`,
+                    onMouseEnter: selectBrowse,
+                    onClick: selectBrowse,
+                  },
+                    h('span', { className: 'sa-ellipsis' }, p.name || p.id),
+                    hasSaved ? h('span', { className: 'sa-cmp-dot', title: '当前已选模型所属 Provider' }) : null,
+                  )
+                }),
+              ),
+              // Middle column: Model
+              h('div', { className: 'sa-cmp-col', role: 'listbox', 'aria-label': '模型' },
+                h('div', { className: 'sa-cmp-col-hd' }, '模型'),
+                ...(modelsList.length === 0
+                  ? [h('div', { key: 'none', className: 'sa-card-meta', style: { padding: '6px' } }, '该 Provider 暂无模型')]
+                  : modelsList.map((m: any) => {
+                      const saved = activeProvId === curProv && m.id === curModel
+                      const browsing = m.id === previewModelId
+                      return h('button', {
+                        key: `${activeProvId}/${m.id}`, type: 'button',
+                        className: `sa-cmp-item ${saved || browsing ? 'active' : ''}`,
+                        style: !saved && browsing ? { opacity: 0.85 } : undefined,
+                        onMouseEnter: () => setPickerModel(m.id),
+                        onClick: () => {
+                          setPickerModel(m.id)
+                          const nextEffort = saved && curEffort && Array.isArray(m.efforts)
+                            ? (m.efforts.some((ef: any) => ef.id === curEffort) ? curEffort : '')
+                            : (saved ? curEffort : '')
+                          onPickModel(activeProvId, m.id, nextEffort)
+                        },
+                      },
+                        h('span', { className: 'sa-ellipsis' }, m.name || m.id),
+                        saved ? CheckIcon(12) : null,
+                      )
+                    })),
+              ),
+              // Right column: Thinking Level
+              h('div', { className: 'sa-cmp-col', role: 'listbox', 'aria-label': 'Thinking Level' },
+                h('div', { className: 'sa-cmp-col-hd' }, 'Thinking'),
+                ...(!previewModelId
+                  ? [h('div', { key: 'pick', className: 'sa-card-meta', style: { padding: '6px' } }, '请选择模型')]
+                  : (noEfforts && !(isSavedModelPreviewed && curEffort)
+                    ? [h('div', { key: 'unsupported', className: 'sa-card-meta', style: { padding: '6px' } }, '不支持 / 默认')]
+                    : [
+                        h('button', {
+                          key: 'default', type: 'button',
+                          className: `sa-cmp-item ${isSavedModelPreviewed && !curEffort ? 'active' : ''}`,
                           onClick: () => {
-                            const nextEffort = curEffort && Array.isArray(m.efforts)
-                              ? (m.efforts.some((ef: any) => ef.id === curEffort) ? curEffort : '')
-                              : curEffort
-                            onPick(p.id, m.id, nextEffort)
+                            onPickEffort(activeProvId, previewModelId, '')
+                            setOpenPicker('')
                           },
                         },
-                          h('span', { className: 'sa-ellipsis' }, m.name || m.id),
-                          active ? CheckIcon(12) : null,
-                        )
-                      }),
-                    ),
-                  )),
-              curProv && curModel
-                ? h('div', { key: 'efforts', className: 'sa-cmp-efforts' },
-                    h('span', { className: 'sa-card-meta', style: { width: '100%' } }, 'Thinking Level'),
-                    noEfforts && !curEffort
-                      ? h('span', { className: 'sa-card-meta' }, '当前模型不支持 Thinking 档位')
-                      : [
-                          h('button', {
-                            key: 'def', type: 'button',
-                            className: `sa-cmp-effort-btn ${!curEffort ? 'active' : ''}`,
-                            onClick: () => onEffort(''),
-                          }, '默认'),
-                          ...effortsList.map((ef: any) =>
-                            h('button', {
-                              key: ef.id, type: 'button',
-                              className: `sa-cmp-effort-btn ${curEffort === ef.id ? 'active' : ''}`,
-                              onClick: () => onEffort(ef.id),
-                            }, ef.name || ef.id),
-                          ),
-                        ],
-                  )
-                : null,
-            ]
+                          h('span', { className: 'sa-ellipsis' }, `默认${previewModelEntry?.defaultEffort ? ` (${previewModelEntry.defaultEffort})` : ''}`),
+                          isSavedModelPreviewed && !curEffort ? CheckIcon(12) : null,
+                        ),
+                        ...effortsList.map((ef: any) => {
+                          const active = isSavedModelPreviewed && curEffort === ef.id
+                          return h('button', {
+                            key: ef.id, type: 'button',
+                            className: `sa-cmp-item ${active ? 'active' : ''}`,
+                            onClick: () => {
+                              onPickEffort(activeProvId, previewModelId, ef.id)
+                              setOpenPicker('')
+                            },
+                          },
+                            h('span', { className: 'sa-ellipsis sa-mono' }, ef.name || ef.id),
+                            active ? CheckIcon(12) : null,
+                          )
+                        }),
+                      ])),
+              ),
+            )
           }
 
           if (role === 'router') {
-            return h('div', { className: 'sa-cmp-menu', role: 'menu', 'aria-label': '选择 Router 模型' },
+            return h('div', { className: 'sa-cmp-menu sa-cmp-menu-3col', role: 'menu', 'aria-label': '选择 Router 模型' },
               h('div', { className: 'sa-cmp-menu-hd' },
                 h('span', null, 'Router 模型'),
                 h('button', {
@@ -1817,54 +1911,64 @@ void (function dshSuperAgentClient() {
                   onClick: () => { updateConfig({ routerProvider: '', routerModel: '', routerEffort: '' }); setOpenPicker('') },
                 }, '恢复默认'),
               ),
-              ...renderCatalogPickerBody(
+              renderThreeColumnPicker(
                 settings.routerProvider ?? '',
                 settings.routerModel ?? '',
                 settings.routerEffort ?? '',
                 (routerProvider, routerModel, routerEffort) => updateConfig({ routerProvider, routerModel, routerEffort }),
-                (routerEffort) => updateConfig({ routerEffort }),
+                (routerProvider, routerModel, routerEffort) => updateConfig({ routerProvider, routerModel, routerEffort }),
               ),
             )
           }
 
-          return h('div', { className: 'sa-cmp-menu', role: 'menu', 'aria-label': '选择 Worker 模型' },
+          if (composerOrch) {
+            return h('div', { className: 'sa-cmp-menu', role: 'menu', 'aria-label': '选择 Worker 组合' },
+              h('div', { className: 'sa-cmp-menu-hd' },
+                h('span', null, 'Worker 模型'),
+                h('button', {
+                  type: 'button', className: 'sa-mini-btn accent',
+                  onClick: () => {
+                    setComposerOrch(false)
+                    updateConfig({ defaultWorkerOrchestrator: false })
+                  },
+                }, 'Orchestrator: ON'),
+              ),
+              h('div', { className: 'sa-cmp-group-title' }, 'Orchestrator 组合'),
+              ...liveCombos.map((c: any) => {
+                const active = curCombo === c.id
+                return h('button', {
+                  key: c.id, type: 'button',
+                  className: `sa-cmp-item ${active ? 'active' : ''}`,
+                  onClick: () => {
+                    updateConfig({ defaultWorkerOrchestrator: true, defaultOrchestratorCombo: c.id })
+                    setOpenPicker('')
+                  },
+                },
+                  h('span', { className: 'sa-ellipsis' }, c.name || c.id),
+                  active ? CheckIcon(12) : null,
+                )
+              }),
+            )
+          }
+
+          return h('div', { className: 'sa-cmp-menu sa-cmp-menu-3col', role: 'menu', 'aria-label': '选择 Worker 模型' },
             h('div', { className: 'sa-cmp-menu-hd' },
               h('span', null, 'Worker 模型'),
               h('button', {
-                type: 'button',
-                className: `sa-mini-btn ${composerOrch ? 'accent' : ''}`,
+                type: 'button', className: 'sa-mini-btn',
                 onClick: () => {
-                  const next = !composerOrch
-                  setComposerOrch(next)
-                  updateConfig({ defaultWorkerOrchestrator: next })
+                  setComposerOrch(true)
+                  updateConfig({ defaultWorkerOrchestrator: true })
                 },
-              }, `Orchestrator: ${composerOrch ? 'ON' : 'OFF'}`),
+              }, 'Orchestrator: OFF'),
             ),
-            ...(composerOrch
-              ? [
-                  h('div', { key: 'og', className: 'sa-cmp-group-title' }, 'Orchestrator 组合'),
-                  ...liveCombos.map((c: any) => {
-                    const active = curCombo === c.id
-                    return h('button', {
-                      key: c.id, type: 'button',
-                      className: `sa-cmp-item ${active ? 'active' : ''}`,
-                      onClick: () => {
-                        updateConfig({ defaultWorkerOrchestrator: true, defaultOrchestratorCombo: c.id })
-                        setOpenPicker('')
-                      },
-                    },
-                      h('span', { className: 'sa-ellipsis' }, c.name || c.id),
-                      active ? CheckIcon(12) : null,
-                    )
-                  }),
-                ]
-              : renderCatalogPickerBody(
-                  settings.workerProvider ?? '',
-                  settings.workerModel ?? '',
-                  settings.workerEffort ?? '',
-                  (workerProvider, workerModel, workerEffort) => updateConfig({ defaultWorkerOrchestrator: false, workerProvider, workerModel, workerEffort }),
-                  (workerEffort) => updateConfig({ workerEffort }),
-                )),
+            renderThreeColumnPicker(
+              settings.workerProvider ?? '',
+              settings.workerModel ?? '',
+              settings.workerEffort ?? '',
+              (workerProvider, workerModel, workerEffort) => updateConfig({ defaultWorkerOrchestrator: false, workerProvider, workerModel, workerEffort }),
+              (workerProvider, workerModel, workerEffort) => updateConfig({ defaultWorkerOrchestrator: false, workerProvider, workerModel, workerEffort }),
+            ),
           )
         }
 
@@ -2136,7 +2240,7 @@ void (function dshSuperAgentClient() {
                       type: 'button',
                       className: `sa-cmp-pill ${openPicker === 'router' ? 'open' : ''}`,
                       title: '切换 Router 模型与 Thinking 档位',
-                      onClick: () => setOpenPicker(openPicker === 'router' ? '' : 'router'),
+                      onClick: () => openRolePicker('router'),
                     },
                       h('span', { className: 'sa-ellipsis' },
                         `Router · ${shortModelName(settings.routerProvider ?? '', settings.routerModel ?? '', Array.isArray(data?.llmCatalog) ? data.llmCatalog : [])}${settings.routerEffort ? ` · ${settings.routerEffort}` : ''}`,
@@ -2150,7 +2254,7 @@ void (function dshSuperAgentClient() {
                       type: 'button',
                       className: `sa-cmp-pill ${openPicker === 'worker' ? 'open' : ''}`,
                       title: '切换 Worker 模型 / Orchestrator 组合与 Thinking 档位',
-                      onClick: () => setOpenPicker(openPicker === 'worker' ? '' : 'worker'),
+                      onClick: () => openRolePicker('worker'),
                     },
                       h('span', { className: 'sa-ellipsis' },
                         composerOrch
