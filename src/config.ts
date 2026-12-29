@@ -32,9 +32,12 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   maxConcurrentWorkers: 10,
   defaultWorkerOrchestrator: true,
   defaultOrchestratorCombo: DEFAULT_ORCHESTRATOR_COMBO,
+  defaultWorktreeIsolation: true,
   routerProvider: '',
   routerModel: '',
   routerEffort: '',
+  routerRotateTurns: 40,
+  routerRotateTokens: 60_000,
   workerProvider: '',
   workerModel: '',
   workerEffort: '',
@@ -61,9 +64,12 @@ export const Config = z.object({
   maxConcurrentWorkers: z.number().default(10),
   defaultWorkerOrchestrator: z.boolean().default(true),
   defaultOrchestratorCombo: z.string().default(DEFAULT_ORCHESTRATOR_COMBO),
+  defaultWorktreeIsolation: z.boolean().default(true),
   routerProvider: z.string().default(''),
   routerModel: z.string().default(''),
   routerEffort: z.string().default(''),
+  routerRotateTurns: z.number().default(40),
+  routerRotateTokens: z.number().default(60_000),
   workerProvider: z.string().default(''),
   workerModel: z.string().default(''),
   workerEffort: z.string().default(''),
@@ -96,6 +102,8 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.routerEffort = String(merged.routerEffort ?? '').trim()
   merged.workerEffort = String(merged.workerEffort ?? '').trim()
   merged.decisionEffort = String(merged.decisionEffort ?? '').trim()
+  merged.routerRotateTurns = Math.max(5, Math.min(200, Math.floor(merged.routerRotateTurns || 40)))
+  merged.routerRotateTokens = Math.max(10_000, Math.min(500_000, Math.floor(merged.routerRotateTokens || 60_000)))
   merged.routerTriageTimeoutMs = Math.max(2_000, Math.min(120_000, Math.floor(merged.routerTriageTimeoutMs || 15_000)))
   merged.decisionTimeoutMs = Math.max(500, Math.min(30_000, Math.floor(merged.decisionTimeoutMs || 3_000)))
   merged.decisionConfidenceThreshold = Math.max(0, Math.min(1, Number(merged.decisionConfidenceThreshold ?? 0.75)))

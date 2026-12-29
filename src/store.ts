@@ -35,6 +35,7 @@ const MAX_INBOX = 200
 export function createEmptyState(): SuperAgentStateData {
   return {
     version: 1,
+    nextTicketSeq: 1,
     workspaces: [],
     requests: [],
     dispatches: [],
@@ -127,12 +128,27 @@ export class SuperAgentStore {
     if (!existsSync(this.filePath)) return createEmptyState()
     try {
       const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<SuperAgentStateData>
+      const rawSessions = Array.isArray(raw.sessions) ? raw.sessions : []
+      let maxSeq = 0
+      const sessions: ManagedSession[] = rawSessions.map((s, idx) => {
+        const existingKey = typeof s.ticketKey === 'string' && /^T-\d+$/i.test(s.ticketKey.trim())
+          ? s.ticketKey.trim().toUpperCase()
+          : undefined
+        const ticketKey = existingKey ?? `T-${idx + 1}`
+        const num = Number.parseInt(ticketKey.slice(2), 10)
+        if (Number.isFinite(num) && num > maxSeq) maxSeq = num
+        return { ...s, ticketKey }
+      })
+      const nextTicketSeq = typeof raw.nextTicketSeq === 'number' && raw.nextTicketSeq > maxSeq
+        ? Math.floor(raw.nextTicketSeq)
+        : Math.max(1, maxSeq + 1)
       return {
         version: 1,
+        nextTicketSeq,
         workspaces: Array.isArray(raw.workspaces) ? raw.workspaces : [],
         requests: Array.isArray(raw.requests) ? raw.requests : [],
         dispatches: Array.isArray(raw.dispatches) ? raw.dispatches : [],
-        sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
+        sessions,
         questions: Array.isArray(raw.questions) ? raw.questions : [],
         routerInbox: Array.isArray(raw.routerInbox) ? raw.routerInbox : [],
         runtime: {
@@ -140,6 +156,9 @@ export class SuperAgentStore {
           paused: raw.runtime?.paused ?? false,
           ...(raw.runtime?.routerSessionId ? { routerSessionId: raw.runtime.routerSessionId } : {}),
           ...(raw.runtime?.routerError ? { routerError: raw.runtime.routerError } : {}),
+          ...(typeof raw.runtime?.routerTurns === 'number' ? { routerTurns: raw.runtime.routerTurns } : {}),
+          ...(typeof raw.runtime?.routerTokens === 'number' ? { routerTokens: raw.runtime.routerTokens } : {}),
+          ...(typeof raw.runtime?.routerRotations === 'number' ? { routerRotations: raw.runtime.routerRotations } : {}),
           ...(raw.runtime?.lastTickAt ? { lastTickAt: raw.runtime.lastTickAt } : {}),
         },
       }
@@ -184,6 +203,18 @@ export class SuperAgentStore {
 
   getSession(sessionId: string): ManagedSession | undefined {
     return this.data.sessions.find(s => s.id === sessionId)
+  }
+
+  getSessionByTicketKey(key: string): ManagedSession | undefined {
+    const normalized = key.trim().replace(/^#/, '').toUpperCase()
+    if (!normalized) return undefined
+    return this.data.sessions.find(s => s.ticketKey.toUpperCase() === normalized)
+  }
+
+  allocateTicketKey(): string {
+    const seq = Math.max(1, Math.floor(this.data.nextTicketSeq ?? 1))
+    this.data.nextTicketSeq = seq + 1
+    return `T-${seq}`
   }
 
   getWorkspace(workspaceId: string): WorkspaceConfig | undefined {

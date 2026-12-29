@@ -16,9 +16,12 @@ export const API_PREFIX = '/api/superagent'
 export const API_ENDPOINTS = [
   'snapshot',
   'submit',
+  'request/disambiguate',
   'question/answer',
   'session/steer',
   'session/stop',
+  'worktree/inspect',
+  'worktree/cleanup',
   'workspace/upsert',
   'workspace/remove',
   'workspace/import',
@@ -60,10 +63,20 @@ export async function dispatchRpc(
     case 'submit': {
       const text = typeof body.text === 'string' ? body.text : ''
       const workspaceId = typeof body.workspaceId === 'string' && body.workspaceId ? body.workspaceId : undefined
+      const targetSessionId = typeof body.targetSessionId === 'string' && body.targetSessionId ? body.targetSessionId : undefined
       const forceOrchestrator = typeof body.forceOrchestrator === 'boolean' ? body.forceOrchestrator : undefined
       const mode = body.mode === 'wayfinder' ? 'wayfinder' : 'fast'
-      const card = await runtime.submitRequest({ text, workspaceId, forceOrchestrator, mode })
+      const card = await runtime.submitRequest({ text, workspaceId, targetSessionId, forceOrchestrator, mode })
       return { card, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'request/disambiguate': {
+      const requestId = typeof body.requestId === 'string' ? body.requestId : ''
+      const choice = body.choice === 'new' ? 'new' : 'attach'
+      const sessionId = typeof body.sessionId === 'string' && body.sessionId ? body.sessionId : undefined
+      const res = await runtime.disambiguateRequest({ requestId, choice, sessionId })
+      if (!res.ok) throw new Error(String(res.error ?? 'disambiguate failed'))
+      return { ...res, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'question/answer': {
@@ -97,6 +110,21 @@ export async function dispatchRpc(
       return { ok: true, snapshot: await runtime.snapshotAsync() }
     }
 
+    case 'worktree/inspect': {
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+      if (!sessionId) throw new Error('sessionId is required')
+      const worktree = await runtime.inspectSessionWorktree(sessionId)
+      return { worktree, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'worktree/cleanup': {
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+      const force = body.force === true
+      if (!sessionId) throw new Error('sessionId is required')
+      const worktree = await runtime.cleanupSessionWorktree(sessionId, force)
+      return { worktree, snapshot: await runtime.snapshotAsync() }
+    }
+
     case 'workspace/upsert': {
       const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : ''
       if (!cwd) throw new Error('cwd is required')
@@ -118,6 +146,9 @@ export async function dispatchRpc(
         maxConcurrency: typeof body.maxConcurrency === 'number' && Number.isFinite(body.maxConcurrency) && body.maxConcurrency >= 1
           ? Math.min(64, Math.floor(body.maxConcurrency))
           : (existing?.maxConcurrency ?? DEFAULT_WORKSPACE_CONCURRENCY),
+        worktreeIsolation: typeof body.worktreeIsolation === 'boolean'
+          ? body.worktreeIsolation
+          : (existing?.worktreeIsolation ?? runtime.getSettings().defaultWorktreeIsolation),
         paused: typeof body.paused === 'boolean' ? body.paused : (existing?.paused ?? false),
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
@@ -149,9 +180,12 @@ export async function dispatchRpc(
         'maxConcurrentWorkers',
         'defaultWorkerOrchestrator',
         'defaultOrchestratorCombo',
+        'defaultWorktreeIsolation',
         'routerProvider',
         'routerModel',
         'routerEffort',
+        'routerRotateTurns',
+        'routerRotateTokens',
         'workerProvider',
         'workerModel',
         'workerEffort',

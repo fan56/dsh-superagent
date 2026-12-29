@@ -228,3 +228,150 @@ test('concurrency saturation queues without sending and drains FIFO on slot rele
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('strict router mode, L0 #T-n attach, clarify disambiguation, timeline/touchedFiles, and router rotation', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-smart-'))
+  try {
+    const listeners = new Map()
+    const agents = new Map()
+    let seq = 0
+    const created = []
+    const steered = []
+    const followedUp = []
+
+    const ensureAgent = (id) => {
+      if (!agents.has(id)) {
+        agents.set(id, {
+          id,
+          steer: async (m) => { steered.push({ id, m }) },
+          followup: async (m) => { followedUp.push({ id, m }) },
+        })
+      }
+      return agents.get(id)
+    }
+
+    const controller = {
+      create: async ({ agentPreset }) => {
+        const id = `sess_${++seq}`
+        created.push({ id, agentPreset })
+        ensureAgent(id)
+        return { sessionId: id }
+      },
+      rename: async () => ({}),
+      selectModel: async (r) => ({ selected: r }),
+      resolveAgent: async (id) => {
+        if (String(id) === 'broken_router') return { error: { code: 'boom', message: 'router exploded' } }
+        return { agent: ensureAgent(String(id)) }
+      },
+      cancel: () => {},
+    }
+
+    const timelineState = {
+      view: {
+        trees: [{
+          title: 'Upgrade Plan',
+          tasks: [
+            { title: 'Read logs', status: 'done' },
+            { title: 'Verify pods', status: 'active' },
+            { title: 'Write report', status: 'pending' },
+            { title: 'Old step', status: 'retired' },
+          ],
+        }],
+      },
+    }
+
+    const ctx = {
+      get: (name) => {
+        if (name === 'sessionController') return controller
+        if (name === 'workspaceRegistry') return { create: async (cwd, n) => ({ id: `hw_${n}`, title: n, cwd }) }
+        if (name === 'sessionProjections') return { stateOf: (_s, k) => (k === 'timeline' ? timelineState : undefined) }
+        return undefined
+      },
+      on: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, [])
+        listeners.get(ev).push(fn)
+        return () => {}
+      },
+      logger: { info: () => {} },
+    }
+    const emit = (ev, ...args) => { for (const fn of listeners.get(ev) ?? []) fn(...args) }
+
+    const runtime = new SuperAgentRuntime(ctx, {
+      stateDir: dir,
+      routerRotateTurns: 5,
+      defaultWorktreeIsolation: false,
+    })
+    runtime.start()
+    runtime.store.upsertWorkspace({
+      id: 'ws_1', name: 'repo', cwd: dir, description: 'main', tags: [],
+      defaultOrchestrator: true, maxConcurrency: 10, worktreeIsolation: false, createdAt: 1, updatedAt: 1,
+    })
+
+    // 1. Strict Router policy: broken router fails card even when workspaceId is specified.
+    runtime.store.data.runtime.routerSessionId = 'broken_router'
+    const failedCard = await runtime.submitRequest({ text: 'do something', workspaceId: 'ws_1' })
+    assert.equal(failedCard.state, 'failed')
+    assert.equal(created.length, 0)
+
+    // 2. Dispatch T-1 and test timeline + touchedFiles tracking.
+    runtime.store.data.runtime.routerSessionId = 'router_ok'
+    const d1 = await runtime.dispatchTask({
+      requestId: failedCard.id, workspaceId: 'ws_1', title: 'Alert check',
+      goal: 'Check prod alerts', entities: ['cs-geely', 'cn.prod'],
+      mandate: 'check alerts', mode: 'new',
+    })
+    const sess1 = runtime.store.getSession(d1.sessionId)
+    assert.equal(sess1.ticketKey, 'T-1')
+    assert.equal(sess1.goal, 'Check prod alerts')
+
+    emit('session/event', { id: d1.sessionId }, {
+      type: 'tool/call',
+      data: { name: 'read_file', input: { path: '/repo/src/alert.ts' } },
+    })
+    emit('session/event', { id: d1.sessionId }, {
+      type: 'assistant/message',
+      data: { usage: { inputTokens: 100, outputTokens: 50 }, message: { content: [{ type: 'text', text: 'checking' }] } },
+    })
+    const updated1 = runtime.store.getSession(d1.sessionId)
+    assert.deepEqual(updated1.touchedFiles, ['src/alert.ts'])
+    assert.equal(updated1.timeline.doneCount, 1)
+    assert.equal(updated1.timeline.totalCount, 3)
+    assert.equal(updated1.timeline.activeTask, 'Verify pods')
+
+    // 3. L0 explicit `#T-1` attach routes straight to T-1 without waking router or creating session.
+    const countBefore = created.length
+    const followCard = await runtime.submitRequest({ text: '#T-1 顺便查一下昨天的' })
+    assert.equal(followCard.explicitTicketKey, 'T-1')
+    assert.equal(followCard.attachedSessionId, d1.sessionId)
+    assert.equal(created.length, countBefore)
+
+    // 4. clarifyAttach + disambiguateRequest attach path.
+    const ambigReq = runtime.store.addRequest({
+      id: 'req_ambig', text: '改一下 alert', mode: 'fast', state: 'routing',
+      createdAt: 10, updatedAt: 10, dispatchIds: [],
+    })
+    const cl = runtime.clarifyAttach({
+      requestId: ambigReq.id, message: '请选择目标', candidateSessionIds: [d1.sessionId],
+    })
+    assert.equal(cl.ok, true)
+    assert.equal(runtime.store.data.requests.find(r => r.id === 'req_ambig').state, 'clarifying')
+    const dis = await runtime.disambiguateRequest({ requestId: 'req_ambig', choice: 'attach', sessionId: d1.sessionId })
+    assert.equal(dis.ok, true)
+    assert.equal(runtime.store.data.requests.find(r => r.id === 'req_ambig').attachedSessionId, d1.sessionId)
+
+    // 5. Router auto-rotation triggers on idle after crossing routerRotateTurns (5).
+    for (let i = 0; i < 5; i++) {
+      emit('session/event', { id: 'router_ok' }, {
+        type: 'assistant/message',
+        data: { usage: { inputTokens: 200, outputTokens: 20 }, message: { content: [{ type: 'text', text: 'ok' }] } },
+      })
+    }
+    emit('agent/status', { agent: { id: 'router_ok' }, status: 'idle' })
+    assert.equal(runtime.store.data.runtime.routerSessionId, undefined)
+    assert.equal(runtime.store.data.runtime.routerTurns, 0)
+    assert.equal(runtime.store.data.runtime.routerTokens, 0)
+    assert.equal(runtime.store.data.runtime.routerRotations, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

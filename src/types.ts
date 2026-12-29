@@ -76,6 +76,42 @@ export type DecisionSite =
   | 'session_matcher'
   | 'delivery_gate'
 
+export interface TimelineProgressSnapshot {
+  treeTitle?: string
+  activeTask?: string
+  doneCount: number
+  totalCount: number
+  blockedCount: number
+  updatedAt: number
+}
+
+export interface WorktreeInfo {
+  path: string
+  branch: string
+  baseRepo: string
+  baseRef?: string
+  state: 'active' | 'dirty_retained' | 'cleaned' | 'failed'
+  dirtyCount?: number
+  unmergedCommits?: number
+  cleanedAt?: number
+  error?: string
+}
+
+export interface CandidateMatchSnapshot {
+  sessionId: string
+  ticketKey: string
+  score: number
+  reasons: string[]
+}
+
+export interface DisambiguationOption {
+  sessionId: string
+  ticketKey: string
+  title: string
+  workspaceName: string
+  state: SessionState
+}
+
 export interface WorkspaceConfig {
   id: string
   name: string
@@ -85,6 +121,7 @@ export interface WorkspaceConfig {
   defaultOrchestrator: boolean
   orchestratorCombo?: string
   maxConcurrency: number
+  worktreeIsolation?: boolean
   paused?: boolean
   createdAt: number
   updatedAt: number
@@ -116,6 +153,9 @@ export interface UserRequestCard {
   routerReply?: string
   attachedSessionId?: string
   attachedToRequestId?: string
+  explicitTicketKey?: string
+  candidateMatches?: CandidateMatchSnapshot[]
+  disambiguationOptions?: DisambiguationOption[]
   dispatchIds: string[]
   error?: string
 }
@@ -134,10 +174,16 @@ export interface DispatchRecord {
 
 export interface ManagedSession {
   id: string
+  ticketKey: string
   workspaceId: string
   requestId?: string
   dispatchId?: string
   title: string
+  goal?: string
+  entities?: string[]
+  touchedFiles?: string[]
+  timeline?: TimelineProgressSnapshot
+  worktree?: WorktreeInfo
   state: SessionState
   /** Sub-stage label read from dsh-orchestrator projection or turn events. */
   phase?: string
@@ -241,6 +287,9 @@ export interface RuntimeMeta {
   routerSessionId?: string
   routerState: RouterState
   routerError?: string
+  routerTurns?: number
+  routerTokens?: number
+  routerRotations?: number
   paused: boolean
   lastTickAt?: number
 }
@@ -250,9 +299,12 @@ export interface SuperAgentSettings {
   maxConcurrentWorkers: number
   defaultWorkerOrchestrator: boolean
   defaultOrchestratorCombo: string
+  defaultWorktreeIsolation: boolean
   routerProvider: string
   routerModel: string
   routerEffort: string
+  routerRotateTurns: number
+  routerRotateTokens: number
   workerProvider: string
   workerModel: string
   workerEffort: string
@@ -276,6 +328,7 @@ export interface SuperAgentSettings {
 
 export interface SuperAgentStateData {
   version: 1
+  nextTicketSeq?: number
   workspaces: WorkspaceConfig[]
   requests: UserRequestCard[]
   dispatches: DispatchRecord[]

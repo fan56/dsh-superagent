@@ -23,11 +23,14 @@ import {
   resolveSettings,
 } from './config.ts'
 import { DecisionClient } from './decision.ts'
+import { extractEntities, extractExplicitTicketKey, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
 import { QuestionQueue } from './question-queue.ts'
 import { isQuestionOpen, sortQuestions, SuperAgentStore } from './store.ts'
 import { redactText, TelemetryCollector } from './telemetry.ts'
+import { cleanupWorktree, createTicketWorktree, gcOrphanWorktrees, inspectWorktree, isGitRepo } from './worktree.ts'
 import type {
   DashboardSnapshot,
+  DisambiguationOption,
   LlmCatalogProvider,
   ManagedSession,
   OrchestratorComboOption,
@@ -36,6 +39,7 @@ import type {
   SuperAgentSettings,
   UserRequestCard,
   WorkspaceConfig,
+  WorktreeInfo,
 } from './types.ts'
 
 export const ROUTER_PRESET = 'superagent-router'
@@ -154,6 +158,7 @@ export class SuperAgentRuntime {
     }
     this.disposers.push(this.questions.install(this.ctx))
     this.installHostListeners()
+    void gcOrphanWorktrees(this.settings.stateDir, this.store.data.sessions).catch(() => {})
   }
 
   stop(): void {
@@ -201,6 +206,7 @@ export class SuperAgentRuntime {
             }
           }
           this.lastRouterReply = ''
+          this.maybeRotateRouter(now)
           this.store.save()
         }
         return
@@ -236,7 +242,7 @@ export class SuperAgentRuntime {
           this.store.pushInbox({
             id: newId('inbox'),
             kind: 'worker_done',
-            title: `✓ ${managed.title}`,
+            title: `✓ ${managed.ticketKey} ${managed.title}`,
             body: managed.lastSummary || 'Worker 已完成本轮执行',
             ...(managed.requestId ? { requestId: managed.requestId } : {}),
             workspaceId: managed.workspaceId,
@@ -244,6 +250,9 @@ export class SuperAgentRuntime {
             createdAt: now,
           })
           void this.notifyRouterWorkerFinished(managed)
+          if (managed.worktree?.state === 'active' || managed.worktree?.state === 'dirty_retained') {
+            void this.cleanupSessionWorktree(managed.id, false).catch(() => {})
+          }
         }
       }
       managed.updatedAt = now
@@ -259,9 +268,17 @@ export class SuperAgentRuntime {
       const ev = event as unknown as { type: string; data?: Record<string, unknown> }
       if (sid === this.store.data.runtime.routerSessionId) {
         if (ev.type === 'assistant/message') {
-          const msg = ev.data?.message as { content?: Array<{ type: string; text?: string }> } | undefined
+          const msg = ev.data?.message as { content?: Array<{ type: string; text?: string }>; usage?: { inputTokens?: number; outputTokens?: number } } | undefined
+          const usage = (ev.data?.usage ?? msg?.usage) as { inputTokens?: number; outputTokens?: number } | undefined
+          this.store.data.runtime.routerTurns = (this.store.data.runtime.routerTurns ?? 0) + 1
+          if (usage) {
+            this.store.data.runtime.routerTokens = (this.store.data.runtime.routerTokens ?? 0)
+              + Number(usage.inputTokens ?? 0)
+              + Number(usage.outputTokens ?? 0)
+          }
           const text = msg?.content?.filter(b => b.type === 'text').map(b => b.text ?? '').join('\n').trim()
           if (text) this.lastRouterReply = text
+          this.store.save()
         }
         return
       }
@@ -271,16 +288,26 @@ export class SuperAgentRuntime {
       let slotFreed = false
       if (ev.type === 'tool/call' && typeof ev.data?.name === 'string') {
         managed.currentTool = ev.data.name
+        const touched = extractTouchedPath(ev.data.name, ev.data.input ?? ev.data.args)
+        if (touched) {
+          const prev = managed.touchedFiles ?? []
+          managed.touchedFiles = [touched, ...prev.filter(p => p !== touched)].slice(0, 8)
+        }
         managed.updatedAt = now
         this.store.save()
-      } else if (ev.type === 'tool/result' && ev.data?.isError === true) {
-        this.telemetry.emit({
-          event: 'session.tool_error',
-          requestId: managed.requestId,
-          workerId: managed.workspaceId,
-          sessionId: sid,
-          data: { tool: managed.currentTool ?? 'unknown' },
-        })
+      } else if (ev.type === 'tool/result') {
+        if (ev.data?.isError === true) {
+          this.telemetry.emit({
+            event: 'session.tool_error',
+            requestId: managed.requestId,
+            workerId: managed.workspaceId,
+            sessionId: sid,
+            data: { tool: managed.currentTool ?? 'unknown' },
+          })
+        }
+        this.readTimelineProjection(session, managed)
+        managed.updatedAt = now
+        this.store.save()
       } else if (ev.type === 'assistant/message') {
         managed.turns++
         const msg = ev.data?.message as { content?: Array<{ type: string; text?: string }>; usage?: { inputTokens?: number; outputTokens?: number } } | undefined
@@ -293,6 +320,7 @@ export class SuperAgentRuntime {
         if (text) managed.lastSummary = redactText(text.replace(/\s+/g, ' '), 180)
         managed.updatedAt = now
         this.readOrchestratorPhase(session, managed)
+        this.readTimelineProjection(session, managed)
         this.store.save()
       } else if (ev.type === 'compaction/summary' || ev.type === 'compaction/applied') {
         this.telemetry.emit({
@@ -311,14 +339,18 @@ export class SuperAgentRuntime {
           this.store.pushInbox({
             id: newId('inbox'),
             kind: 'worker_failed',
-            title: `✕ ${managed.title}`,
+            title: `✕ ${managed.ticketKey} ${managed.title}`,
             body: managed.error || 'Worker 回合异常结束',
             ...(managed.requestId ? { requestId: managed.requestId } : {}),
             workspaceId: managed.workspaceId,
             sessionId: sid,
             createdAt: now,
           })
+          if (managed.worktree?.state === 'active' || managed.worktree?.state === 'dirty_retained') {
+            void this.cleanupSessionWorktree(managed.id, false).catch(() => {})
+          }
         }
+        this.readTimelineProjection(session, managed)
         managed.currentTool = undefined
         managed.updatedAt = now
         this.store.upsertSession(managed)
@@ -354,6 +386,70 @@ export class SuperAgentRuntime {
     } catch {
       // Orchestrator plugin may not be installed.
     }
+  }
+
+  private readTimelineProjection(session: unknown, managed: ManagedSession): void {
+    try {
+      const projections = this.ctx.get('sessionProjections') as {
+        stateOf?(s: unknown, key: string): Record<string, unknown> | undefined
+      } | undefined
+      const tl = projections?.stateOf?.(session, 'timeline') as {
+        view?: {
+          trees?: Array<{
+            title?: string
+            tasks?: Array<{ title?: string; status?: string }>
+          }>
+        }
+        trees?: Array<{
+          title?: string
+          tasks?: Array<{ title?: string; status?: string }>
+        }>
+      } | undefined
+      const trees = tl?.view?.trees ?? tl?.trees
+      if (!Array.isArray(trees) || trees.length === 0) return
+      const latest = trees[trees.length - 1]
+      const tasks = Array.isArray(latest?.tasks)
+        ? latest.tasks.filter(t => t && t.status !== 'retired')
+        : []
+      if (tasks.length === 0) return
+      const doneCount = tasks.filter(t => t.status === 'done').length
+      const blockedCount = tasks.filter(t => t.status === 'blocked').length
+      const activeObj = tasks.find(t => t.status === 'active')
+        ?? tasks.find(t => t.status === 'blocked')
+        ?? tasks.find(t => t.status === 'pending')
+      managed.timeline = {
+        ...(latest?.title ? { treeTitle: redactText(String(latest.title), 80) } : {}),
+        ...(activeObj?.title ? { activeTask: redactText(String(activeObj.title), 80) } : {}),
+        doneCount,
+        totalCount: tasks.length,
+        blockedCount,
+        updatedAt: Date.now(),
+      }
+    } catch {
+      // Timeline plugin may not be installed.
+    }
+  }
+
+  private maybeRotateRouter(now: number): void {
+    const rt = this.store.data.runtime
+    if (!rt.routerSessionId) return
+    const turns = rt.routerTurns ?? 0
+    const tokens = rt.routerTokens ?? 0
+    if (turns < this.settings.routerRotateTurns && tokens < this.settings.routerRotateTokens) return
+    const busyReq = this.store.data.requests.some(r => r.state === 'routing')
+    const busyQ = this.store.data.questions.some(q => q.state === 'triaging')
+    if (busyReq || busyQ) return
+
+    const oldId = rt.routerSessionId
+    rt.routerSessionId = undefined
+    rt.routerTurns = 0
+    rt.routerTokens = 0
+    rt.routerRotations = (rt.routerRotations ?? 0) + 1
+    this.telemetry.emit({
+      event: 'router.rotated',
+      sessionId: oldId,
+      data: { turns, tokens, rotations: rt.routerRotations },
+    })
   }
 
   /** Lazily create or resolve the singleton Router Agent and mount its 6 tools. */
@@ -450,6 +546,7 @@ export class SuperAgentRuntime {
         sessionId: { type: 'string' },
         message: { type: 'string' },
         summary: { type: 'string' },
+        updatedGoal: { type: 'string' },
       },
       ['requestId', 'sessionId', 'message'],
       async (args) => {
@@ -458,6 +555,28 @@ export class SuperAgentRuntime {
           sessionId: String(args.sessionId),
           message: String(args.message),
           ...(typeof args.summary === 'string' ? { summary: args.summary } : {}),
+          ...(typeof args.updatedGoal === 'string' ? { updatedGoal: args.updatedGoal } : {}),
+        })
+      },
+    )
+
+    jsonTool(
+      'superagent_clarify_attach',
+      'Ask the user to pick between 2+ ambiguous matching sessions or create a new task.',
+      {
+        requestId: { type: 'string' },
+        message: { type: 'string' },
+        candidateSessionIds: { type: 'array', items: { type: 'string' } },
+      },
+      ['requestId', 'message', 'candidateSessionIds'],
+      async (args) => {
+        const ids = Array.isArray(args.candidateSessionIds)
+          ? args.candidateSessionIds.filter((x): x is string => typeof x === 'string')
+          : []
+        return this.clarifyAttach({
+          requestId: String(args.requestId),
+          message: String(args.message),
+          candidateSessionIds: ids,
         })
       },
     )
@@ -489,6 +608,8 @@ export class SuperAgentRuntime {
         requestId: { type: 'string' },
         workspaceId: { type: 'string' },
         title: { type: 'string' },
+        goal: { type: 'string' },
+        entities: { type: 'array', items: { type: 'string' } },
         mandate: { type: 'string' },
         mode: { type: 'string', enum: ['new', 'continue'] },
         sessionId: { type: 'string' },
@@ -496,10 +617,15 @@ export class SuperAgentRuntime {
       },
       ['requestId', 'workspaceId', 'title', 'mandate'],
       async (args) => {
+        const entities = Array.isArray(args.entities)
+          ? args.entities.filter((x): x is string => typeof x === 'string')
+          : undefined
         const res = await this.dispatchTask({
           requestId: String(args.requestId),
           workspaceId: String(args.workspaceId),
           title: String(args.title),
+          ...(typeof args.goal === 'string' ? { goal: args.goal } : {}),
+          ...(entities ? { entities } : {}),
           mandate: String(args.mandate),
           mode: args.mode === 'continue' ? 'continue' : 'new',
           ...(typeof args.sessionId === 'string' ? { sessionId: args.sessionId } : {}),
@@ -574,6 +700,8 @@ export class SuperAgentRuntime {
   async submitRequest(input: {
     text: string
     workspaceId?: string
+    targetSessionId?: string
+    forceNew?: boolean
     forceOrchestrator?: boolean
     mode?: 'fast' | 'wayfinder'
   }): Promise<UserRequestCard> {
@@ -599,10 +727,46 @@ export class SuperAgentRuntime {
       data: { mode: card.mode, length: text.length },
     })
 
-    // Run optional Decision intake triage before waking Router LLM.
+    // L0 explicit anchor: pinned session or `#T-n` directly attaches to that ticket.
+    if (!input.forceNew) {
+      const explicitKey = extractExplicitTicketKey(text)
+      const explicitTarget = input.targetSessionId
+        ? this.store.getSession(input.targetSessionId)
+        : (explicitKey ? this.store.getSessionByTicketKey(explicitKey) : undefined)
+      if (explicitTarget) {
+        card.explicitTicketKey = explicitTarget.ticketKey
+        card.state = 'routing'
+        card.updatedAt = Date.now()
+        this.store.save()
+        await this.attachToSession({
+          requestId: card.id,
+          sessionId: explicitTarget.id,
+          message: text,
+        })
+        return card
+      }
+    }
+
+    await this.routeRequestCard(card, input.forceNew === true)
+    return card
+  }
+
+  private async routeRequestCard(card: UserRequestCard, forceNew: boolean): Promise<void> {
+    const text = card.text
     this.store.data.runtime.routerState = 'triaging'
     card.state = 'routing'
     card.updatedAt = Date.now()
+
+    // L1 deterministic candidate recall (zero LLM cost).
+    const ranked = forceNew ? [] : rankSessionCandidates(text, this.store.data.sessions)
+    if (ranked.length > 0) {
+      card.candidateMatches = ranked.slice(0, 3).map(r => ({
+        sessionId: r.session.id,
+        ticketKey: r.session.ticketKey,
+        score: r.score,
+        reasons: r.reasons,
+      }))
+    }
     this.store.save()
 
     const triage = await this.decision.triageIntake(
@@ -627,36 +791,50 @@ export class SuperAgentRuntime {
       })
     }
 
-    // If user explicitly pinned a workspace and we are in fast mode with no router session needed,
-    // still record the transformation; feed to Router agent when available.
+    const sessionMatch = (!forceNew && ranked.length > 0)
+      ? await this.decision.matchSession(text, ranked.slice(0, 3).map(r => r.session), card.id)
+      : undefined
+
     try {
       this.store.data.runtime.routerState = 'routing'
       this.store.save()
       const router = await this.ensureRouterAgent()
-      const targetHint = input.workspaceId
-        ? `User explicitly selected workspaceId="${input.workspaceId}".`
+      const targetHint = card.requestedWorkspaceId
+        ? `User explicitly selected workspaceId="${card.requestedWorkspaceId}".`
         : (triage?.targetWorkspaceId ? `Decision triage suggested workspaceId="${triage.targetWorkspaceId}" (action=${triage.action ?? 'n/a'}, confidence=${triage.confidence ?? 'n/a'}).` : 'No workspace pre-selected; pick from the list below.')
-      const orchHint = input.forceOrchestrator === false
+      const orchHint = card.forceOrchestrator === false
         ? 'User toggled Orchestrator OFF for this request.'
         : 'Default: enable Orchestrator (useOrchestrator=true).'
+      const forceNewHint = forceNew
+        ? 'User confirmed: create a NEW session (do not attach to existing sessions).'
+        : (sessionMatch?.matchedSessionId ? `Decision session_matcher suggested sessionId="${sessionMatch.matchedSessionId}" (confidence=${sessionMatch.confidence ?? 'n/a'}).` : '')
 
       const wsSummary = this.store.workspaceSnapshots().map(ws =>
-        `- ${ws.id} | ${ws.name} | slots=${ws.activeSessions}/${ws.maxConcurrency} | ${ws.paused ? 'PAUSED' : ws.state} | ${ws.description || ws.cwd}`,
+        `- ${ws.id} | ${ws.name} | slots=${ws.activeSessions}/${ws.maxConcurrency} | wt=${ws.worktreeIsolation ?? this.settings.defaultWorktreeIsolation ? 'on' : 'off'} | ${ws.paused ? 'PAUSED' : ws.state} | ${ws.description || ws.cwd}`,
       ).join('\n') || '(none)'
+
+      const openQs = this.store.data.questions.filter(q => isQuestionOpen(q.state))
+      const formatSessionLine = (s: ManagedSession, matchExtra?: string) => {
+        const qCount = openQs.filter(q => q.sessionId === s.id).length
+        const tl = s.timeline ? ` tl=${s.timeline.doneCount}/${s.timeline.totalCount}${s.timeline.activeTask ? `:${redactText(s.timeline.activeTask, 32)}` : ''}` : ''
+        const ent = s.entities?.length ? ` ent=[${s.entities.slice(0, 5).join(',')}]` : ''
+        const files = s.touchedFiles?.length ? ` files=[${s.touchedFiles.slice(0, 3).join(',')}]` : ''
+        const wt = s.worktree ? ` wt=${s.worktree.branch}(${s.worktree.state})` : ''
+        return `- ${s.ticketKey} (${s.id}) | ws=${s.workspaceId} | ${s.state}${s.phase ? ` (${s.phase})` : ''}${s.currentTool ? ` tool=${s.currentTool}` : ''} | openQ=${qCount}${tl}${wt}${ent}${files} | goal="${redactText(s.goal || s.title, 64)}"${matchExtra ? ` | ${matchExtra}` : ''}`
+      }
+
+      const rankedIds = new Set(ranked.map(r => r.session.id))
+      const rankedLines = ranked.map(r => formatSessionLine(r.session, `matchScore=${r.score} reasons=${r.reasons.join(',')}`))
+      const otherLines = this.store.data.sessions
+        .filter(s => !rankedIds.has(s.id))
+        .slice(-8)
+        .map(s => formatSessionLine(s))
+      const sessionSection = [...rankedLines, ...otherLines].join('\n') || '(none)'
 
       const recentReqs = this.store.data.requests
         .filter(r => r.id !== card.id)
         .slice(-8)
         .map(r => `- ${r.id} | ${r.state} | dispatches=${r.dispatchIds.length}${r.attachedSessionId ? ` attached=${r.attachedSessionId}` : ''} | ${redactText(r.text.replace(/\s+/g, ' '), 80)}`)
-        .join('\n') || '(none)'
-
-      const openQs = this.store.data.questions.filter(q => isQuestionOpen(q.state))
-      const recentSessions = this.store.data.sessions
-        .slice(-12)
-        .map(s => {
-          const qCount = openQs.filter(q => q.sessionId === s.id).length
-          return `- ${s.id} | ws=${s.workspaceId} | req=${s.requestId ?? '-'} | ${s.state}${s.phase ? ` (${s.phase})` : ''}${s.currentTool ? ` tool=${s.currentTool}` : ''} | turns=${s.turns} | openQ=${qCount} | "${s.title}" | ${s.lastSummary ? redactText(s.lastSummary, 80) : '-'}`
-        })
         .join('\n') || '(none)'
 
       const openQSummary = openQs
@@ -669,50 +847,105 @@ export class SuperAgentRuntime {
         `Mode: ${card.mode}`,
         targetHint,
         orchHint,
+        ...(forceNewHint ? [forceNewHint] : []),
         `Workspaces:\n${wsSummary}`,
         `Recent Requests:\n${recentReqs}`,
-        `Active & Recent Sessions:\n${recentSessions}`,
+        `Candidate & Recent Sessions (ranked matches first):\n${sessionSection}`,
         `Open Questions:\n${openQSummary}`,
         `User Request:\n${text}`,
         [
           'Routing Rules (choose exactly one tool action):',
-          '1. Follow-up / update / nudge / "继续" / "为什么不继续" / tweak for an existing session above -> MUST call superagent_attach_session({ requestId, sessionId, message }). NEVER spawn a duplicate worker.',
-          '2. Status inquiry / casual question ("为啥都不动呢？", "进度怎样？") -> call superagent_resolve_request({ requestId, action: "reply", message }). NEVER spawn a worker.',
-          '3. Stop / cancel request -> call superagent_resolve_request({ requestId, action: "stop", sessionId, message }).',
-          '4. Genuinely new, unrelated task -> call superagent_dispatch_task({ requestId, workspaceId, title, mandate, mode: "new", ... }) with a concise Mandate (do not write a bloated implementation plan).',
+          ...(forceNew
+            ? ['0. User explicitly asked to start a NEW session -> call superagent_dispatch_task with mode="new".']
+            : [
+                '1. Follow-up / update / nudge / "继续" / "为什么不继续" / tweak for ONE existing session above -> MUST call superagent_attach_session({ requestId, sessionId, message, updatedGoal? }). NEVER spawn a duplicate worker.',
+                '2. Ambiguous match across 2+ candidate sessions -> call superagent_clarify_attach({ requestId, message, candidateSessionIds }) so the user can choose in 1 click.',
+              ]),
+          '3. Status inquiry / casual question ("为啥都不动呢？", "进度怎样？") -> call superagent_resolve_request({ requestId, action: "reply", message }). NEVER spawn a worker.',
+          '4. Stop / cancel request -> call superagent_resolve_request({ requestId, action: "stop", sessionId, message }).',
+          '5. Genuinely new, unrelated task -> call superagent_dispatch_task({ requestId, workspaceId, title, goal, entities, mandate, mode: "new", ... }) with a concise Mandate and compact entity tags.',
         ].join('\n'),
       ].join('\n\n')
       this.lastRouterReply = ''
       await this.sendToAgent(router, prompt)
-      card.routerNote = input.workspaceId
-        ? `已投递给 Router → 目标 ${this.store.getWorkspace(input.workspaceId)?.name ?? input.workspaceId}`
+      card.routerNote = card.requestedWorkspaceId
+        ? `已投递给 Router → 目标 ${this.store.getWorkspace(card.requestedWorkspaceId)?.name ?? card.requestedWorkspaceId}`
         : (triage?.targetWorkspaceId
           ? `Decision 预分诊 → ${this.store.getWorkspace(triage.targetWorkspaceId)?.name ?? triage.targetWorkspaceId}，Router 正在转化派单`
-          : 'Router 正在解析上下文并决定路由')
+          : (ranked.length > 0
+            ? `已召回 ${ranked.length} 个候选会话（Top: ${ranked[0].session.ticketKey}），Router 正在裁决`
+            : 'Router 正在解析上下文并决定路由'))
       this.store.save()
     } catch (error) {
-      // Fallback: if user explicitly picked a workspace, dispatch directly so input is never wasted.
+      // Strict Router policy: never bypass Router with a silent direct dispatch.
       const msg = error instanceof Error ? error.message : String(error)
-      if (input.workspaceId && this.store.getWorkspace(input.workspaceId)) {
-        await this.dispatchTask({
-          requestId: card.id,
-          workspaceId: input.workspaceId,
-          title: text.slice(0, 48),
-          mandate: text,
-          mode: 'new',
-          useOrchestrator: input.forceOrchestrator ?? this.settings.defaultWorkerOrchestrator,
-        })
-        card.routerNote = 'Router 不可用，已按指定 Workspace 直派'
-      } else {
-        card.state = 'failed'
-        card.error = msg
-        this.store.data.runtime.routerState = 'error'
-        this.store.data.runtime.routerError = msg
-        this.store.save()
-      }
+      card.state = 'failed'
+      card.error = msg
+      card.routerNote = `Router 失败：${redactText(msg, 100)}`
+      this.store.data.runtime.routerState = 'error'
+      this.store.data.runtime.routerError = msg
+      this.store.save()
     }
+  }
 
-    return card
+  /** Record a disambiguation prompt when 2+ sessions match ambiguously. */
+  clarifyAttach(params: {
+    requestId: string
+    message: string
+    candidateSessionIds: string[]
+  }): Record<string, unknown> {
+    const req = this.store.data.requests.find(r => r.id === params.requestId)
+    if (!req) return { ok: false, error: `Request ${params.requestId} not found` }
+    const options: DisambiguationOption[] = params.candidateSessionIds
+      .map(id => this.store.getSession(id))
+      .filter((s): s is ManagedSession => !!s)
+      .slice(0, 4)
+      .map(s => ({
+        sessionId: s.id,
+        ticketKey: s.ticketKey,
+        title: s.title,
+        workspaceName: this.store.getWorkspace(s.workspaceId)?.name ?? s.workspaceId,
+        state: s.state,
+      }))
+    const now = Date.now()
+    req.state = 'clarifying'
+    req.routerNote = params.message
+    req.disambiguationOptions = options
+    req.updatedAt = now
+    this.store.pushInbox({
+      id: newId('inbox'),
+      kind: 'clarify',
+      title: '? 请确认目标会话',
+      body: redactText(params.message, 240),
+      requestId: req.id,
+      createdAt: now,
+    })
+    this.store.data.runtime.routerState = 'idle'
+    this.store.save()
+    return { ok: true, options }
+  }
+
+  /** Resolve a user's disambiguation click (attach to existing ticket or create new). */
+  async disambiguateRequest(params: {
+    requestId: string
+    choice: 'attach' | 'new'
+    sessionId?: string
+  }): Promise<Record<string, unknown>> {
+    const req = this.store.data.requests.find(r => r.id === params.requestId)
+    if (!req) return { ok: false, error: `Request ${params.requestId} not found` }
+    req.disambiguationOptions = undefined
+    req.updatedAt = Date.now()
+    if (params.choice === 'attach') {
+      if (!params.sessionId) return { ok: false, error: 'sessionId required for attach' }
+      return await this.attachToSession({
+        requestId: req.id,
+        sessionId: params.sessionId,
+        message: req.text,
+      })
+    }
+    this.store.save()
+    await this.routeRequestCard(req, true)
+    return { ok: true, routedAsNew: true }
   }
 
   /** Attach a follow-up update or nudge to an existing managed Worker session. */
@@ -721,6 +954,7 @@ export class SuperAgentRuntime {
     sessionId: string
     message: string
     summary?: string
+    updatedGoal?: string
   }): Promise<Record<string, unknown>> {
     const session = this.store.getSession(params.sessionId)
     if (!session) return { ok: false, error: `Session ${params.sessionId} not found` }
@@ -728,10 +962,17 @@ export class SuperAgentRuntime {
     const ws = this.store.getWorkspace(session.workspaceId)
     const wsName = ws?.name ?? session.workspaceId
     const now = Date.now()
+    if (params.updatedGoal?.trim()) {
+      session.goal = params.updatedGoal.trim().slice(0, 120)
+      session.entities = extractEntities(`${session.goal} ${params.message}`, session.entities)
+      session.updatedAt = now
+      this.store.upsertSession(session)
+    }
     const req = this.store.data.requests.find(r => r.id === params.requestId)
     if (req) {
       req.attachedSessionId = session.id
       req.attachedToRequestId = session.requestId
+      req.disambiguationOptions = undefined
       req.updatedAt = now
     }
 
@@ -752,13 +993,13 @@ export class SuperAgentRuntime {
     if (session.state === 'pending' || openQuestions.length > 0) {
       if (req) {
         req.state = 'attention'
-        req.routerNote = `已关联 ${wsName} (${session.title}) · 该会话正在等待人工答复提问`
+        req.routerNote = `已关联 ${session.ticketKey} · ${wsName} (${session.title}) · 等待人工答复提问`
         req.updatedAt = now
       }
       this.store.pushInbox({
         id: newId('inbox'),
         kind: 'update',
-        title: `↻ ${wsName} · ${session.title}`,
+        title: `↻ ${session.ticketKey} ${wsName} · ${session.title}`,
         body: redactText(`会话正在等待提问队列答复（${openQuestions.length} 个未决问题），暂不重复插话。${params.summary || params.message}`, 240),
         requestId: params.requestId,
         workspaceId: session.workspaceId,
@@ -775,7 +1016,7 @@ export class SuperAgentRuntime {
     if (session.state === 'running' || session.state === 'starting') {
       await this.steerSession(session.id, followUpPrompt)
       if (req) {
-        req.routerNote = `已追加插话至运行中会话 ${wsName} (${session.title})`
+        req.routerNote = `已追加插话至 ${session.ticketKey} · ${wsName}`
       }
     } else {
       const activeSlots = this.store.activeSlotCount()
@@ -802,7 +1043,7 @@ export class SuperAgentRuntime {
           }
         }
         if (req) {
-          req.routerNote = `已续跑原会话 ${wsName} (${session.title})`
+          req.routerNote = `已续跑原会话 ${session.ticketKey} · ${wsName}`
         }
         this.telemetry.emit({
           event: 'slot.acquired',
@@ -819,7 +1060,7 @@ export class SuperAgentRuntime {
         session.updatedAt = now
         this.store.upsertSession(session)
         if (req) {
-          req.routerNote = `已关联 ${wsName} (${session.title}) · 槽位已满，排队等待续跑`
+          req.routerNote = `已关联 ${session.ticketKey} · ${wsName} · 槽位已满，排队等待续跑`
         }
       }
     }
@@ -827,7 +1068,7 @@ export class SuperAgentRuntime {
     this.store.pushInbox({
       id: newId('inbox'),
       kind: 'update',
-      title: `↻ ${wsName} · ${session.title}`,
+      title: `↻ ${session.ticketKey} ${wsName} · ${session.title}`,
       body: redactText(params.summary || params.message, 240),
       requestId: params.requestId,
       workspaceId: session.workspaceId,
@@ -841,13 +1082,13 @@ export class SuperAgentRuntime {
       dispatchId,
       workerId: session.workspaceId,
       sessionId: session.id,
-      data: { queued },
+      data: { queued, ticketKey: session.ticketKey },
     })
 
     this.store.data.runtime.routerState = 'idle'
     this.store.recomputeRollups()
     this.store.save()
-    return { ok: true, dispatch, sessionId: session.id, attached: true, queued }
+    return { ok: true, dispatch, sessionId: session.id, ticketKey: session.ticketKey, attached: true, queued }
   }
 
   /** Directly resolve a request card via Router reply or session stop without spawning a worker. */
@@ -888,6 +1129,8 @@ export class SuperAgentRuntime {
     requestId: string
     workspaceId: string
     title: string
+    goal?: string
+    entities?: string[]
     mandate: string
     mode: 'new' | 'continue'
     sessionId?: string
@@ -919,17 +1162,45 @@ export class SuperAgentRuntime {
       && activeSlots < this.settings.maxConcurrentWorkers
       && wsActive < Math.max(1, ws.maxConcurrency)
 
+    const ticketKey = this.store.allocateTicketKey()
+    const goal = (params.goal?.trim() || params.title).slice(0, 120)
+    const entities = extractEntities(`${params.title} ${goal} ${params.mandate}`, params.entities)
+    let worktree: WorktreeInfo | undefined
+    let targetCwd = ws.cwd
+
+    const useWorktree = ws.worktreeIsolation ?? this.settings.defaultWorktreeIsolation
+    if (params.mode !== 'continue' && useWorktree && await isGitRepo(ws.cwd)) {
+      try {
+        worktree = await createTicketWorktree({
+          repoCwd: ws.cwd,
+          stateDir: this.settings.stateDir,
+          workspaceName: ws.name,
+          ticketKey,
+          title: params.title,
+        })
+        targetCwd = worktree.path
+      } catch (err) {
+        worktree = {
+          path: ws.cwd,
+          branch: '',
+          baseRepo: ws.cwd,
+          state: 'failed',
+          error: err instanceof Error ? err.message : String(err),
+        }
+      }
+    }
+
     let sessionId: string
     if (params.mode === 'continue' && params.sessionId) {
       sessionId = params.sessionId
     } else {
-      const hostWs = await wsRegistry.create(ws.cwd, ws.name)
+      const hostWs = await wsRegistry.create(targetCwd, ws.name)
       const created = await controller.create({
         workspaceId: hostWs.id as WorkspaceId,
         agentPreset: WORKER_PRESET,
       })
       sessionId = String(created.sessionId)
-      await controller.rename({ sessionId: created.sessionId, title: params.title.slice(0, 64) })
+      await controller.rename({ sessionId: created.sessionId, title: `${ticketKey} ${params.title}`.slice(0, 64) })
       if (useOrchestrator) {
         try {
           await controller.selectModel({
@@ -972,7 +1243,10 @@ export class SuperAgentRuntime {
       createdAt: now,
     })
 
-    const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}\n\n# Mandate\n${params.mandate}`
+    const wtNote = worktree?.state === 'active'
+      ? `\n\n[Worktree Isolation]\nWorking in isolated git worktree ${worktree.path} on branch ${worktree.branch} (base ${worktree.baseRepo}).`
+      : ''
+    const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}${wtNote}\n\n# Mandate (${ticketKey})\n${params.mandate}`
     const existing = this.store.getSession(sessionId)
     const managed: ManagedSession = existing
       ? {
@@ -986,10 +1260,14 @@ export class SuperAgentRuntime {
       }
       : {
         id: sessionId,
+        ticketKey,
         workspaceId: ws.id,
         requestId: params.requestId,
         dispatchId,
         title: params.title.slice(0, 64),
+        goal,
+        entities,
+        ...(worktree ? { worktree } : {}),
         state: hasSlot ? 'starting' : 'queued',
         orchestratorEnabled: useOrchestrator,
         modelLabel,
@@ -1007,14 +1285,14 @@ export class SuperAgentRuntime {
     const req = this.store.data.requests.find(r => r.id === params.requestId)
     if (req) {
       req.routerNote = hasSlot
-        ? `已派发至 ${ws.name} (${managed.title})${useOrchestrator ? ' · Orchestrator' : ''}`
-        : `已入队 ${ws.name} (${managed.title}) · 等待空闲槽位`
+        ? `已派发 ${ticketKey} → ${ws.name} (${managed.title})${useOrchestrator ? ' · Orchestrator' : ''}`
+        : `已入队 ${ticketKey} → ${ws.name} (${managed.title}) · 等待空闲槽位`
       req.updatedAt = now
     }
     this.store.pushInbox({
       id: newId('inbox'),
       kind: 'transform',
-      title: `→ ${ws.name} · ${managed.title}`,
+      title: `→ ${ticketKey} ${ws.name} · ${managed.title}`,
       body: redactText(params.mandate, 240),
       requestId: params.requestId,
       workspaceId: ws.id,
@@ -1145,8 +1423,47 @@ export class SuperAgentRuntime {
       managed.endedAt = Date.now()
       managed.updatedAt = Date.now()
       this.store.upsertSession(managed)
+      if (managed.worktree?.state === 'active' || managed.worktree?.state === 'dirty_retained') {
+        void this.cleanupSessionWorktree(managed.id, false).catch(() => {})
+      }
       void this.drainQueuedSessions()
     }
+  }
+
+  /** Inspect a session's git worktree status (dirty files / unmerged commits). */
+  async inspectSessionWorktree(sessionId: string): Promise<WorktreeInfo | undefined> {
+    const managed = this.store.getSession(sessionId)
+    if (!managed?.worktree || managed.worktree.state === 'failed' || managed.worktree.state === 'cleaned') {
+      return managed?.worktree
+    }
+    const status = await inspectWorktree(managed.worktree)
+    managed.worktree = {
+      ...managed.worktree,
+      dirtyCount: status.dirtyCount,
+      unmergedCommits: status.unmergedCommits,
+      state: status.cleanAndSafe ? managed.worktree.state : 'dirty_retained',
+    }
+    managed.updatedAt = Date.now()
+    this.store.upsertSession(managed)
+    return managed.worktree
+  }
+
+  /** Clean up a session's git worktree safely (or forcefully when operator confirms). */
+  async cleanupSessionWorktree(sessionId: string, force = false): Promise<WorktreeInfo | undefined> {
+    const managed = this.store.getSession(sessionId)
+    if (!managed?.worktree || managed.worktree.state === 'failed') return managed?.worktree
+    const next = await cleanupWorktree(managed.worktree, { force })
+    managed.worktree = next
+    managed.updatedAt = Date.now()
+    this.store.upsertSession(managed)
+    this.telemetry.emit({
+      event: next.state === 'cleaned' ? 'worktree.cleaned' : 'worktree.retained',
+      requestId: managed.requestId,
+      workerId: managed.workspaceId,
+      sessionId: managed.id,
+      data: { force, dirtyCount: next.dirtyCount ?? 0, unmergedCommits: next.unmergedCommits ?? 0 },
+    })
+    return next
   }
 
   async importDshWorkspaces(): Promise<WorkspaceConfig[]> {

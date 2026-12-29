@@ -267,6 +267,39 @@ void (function dshSuperAgentClient() {
     .sa-mini-btn.accent { color: var(--sa-accent); border-color: color-mix(in srgb, var(--sa-accent) 30%, transparent); background: var(--sa-accent-soft); }
     .sa-mini-btn.danger { color: var(--sa-err-fg); border-color: color-mix(in srgb, var(--sa-err-fg) 30%, transparent); background: var(--sa-err-bg); }
     .sa-inline-num { width: 64px; height: 28px; padding: 0 7px; font-size: 12px; text-align: center; }
+    .sa-ticket-pill {
+      display: inline-flex; align-items: center; padding: 0 5px; height: 17px;
+      border-radius: var(--sa-r-sm); background: var(--sa-surface-2);
+      border: 1px solid var(--sa-border); color: var(--sa-fg-2);
+      font-family: var(--sa-mono); font-size: 10px; font-weight: 600;
+      letter-spacing: 0.01em; flex-shrink: 0; line-height: 1;
+    }
+    .sa-wt-pill {
+      display: inline-flex; align-items: center; padding: 0 5px; height: 17px;
+      border-radius: var(--sa-r-sm); font-family: var(--sa-mono); font-size: 10px; font-weight: 500;
+      background: var(--sa-accent-soft); color: var(--sa-accent);
+      border: 1px solid color-mix(in srgb, var(--sa-accent) 26%, transparent);
+      flex-shrink: 0; line-height: 1;
+    }
+    .sa-wt-pill.warn {
+      background: var(--sa-warn-bg); color: var(--sa-warn-fg);
+      border-color: color-mix(in srgb, var(--sa-warn-fg) 35%, transparent);
+    }
+    .sa-wt-pill.muted {
+      background: var(--sa-surface-2); color: var(--sa-muted); border-color: var(--sa-border);
+    }
+    .sa-pin-bar {
+      display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px;
+      border-radius: var(--sa-r-pill); background: var(--sa-accent-soft); color: var(--sa-accent);
+      border: 1px solid color-mix(in srgb, var(--sa-accent) 30%, transparent);
+      font-size: 11.5px; font-weight: 500; margin-bottom: 6px;
+    }
+    .sa-pin-x {
+      appearance: none; border: none; background: transparent; color: var(--sa-accent);
+      cursor: pointer; font-size: 12px; padding: 0 2px; line-height: 1; font-family: inherit;
+    }
+    .sa-clarify-row { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+    .sa-tag-list { display: flex; gap: 4px; flex-wrap: wrap; }
 
     /* Detail slide-over drawer */
     .sa-drawer-backdrop {
@@ -929,8 +962,10 @@ void (function dshSuperAgentClient() {
         const [composerMode, setComposerMode] = useState('fast')
         const [sending, setSending] = useState(false)
         const [steerDraft, setSteerDraft] = useState({})
+        const [pinnedSessionId, setPinnedSessionId] = useState('')
+        const [forceCleanArmId, setForceCleanArmId] = useState('')
         const [wsConcDraft, setWsConcDraft] = useState({} as Record<string, string>)
-        const [wsForm, setWsForm] = useState({ name: '', cwd: '', description: '', maxConcurrency: 10, defaultOrchestrator: true, orchestratorCombo: '' })
+        const [wsForm, setWsForm] = useState({ name: '', cwd: '', description: '', maxConcurrency: 10, defaultOrchestrator: true, orchestratorCombo: '', worktreeIsolation: true })
         const [windowDays, setWindowDays] = useState(7)
 
         const flowWrapRef = useRef(null as any)
@@ -1004,17 +1039,51 @@ void (function dshSuperAgentClient() {
             const res = await callApi(connection, 'submit', {
               text,
               workspaceId: composerWs || undefined,
+              targetSessionId: pinnedSessionId || undefined,
               forceOrchestrator: composerOrch,
               mode: composerMode,
             })
             setComposerText('')
+            setPinnedSessionId('')
             setSnap(res.snapshot)
             if (res.card?.id) setSelectedReqId(res.card.id)
-            notify('已投入 Router 队列')
+            notify(res.card?.explicitTicketKey ? `已直达追加至 ${res.card.explicitTicketKey}` : '已投入 Router 队列')
           } catch (e: any) {
             setError(e?.message || '提交需求失败')
           } finally {
             setSending(false)
+          }
+        }
+
+        const handleDisambiguate = async (requestId: string, choice: 'attach' | 'new', sessionId?: string) => {
+          try {
+            const res = await callApi(connection, 'request/disambiguate', { requestId, choice, sessionId })
+            setSnap(res.snapshot)
+            notify(choice === 'new' ? '已作为新任务重新路由' : '已追加至目标会话')
+          } catch (e: any) {
+            setError(e?.message || '处理确认失败')
+          }
+        }
+
+        const handleInspectWorktree = async (sessionId: string) => {
+          try {
+            const res = await callApi(connection, 'worktree/inspect', { sessionId })
+            setSnap(res.snapshot)
+            notify('已刷新 Worktree 状态')
+          } catch (e: any) {
+            setError(e?.message || '检查 Worktree 失败')
+          }
+        }
+
+        const handleCleanupWorktree = async (sessionId: string, force: boolean) => {
+          try {
+            const res = await callApi(connection, 'worktree/cleanup', { sessionId, force })
+            setSnap(res.snapshot)
+            setForceCleanArmId('')
+            const st = res.worktree?.state
+            notify(st === 'cleaned' ? 'Worktree 已清理' : '检测到未合入改动，已保留 Worktree')
+          } catch (e: any) {
+            setError(e?.message || '清理 Worktree 失败')
           }
         }
 
@@ -1088,7 +1157,7 @@ void (function dshSuperAgentClient() {
           }
           const ok = await upsertWorkspace(wsForm)
           if (ok) {
-            setWsForm({ name: '', cwd: '', description: '', maxConcurrency: 10, defaultOrchestrator: true, orchestratorCombo: '' })
+            setWsForm({ name: '', cwd: '', description: '', maxConcurrency: 10, defaultOrchestrator: true, orchestratorCombo: '', worktreeIsolation: true })
           }
         }
 
@@ -1330,13 +1399,41 @@ void (function dshSuperAgentClient() {
               h('div', { key: 'meta', className: 'sa-row' },
                 h('span', { className: `sa-badge ${stateTone(req.state)}` }, stateLabel(req.state)),
                 h('span', { className: 'sa-badge' }, req.mode === 'wayfinder' ? '先拆解' : '快速派单'),
+                req.explicitTicketKey ? h('span', { className: 'sa-ticket-pill' }, `#${req.explicitTicketKey}`) : null,
                 req.attachedSessionId ? h('span', { className: 'sa-badge accent' }, '已追加至原会话') : null,
                 h('span', { className: 'sa-card-meta sa-mono' }, `${fmtAgo(req.createdAt)} 前`),
               ),
+              req.state === 'clarifying' && Array.isArray(req.disambiguationOptions) && req.disambiguationOptions.length > 0
+                ? h('div', { key: 'clarify', className: 'sa-drawer-block' },
+                    h('div', { className: 'sa-drawer-label' }, '请选择要追加的目标会话，或新建任务'),
+                    h('div', { className: 'sa-clarify-row' },
+                      ...req.disambiguationOptions.map((opt: any) =>
+                        h('button', {
+                          key: opt.sessionId, type: 'button', className: 'sa-btn sm',
+                          onClick: () => handleDisambiguate(req.id, 'attach', opt.sessionId),
+                        }, `#${opt.ticketKey} ${sloganOf(opt.title, 18)}`),
+                      ),
+                      h('button', {
+                        type: 'button', className: 'sa-btn primary sm',
+                        onClick: () => handleDisambiguate(req.id, 'new'),
+                      }, '新建任务'),
+                    ),
+                  )
+                : null,
               h('div', { key: 'text', className: 'sa-drawer-block' },
                 h('div', { className: 'sa-drawer-label' }, '原始需求'),
                 h('div', { className: 'sa-drawer-text' }, req.text),
               ),
+              Array.isArray(req.candidateMatches) && req.candidateMatches.length > 0
+                ? h('div', { key: 'matches', className: 'sa-drawer-block' },
+                    h('div', { className: 'sa-drawer-label' }, 'L1 候选召回'),
+                    ...req.candidateMatches.map((cm: any) =>
+                      h('div', { key: cm.sessionId, className: 'sa-card-meta sa-mono' },
+                        `#${cm.ticketKey} · score=${cm.score} · ${(cm.reasons ?? []).join(', ')}`,
+                      ),
+                    ),
+                  )
+                : null,
               req.routerNote || req.routerReply
                 ? h('div', { key: 'router', className: 'sa-drawer-block' },
                     h('div', { className: 'sa-drawer-label' }, 'Router 处理与回复'),
@@ -1399,13 +1496,67 @@ void (function dshSuperAgentClient() {
             if (!s) return null
             const ws = workspaces.find((w: any) => w.id === s.workspaceId)
             const sessQuestions = openQuestions.filter((q: any) => q.sessionId === s.id)
-            title = s.title
+            const wt = s.worktree
+            const tl = s.timeline
+            title = `${s.ticketKey ? `${s.ticketKey} · ` : ''}${s.title}`
             content = [
               h('div', { key: 'meta', className: 'sa-row' },
+                s.ticketKey ? h('span', { className: 'sa-ticket-pill' }, `#${s.ticketKey}`) : null,
                 h('span', { className: `sa-badge ${stateTone(s.state)}` }, stateLabel(s.state)),
                 s.orchestratorEnabled ? h('span', { className: 'sa-badge accent' }, s.phase || 'Orchestrator') : null,
                 ws ? h('span', { className: 'sa-badge' }, ws.name) : null,
               ),
+              (s.goal || (s.entities && s.entities.length > 0) || (s.touchedFiles && s.touchedFiles.length > 0))
+                ? h('div', { key: 'fp', className: 'sa-drawer-block' },
+                    h('div', { className: 'sa-drawer-label' }, '会话指纹'),
+                    s.goal ? h('div', { className: 'sa-drawer-text', style: { fontSize: '12px' } }, s.goal) : null,
+                    s.entities?.length
+                      ? h('div', { className: 'sa-tag-list' }, ...s.entities.map((ent: string) => h('span', { key: ent, className: 'sa-badge' }, ent)))
+                      : null,
+                    s.touchedFiles?.length
+                      ? h('div', { className: 'sa-tag-list' }, ...s.touchedFiles.map((f: string) => h('span', { key: f, className: 'sa-ticket-pill' }, f)))
+                      : null,
+                  )
+                : null,
+              tl && tl.totalCount > 0
+                ? h('div', { key: 'tl', className: 'sa-drawer-block' },
+                    h('div', { className: 'sa-drawer-label' }, `Timeline 进度（${tl.doneCount}/${tl.totalCount}${tl.blockedCount > 0 ? ` · 阻塞 ${tl.blockedCount}` : ''}）`),
+                    h('div', { className: 'sa-bar-track' },
+                      h('div', { className: 'sa-bar-fill', style: { width: `${Math.round((tl.doneCount / Math.max(1, tl.totalCount)) * 100)}%` } }),
+                    ),
+                    tl.treeTitle ? h('div', { className: 'sa-card-meta' }, tl.treeTitle) : null,
+                    tl.activeTask ? h('div', { className: 'sa-drawer-text', style: { fontSize: '12px' } }, `当前：${tl.activeTask}`) : null,
+                  )
+                : null,
+              wt
+                ? h('div', { key: 'wt', className: 'sa-drawer-block' },
+                    h('div', { className: 'sa-row', style: { justifyContent: 'space-between' } },
+                      h('span', { className: 'sa-drawer-label' }, 'Git Worktree 隔离'),
+                      h('span', {
+                        className: `sa-wt-pill ${wt.state === 'dirty_retained' ? 'warn' : (wt.state === 'cleaned' ? 'muted' : '')}`,
+                      }, wt.state === 'dirty_retained' ? '有未合入改动' : (wt.state === 'cleaned' ? '已清理' : (wt.state === 'failed' ? '创建失败' : '隔离中'))),
+                    ),
+                    wt.branch ? h('div', { className: 'sa-card-meta sa-mono' }, `分支：${wt.branch}`) : null,
+                    wt.path ? h('div', { className: 'sa-card-meta sa-mono', style: { wordBreak: 'break-all' } }, wt.path) : null,
+                    (wt.dirtyCount || wt.unmergedCommits)
+                      ? h('div', { className: 'sa-card-meta', style: { color: 'var(--sa-warn-fg)' } },
+                          `未提交文件 ${wt.dirtyCount ?? 0} · 未合入提交 ${wt.unmergedCommits ?? 0}`,
+                        )
+                      : null,
+                    wt.error ? h('div', { className: 'sa-card-meta', style: { color: 'var(--sa-err-fg)' } }, wt.error) : null,
+                    wt.state !== 'cleaned' && wt.state !== 'failed'
+                      ? h('div', { className: 'sa-row', style: { marginTop: '4px' } },
+                          h('button', { type: 'button', className: 'sa-mini-btn', onClick: () => handleInspectWorktree(s.id) }, '刷新状态'),
+                          h('button', { type: 'button', className: 'sa-mini-btn accent', onClick: () => handleCleanupWorktree(s.id, false) }, '安全清理'),
+                          wt.state === 'dirty_retained'
+                            ? (forceCleanArmId === s.id
+                              ? h('button', { type: 'button', className: 'sa-mini-btn danger', onClick: () => handleCleanupWorktree(s.id, true) }, '确认强制删除')
+                              : h('button', { type: 'button', className: 'sa-mini-btn danger', onClick: () => setForceCleanArmId(s.id) }, '强制清理'))
+                            : null,
+                        )
+                      : null,
+                  )
+                : null,
               h('div', { key: 'stats', className: 'sa-drawer-block' },
                 h('div', { className: 'sa-kv', style: { padding: '4px 0' } }, h('span', { className: 'sa-kv-k' }, '模型 / 组合'), h('span', { className: 'sa-kv-v' }, s.modelLabel || 'default')),
                 h('div', { className: 'sa-kv', style: { padding: '4px 0' } }, h('span', { className: 'sa-kv-k' }, '轮次 / Token'), h('span', { className: 'sa-kv-v' }, `${s.turns ?? 0} 轮 · ${fmtTokens((s.inputTokens ?? 0) + (s.outputTokens ?? 0))} tok`)),
@@ -1427,6 +1578,13 @@ void (function dshSuperAgentClient() {
               ...sessQuestions.map((q: any) => h(QuestionAnswerBox, { key: q.id, q, onSubmit: handleAnswer })),
               h('div', { key: 'actions', className: 'sa-row' },
                 h('button', { type: 'button', className: 'sa-btn primary sm', onClick: () => openSession(s.id) }, ExternalIcon(12), '打开会话'),
+                h('button', {
+                  type: 'button', className: 'sa-btn sm',
+                  onClick: () => {
+                    setPinnedSessionId(s.id)
+                    setDetailTarget(null)
+                  },
+                }, `追问 #${s.ticketKey}`),
                 s.state === 'running' || s.state === 'starting' || s.state === 'queued'
                   ? h('button', { type: 'button', className: 'sa-btn danger sm', onClick: () => handleStop(s.id) }, '停止')
                   : null,
@@ -1498,6 +1656,9 @@ void (function dshSuperAgentClient() {
                           ),
                           h('div', { className: 'sa-card-meta' },
                             h('span', { className: 'sa-mono' }, fmtAgo(req.createdAt)),
+                            req.explicitTicketKey
+                              ? h('span', { className: 'sa-ticket-pill' }, `#${req.explicitTicketKey}`)
+                              : null,
                             req.attachedSessionId
                               ? h('span', { className: 'sa-badge accent', style: { height: '18px', padding: '0 6px', fontSize: '10px' } }, '追加')
                               : h('span', null, `派发 ${req.dispatchIds?.length ?? 0}`),
@@ -1505,6 +1666,20 @@ void (function dshSuperAgentClient() {
                               ? h('span', { className: 'sa-ellipsis', style: { color: 'var(--sa-accent)', fontWeight: 500 } }, sloganOf(req.routerNote, 26))
                               : null,
                           ),
+                          req.state === 'clarifying' && Array.isArray(req.disambiguationOptions) && req.disambiguationOptions.length > 0
+                            ? h('div', { className: 'sa-clarify-row', onClick: (e: any) => e.stopPropagation() },
+                                ...req.disambiguationOptions.slice(0, 3).map((opt: any) =>
+                                  h('button', {
+                                    key: opt.sessionId, type: 'button', className: 'sa-mini-btn',
+                                    onClick: () => handleDisambiguate(req.id, 'attach', opt.sessionId),
+                                  }, `#${opt.ticketKey}`),
+                                ),
+                                h('button', {
+                                  type: 'button', className: 'sa-mini-btn accent',
+                                  onClick: () => handleDisambiguate(req.id, 'new'),
+                                }, '新建'),
+                              )
+                            : null,
                         )
                       }),
                 ),
@@ -1612,7 +1787,8 @@ void (function dshSuperAgentClient() {
                                         s.state === 'pending'
                                           ? h('span', { className: 'sa-hand-badge sa-pulse', style: { width: '18px', height: '18px' }, title: '有待回复问题', 'aria-label': '有待回复问题' }, HandIcon(10))
                                           : null,
-                                        h('span', { className: 'sa-ellipsis' }, sloganOf(s.title, 38)),
+                                        s.ticketKey ? h('span', { className: 'sa-ticket-pill' }, `#${s.ticketKey}`) : null,
+                                        h('span', { className: 'sa-ellipsis' }, sloganOf(s.title, 34)),
                                       ),
                                       h('span', { className: `sa-badge ${stateTone(s.state)}` }, stateLabel(s.state)),
                                     ),
@@ -1621,9 +1797,19 @@ void (function dshSuperAgentClient() {
                                         s.orchestratorEnabled
                                           ? h('span', { className: 'sa-badge accent', style: { height: '18px', padding: '0 6px', fontSize: '10px' } }, s.phase || 'Orch')
                                           : null,
+                                        s.timeline && s.timeline.totalCount > 0
+                                          ? h('span', { className: 'sa-ticket-pill', title: s.timeline.activeTask || s.timeline.treeTitle || '' }, `${s.timeline.doneCount}/${s.timeline.totalCount}`)
+                                          : null,
+                                        s.worktree && s.worktree.state !== 'failed'
+                                          ? h('span', {
+                                              className: `sa-wt-pill ${s.worktree.state === 'dirty_retained' ? 'warn' : (s.worktree.state === 'cleaned' ? 'muted' : '')}`,
+                                            }, s.worktree.state === 'dirty_retained' ? 'wt 待处理' : (s.worktree.state === 'cleaned' ? 'wt 已清' : 'wt'))
+                                          : null,
                                         s.currentTool
                                           ? h('span', { className: 'sa-card-meta-item sa-mono sa-ellipsis' }, WrenchIcon(10), s.currentTool)
-                                          : h('span', { className: 'sa-mono' }, `${s.turns ?? 0}轮 · ${fmtTokens((s.inputTokens ?? 0) + (s.outputTokens ?? 0))}`),
+                                          : (s.timeline?.activeTask
+                                            ? h('span', { className: 'sa-ellipsis' }, s.timeline.activeTask)
+                                            : h('span', { className: 'sa-mono' }, `${s.turns ?? 0}轮 · ${fmtTokens((s.inputTokens ?? 0) + (s.outputTokens ?? 0))}`)),
                                         h('span', { className: 'sa-mono' }, fmtAgo(s.createdAt)),
                                       ),
                                       h('div', { className: 'sa-row', style: { gap: '4px', flexWrap: 'nowrap' } },
@@ -1660,10 +1846,20 @@ void (function dshSuperAgentClient() {
                   ),
                 )
               : null,
+            pinnedSessionId
+              ? (() => {
+                  const ps = sessions.find((item: any) => item.id === pinnedSessionId)
+                  if (!ps) return null
+                  return h('div', { className: 'sa-pin-bar' },
+                    `追问 #${ps.ticketKey} · ${sloganOf(ps.title, 28)}`,
+                    h('button', { type: 'button', className: 'sa-pin-x', 'aria-label': '取消指定追问', onClick: () => setPinnedSessionId('') }, '×'),
+                  )
+                })()
+              : null,
             h('div', { className: 'sa-composer-card' },
               h('input', {
                 className: 'sa-composer-input',
-                placeholder: '输入需求，按 Enter 生成卡片投入 Router…',
+                placeholder: '输入需求（支持 #T-12 指定追问），按 Enter 投入 Router…',
                 value: composerText,
                 onChange: (e: any) => setComposerText(e.target.value),
                 onKeyDown: (e: any) => { if (e.key === 'Enter' && !e.shiftKey) handleSubmit() },
@@ -1968,7 +2164,7 @@ void (function dshSuperAgentClient() {
                 : h('table', { className: 'sa-table' },
                     h('thead', null, h('tr', null,
                       h('th', null, '名称'), h('th', null, '目录'), h('th', null, '状态'),
-                      h('th', null, 'Orchestrator'), h('th', null, '并发'), h('th', null, '操作'),
+                      h('th', null, 'Orchestrator'), h('th', null, 'Worktree'), h('th', null, '并发'), h('th', null, '操作'),
                     )),
                     h('tbody', null, ...workspaces.map((ws: any) =>
                       h('tr', { key: ws.id },
@@ -1981,6 +2177,13 @@ void (function dshSuperAgentClient() {
                             className: `sa-badge ${ws.defaultOrchestrator ? 'ok' : ''}`,
                             onClick: () => upsertWorkspace({ ...ws, defaultOrchestrator: !ws.defaultOrchestrator }),
                           }, ws.defaultOrchestrator ? 'ON' : 'OFF'),
+                        ),
+                        h('td', null,
+                          h('button', {
+                            type: 'button',
+                            className: `sa-badge ${(ws.worktreeIsolation ?? settings.defaultWorktreeIsolation ?? true) ? 'accent' : ''}`,
+                            onClick: () => upsertWorkspace({ ...ws, worktreeIsolation: !(ws.worktreeIsolation ?? settings.defaultWorktreeIsolation ?? true) }),
+                          }, (ws.worktreeIsolation ?? settings.defaultWorktreeIsolation ?? true) ? 'ON' : 'OFF'),
                         ),
                         h('td', { className: 'sa-mono' },
                           h('div', { className: 'sa-row', style: { gap: '5px', flexWrap: 'nowrap' } },
@@ -2041,9 +2244,15 @@ void (function dshSuperAgentClient() {
                   ),
                 ),
                 h('div', { className: 'sa-row', style: { marginTop: '10px', justifyContent: 'space-between' } },
-                  h('label', { className: 'sa-row', style: { fontSize: '12px', color: 'var(--sa-fg)', cursor: 'pointer' } },
-                    h('input', { type: 'checkbox', checked: wsForm.defaultOrchestrator, onChange: (e: any) => setWsForm({ ...wsForm, defaultOrchestrator: !!e.target.checked }) }),
-                    '默认开启 dsh-orchestrator',
+                  h('div', { className: 'sa-row', style: { gap: '14px' } },
+                    h('label', { className: 'sa-row', style: { fontSize: '12px', color: 'var(--sa-fg)', cursor: 'pointer' } },
+                      h('input', { type: 'checkbox', checked: wsForm.defaultOrchestrator, onChange: (e: any) => setWsForm({ ...wsForm, defaultOrchestrator: !!e.target.checked }) }),
+                      '默认开启 dsh-orchestrator',
+                    ),
+                    h('label', { className: 'sa-row', style: { fontSize: '12px', color: 'var(--sa-fg)', cursor: 'pointer' } },
+                      h('input', { type: 'checkbox', checked: wsForm.worktreeIsolation !== false, onChange: (e: any) => setWsForm({ ...wsForm, worktreeIsolation: !!e.target.checked }) }),
+                      'Git Worktree 隔离',
+                    ),
                   ),
                   h('button', { type: 'button', className: 'sa-btn primary sm', onClick: addWorkspace }, '保存 Workspace'),
                 ),
@@ -2067,6 +2276,12 @@ void (function dshSuperAgentClient() {
                 desc: '暂停后需求卡片仍会入队保留，已运行中的 Worker 不受影响。',
                 onChange: (v: boolean) => updateConfig({ paused: v }),
               }),
+              h(ToggleSwitch, {
+                checked: settings.defaultWorktreeIsolation !== false,
+                title: 'Worker 默认开启独立 Git Worktree 隔离',
+                desc: '并行任务各自拥有独立工作树与分支；干净/已合入自动清理，有改动则保留待处理。',
+                onChange: (v: boolean) => updateConfig({ defaultWorktreeIsolation: v }),
+              }),
               h('div', { className: 'sa-form-grid' },
                 h('label', { className: 'sa-field' }, '全局最大并发 Worker',
                   h('input', {
@@ -2074,6 +2289,22 @@ void (function dshSuperAgentClient() {
                     value: settings.maxConcurrentWorkers ?? 10,
                     onBlur: (e: any) => updateConfig({ maxConcurrentWorkers: Math.max(1, Math.min(64, Number(e.target.value) || 10)) }),
                     onChange: (e: any) => setSnap({ ...data, settings: { ...settings, maxConcurrentWorkers: Number(e.target.value) } }),
+                  }),
+                ),
+                h('label', { className: 'sa-field' }, 'Router 自动轮转轮次',
+                  h('input', {
+                    className: 'sa-input sa-mono', type: 'number', min: 5, max: 200,
+                    value: settings.routerRotateTurns ?? 40,
+                    onBlur: (e: any) => updateConfig({ routerRotateTurns: Math.max(5, Math.min(200, Number(e.target.value) || 40)) }),
+                    onChange: (e: any) => setSnap({ ...data, settings: { ...settings, routerRotateTurns: Number(e.target.value) } }),
+                  }),
+                ),
+                h('label', { className: 'sa-field' }, '轮转 Token 阈值',
+                  h('input', {
+                    className: 'sa-input sa-mono', type: 'number', min: 10000, max: 500000, step: 5000,
+                    value: settings.routerRotateTokens ?? 60000,
+                    onBlur: (e: any) => updateConfig({ routerRotateTokens: Math.max(10000, Math.min(500000, Number(e.target.value) || 60000)) }),
+                    onChange: (e: any) => setSnap({ ...data, settings: { ...settings, routerRotateTokens: Number(e.target.value) } }),
                   }),
                 ),
               ),
@@ -2301,6 +2532,7 @@ void (function dshSuperAgentClient() {
             h('div', null,
               h('div', { className: 'sa-kv' }, h('span', { className: 'sa-kv-k' }, '状态目录'), h('span', { className: 'sa-kv-v' }, settings.stateDir ?? '-')),
               h('div', { className: 'sa-kv' }, h('span', { className: 'sa-kv-k' }, 'Router Session'), h('span', { className: 'sa-kv-v' }, data?.runtime?.routerSessionId ?? '尚未创建（首次派单时创建）')),
+              h('div', { className: 'sa-kv' }, h('span', { className: 'sa-kv-k' }, 'Router 轮次 / Token / 已轮转'), h('span', { className: 'sa-kv-v' }, `${data?.runtime?.routerTurns ?? 0} 轮 · ${fmtTokens(data?.runtime?.routerTokens ?? 0)} tok · 轮转 ${data?.runtime?.routerRotations ?? 0} 次`)),
               h('div', { className: 'sa-kv' }, h('span', { className: 'sa-kv-k' }, 'Decision 健康'), h('span', { className: 'sa-kv-v' }, `${dHealth.enabled ? dHealth.model : 'OFF'} · 调用 ${dHealth.calls ?? 0} · 失败 ${dHealth.failures ?? 0} · 均延迟 ${fmtMs(dHealth.avgLatencyMs ?? 0)}`)),
               h('div', { className: 'sa-kv' }, h('span', { className: 'sa-kv-k' }, '埋点保留天数'), h('span', { className: 'sa-kv-v' }, `${settings.telemetryRetentionDays ?? 30} 天`)),
             ),

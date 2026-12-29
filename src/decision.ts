@@ -427,4 +427,63 @@ export class DecisionClient {
       latencyMs: res.latencyMs,
     }
   }
+
+  async matchSession(
+    text: string,
+    candidates: readonly ManagedSession[],
+    requestId?: string,
+  ): Promise<{
+    matchedSessionId?: string
+    confidence?: number
+    margin?: number
+    backend: DecisionBackend
+    model: string
+    latencyMs: number
+  } | undefined> {
+    if (candidates.length === 0) return undefined
+    const criteria: Record<string, string> = {
+      new: 'genuinely new unrelated task requiring a new session',
+      ambiguous: 'multiple candidates could match; ask user to clarify',
+    }
+    const keyToId = new Map<string, string>()
+    for (const c of candidates) {
+      const k = c.ticketKey.toUpperCase()
+      keyToId.set(k, c.id)
+      criteria[k] = `${k} "${c.goal || c.title}" (state=${c.state}, entities=${(c.entities ?? []).join(',')})`
+    }
+    const res = await this.classify({
+      site: 'session_matcher',
+      state: JSON.stringify({
+        request: text,
+        candidates: candidates.map(c => ({
+          ticketKey: c.ticketKey,
+          title: c.title,
+          goal: c.goal,
+          state: c.state,
+          entities: c.entities,
+          touchedFiles: c.touchedFiles,
+          activeTask: c.timeline?.activeTask,
+        })),
+      }),
+      questions: {
+        target_session: { type: 'choice', criteria },
+      },
+      ...(requestId ? { correlation: { requestId } } : {}),
+    })
+    if (res.kind !== 'ok') return undefined
+    const settings = this.deps.getSettings()
+    const ans = res.answers.target_session as { selected?: string } | undefined
+    const selected = ans?.selected?.toUpperCase()
+    const confident = (res.confidence ?? 0) >= settings.decisionConfidenceThreshold
+      && (res.margin ?? 1) >= settings.decisionMarginThreshold
+    const matchedSessionId = confident && selected ? keyToId.get(selected) : undefined
+    return {
+      ...(matchedSessionId ? { matchedSessionId } : {}),
+      ...(res.confidence !== undefined ? { confidence: res.confidence } : {}),
+      ...(res.margin !== undefined ? { margin: res.margin } : {}),
+      backend: res.backend,
+      model: res.model,
+      latencyMs: res.latencyMs,
+    }
+  }
 }

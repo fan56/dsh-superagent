@@ -77,6 +77,9 @@ test('panel rpc handles workspace CRUD, config updates, orchestrator combos, and
       decisionEnabled: true,
       questionPolicy: 'router_triage',
       maxConcurrentWorkers: 8,
+      defaultWorktreeIsolation: false,
+      routerRotateTurns: 30,
+      routerRotateTokens: 50000,
       routerProvider: 'deepseek',
       routerModel: 'deepseek-flash',
       routerEffort: 'high',
@@ -88,6 +91,9 @@ test('panel rpc handles workspace CRUD, config updates, orchestrator combos, and
     assert.equal(updated.settings.decisionEnabled, true)
     assert.equal(updated.settings.questionPolicy, 'router_triage')
     assert.equal(updated.settings.maxConcurrentWorkers, 8)
+    assert.equal(updated.settings.defaultWorktreeIsolation, false)
+    assert.equal(updated.settings.routerRotateTurns, 30)
+    assert.equal(updated.settings.routerRotateTokens, 50000)
     assert.equal(updated.settings.routerProvider, 'deepseek')
     assert.equal(updated.settings.routerModel, 'deepseek-flash')
     assert.equal(updated.settings.routerEffort, 'high')

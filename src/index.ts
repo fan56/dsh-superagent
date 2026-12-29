@@ -21,6 +21,8 @@ export { SuperAgentStore, deriveRequestState, deriveWorkerState, sortQuestions, 
 export { TelemetryCollector, redactText } from './telemetry.ts'
 export { DecisionClient, extractConfidenceAndMargin } from './decision.ts'
 export { QuestionQueue } from './question-queue.ts'
+export { extractExplicitTicketKey, extractEntities, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
+export { isGitRepo, createTicketWorktree, inspectWorktree, cleanupWorktree, gcOrphanWorktrees } from './worktree.ts'
 export { dispatchRpc, API_PREFIX, API_ENDPOINTS } from './panel-rpc.ts'
 
 export function apply(ctx: Context, config?: Partial<SuperAgentSettings>): void {
