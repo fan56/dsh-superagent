@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "SuperAgent",
+    "description": "One entry for many workspaces: a router turns requests into tasks, Orchestrator workers run them, and ask-user questions queue up for you.",
+    "detail": "detail/DETAIL.md"
+  }
+}
