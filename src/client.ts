@@ -400,24 +400,101 @@ void (function dshSuperAgentClient() {
     }
     .sa-chip:hover { color: var(--sa-fg); border-color: var(--sa-border-strong); }
     .sa-composer-card {
+      position: relative;
       background: var(--sa-surface);
       border: 1px solid var(--sa-border);
-      border-radius: 12px;
-      padding: 10px 12px;
-      display: flex; flex-direction: column; gap: 8px;
-      box-shadow: 0 2px 8px rgba(20, 33, 43, 0.05);
+      border-radius: 14px;
+      padding: 10px 12px 8px;
+      display: flex; flex-direction: column; gap: 6px;
+      box-shadow: 0 2px 10px rgba(20, 33, 43, 0.06);
       transition: border-color 150ms var(--sa-ease), box-shadow 150ms var(--sa-ease);
     }
     .sa-composer-card:focus-within {
       border-color: var(--sa-accent);
-      box-shadow: 0 2px 10px color-mix(in srgb, var(--sa-accent) 12%, transparent);
+      box-shadow: 0 3px 14px color-mix(in srgb, var(--sa-accent) 13%, transparent);
     }
+    .sa-composer-textarea {
+      width: 100%; border: none; background: transparent; color: var(--sa-fg);
+      font-family: inherit; font-size: 13.5px; line-height: 1.5;
+      padding: 2px 4px; outline: none; resize: none;
+      min-height: 24px; max-height: 140px; overflow-y: auto;
+    }
+    .sa-composer-textarea::placeholder { color: var(--sa-muted); }
     .sa-composer-input {
       width: 100%; height: 34px;
       border: none; background: transparent; color: var(--sa-fg);
       font-family: inherit; font-size: 13.5px; line-height: 1.45;
       padding: 0 4px; outline: none;
     }
+    .sa-cmp-anchor { position: relative; display: inline-flex; }
+    .sa-cmp-pill {
+      appearance: none; height: 28px; padding: 0 9px; border-radius: var(--sa-r-md);
+      border: 1px solid transparent; background: transparent; color: var(--sa-fg-2);
+      font-family: inherit; font-size: 12px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 5px;
+      cursor: pointer; max-width: 196px; white-space: nowrap;
+      transition: background 140ms var(--sa-ease), border-color 140ms var(--sa-ease), color 140ms var(--sa-ease);
+    }
+    .sa-cmp-pill:hover { background: var(--sa-surface-2); border-color: var(--sa-border); color: var(--sa-fg); }
+    .sa-cmp-pill.open { background: var(--sa-accent-soft); border-color: color-mix(in srgb, var(--sa-accent) 30%, transparent); color: var(--sa-accent); }
+    .sa-cmp-select {
+      height: 28px; padding: 0 7px; border-radius: var(--sa-r-md);
+      border: 1px solid transparent; background: transparent; color: var(--sa-fg-2);
+      font-family: inherit; font-size: 12px; font-weight: 500; cursor: pointer; outline: none;
+      transition: background 140ms var(--sa-ease), border-color 140ms var(--sa-ease), color 140ms var(--sa-ease);
+    }
+    .sa-cmp-select:hover, .sa-cmp-select:focus { background: var(--sa-surface-2); border-color: var(--sa-border); color: var(--sa-fg); }
+    .sa-cmp-menu {
+      position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 35;
+      width: 296px; max-height: 340px; overflow-y: auto;
+      background: var(--sa-surface); border: 1px solid var(--sa-border);
+      border-radius: 10px; box-shadow: 0 10px 30px rgba(12, 18, 24, 0.14);
+      padding: 8px; display: flex; flex-direction: column; gap: 6px;
+    }
+    body[data-ds-dark-theme] .sa-cmp-menu,
+    .sa-root.sa-dark .sa-cmp-menu {
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.48);
+    }
+    .sa-cmp-menu-hd {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 2px 4px 6px; border-bottom: 1px solid var(--sa-border);
+      font-size: 12px; font-weight: 600; color: var(--sa-fg);
+    }
+    .sa-cmp-group-title {
+      font-size: 10.5px; font-weight: 600; color: var(--sa-muted);
+      padding: 4px 6px 2px; letter-spacing: 0.02em;
+    }
+    .sa-cmp-item {
+      appearance: none; width: 100%; border: none; background: transparent;
+      color: var(--sa-fg-2); font-family: inherit; font-size: 12px;
+      padding: 6px 8px; border-radius: var(--sa-r-md); cursor: pointer;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      text-align: left;
+      transition: background 120ms var(--sa-ease), color 120ms var(--sa-ease);
+    }
+    .sa-cmp-item:hover { background: var(--sa-surface-2); color: var(--sa-fg); }
+    .sa-cmp-item.active { background: var(--sa-accent-soft); color: var(--sa-accent); font-weight: 600; }
+    .sa-cmp-efforts {
+      display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 4px 2px;
+      border-top: 1px solid var(--sa-border);
+    }
+    .sa-cmp-effort-btn {
+      appearance: none; border: 1px solid var(--sa-border); background: var(--sa-surface-2);
+      color: var(--sa-fg-2); font-family: var(--sa-mono); font-size: 10.5px;
+      height: 22px; padding: 0 7px; border-radius: var(--sa-r-sm); cursor: pointer;
+      transition: background 120ms var(--sa-ease), color 120ms var(--sa-ease), border-color 120ms var(--sa-ease);
+    }
+    .sa-cmp-effort-btn:hover { border-color: var(--sa-border-strong); color: var(--sa-fg); }
+    .sa-cmp-effort-btn.active { background: var(--sa-accent); color: var(--sa-accent-fg); border-color: var(--sa-accent); }
+    .sa-send-btn {
+      width: 30px; height: 30px; border-radius: 50%; border: none;
+      background: var(--sa-accent); color: var(--sa-accent-fg);
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; flex-shrink: 0;
+      transition: background 140ms var(--sa-ease), opacity 140ms var(--sa-ease);
+    }
+    .sa-send-btn:hover:not(:disabled) { background: var(--sa-accent-hover); }
+    .sa-send-btn:disabled { background: var(--sa-surface-2); color: var(--sa-muted); cursor: not-allowed; }
     .sa-composer-input::placeholder { color: var(--sa-muted); }
     .sa-composer-bar {
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -839,6 +916,12 @@ void (function dshSuperAgentClient() {
       const ShieldIcon = (s = 13) => Icon(s, [
         h('path', { d: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z' }),
       ])
+      const ArrowUpIcon = (s = 14) => Icon(s, [
+        h('path', { d: 'M12 19V5' }), h('path', { d: 'M6 11l6-6 6 6' }),
+      ])
+      const ChevronDownIcon = (s = 11) => Icon(s, [
+        h('path', { d: 'M6 9l6 6 6-6' }),
+      ])
 
       function ToggleSwitch({ checked, title, desc, onChange }: any) {
         return h('div', { className: 'sa-switch-row' },
@@ -963,12 +1046,14 @@ void (function dshSuperAgentClient() {
         const [sending, setSending] = useState(false)
         const [steerDraft, setSteerDraft] = useState({})
         const [pinnedSessionId, setPinnedSessionId] = useState('')
+        const [openPicker, setOpenPicker] = useState('' as '' | 'router' | 'worker')
         const [forceCleanArmId, setForceCleanArmId] = useState('')
         const [wsConcDraft, setWsConcDraft] = useState({} as Record<string, string>)
         const [wsForm, setWsForm] = useState({ name: '', cwd: '', description: '', maxConcurrency: 10, defaultOrchestrator: true, orchestratorCombo: '', worktreeIsolation: true })
         const [windowDays, setWindowDays] = useState(7)
 
         const flowWrapRef = useRef(null as any)
+        const composerDockRef = useRef(null as any)
         const col1Ref = useRef(null as any)
         const col2Ref = useRef(null as any)
         const col3Ref = useRef(null as any)
@@ -1030,6 +1115,31 @@ void (function dshSuperAgentClient() {
         useEffect(() => {
           if (tab === 'metrics') loadMetrics(windowDays)
         }, [tab, windowDays, loadMetrics])
+
+        useEffect(() => {
+          const val = (snap as any)?.settings?.defaultWorkerOrchestrator
+          if (typeof val === 'boolean') setComposerOrch(val)
+        }, [(snap as any)?.settings?.defaultWorkerOrchestrator])
+
+        useEffect(() => {
+          if (!openPicker) return
+          const win = globalThis as any
+          const doc = win?.document
+          const onDown = (e: any) => {
+            if (composerDockRef.current && !composerDockRef.current.contains?.(e.target)) {
+              setOpenPicker('')
+            }
+          }
+          const onKey = (e: any) => {
+            if (e.key === 'Escape') setOpenPicker('')
+          }
+          doc?.addEventListener?.('mousedown', onDown)
+          win?.addEventListener?.('keydown', onKey)
+          return () => {
+            doc?.removeEventListener?.('mousedown', onDown)
+            win?.removeEventListener?.('keydown', onKey)
+          }
+        }, [openPicker])
 
         const handleSubmit = async () => {
           const text = composerText.trim()
@@ -1616,6 +1726,148 @@ void (function dshSuperAgentClient() {
           )
         }
 
+        const shortModelName = (prov: string, model: string, catalog: any[]): string => {
+          if (!prov || !model) return '默认'
+          const pe = catalog.find((p: any) => p.id === prov)
+          const me = pe?.models?.find((m: any) => m.id === model)
+          return sloganOf(me?.name || model, 18)
+        }
+
+        const renderModelPopover = (role: 'router' | 'worker') => {
+          const catalog = Array.isArray(data?.llmCatalog) ? data.llmCatalog : []
+          const curCombo = (() => {
+            const s = typeof settings.defaultOrchestratorCombo === 'string' ? settings.defaultOrchestratorCombo.trim() : ''
+            return (!s || s === 'dsh-orchestrator') ? 'orchestrator' : s
+          })()
+          const liveCombos = Array.isArray(data?.orchestratorCombos) && data.orchestratorCombos.length > 0
+            ? data.orchestratorCombos
+            : [{ id: 'orchestrator', name: 'Orchestrator（默认）' }]
+          const fallbackEfforts = [
+            { id: 'off', name: 'off' }, { id: 'minimal', name: 'minimal' }, { id: 'low', name: 'low' },
+            { id: 'medium', name: 'medium' }, { id: 'high', name: 'high' }, { id: 'xhigh', name: 'xhigh' },
+          ]
+
+          const renderCatalogPickerBody = (
+            curProv: string,
+            curModel: string,
+            curEffort: string,
+            onPick: (prov: string, model: string, effort: string) => void,
+            onEffort: (effort: string) => void,
+          ) => {
+            const provEntry = catalog.find((p: any) => p.id === curProv)
+            const modelEntry = provEntry?.models?.find((m: any) => m.id === curModel)
+            const rawEfforts = modelEntry?.efforts
+            const effortsKnown = Array.isArray(rawEfforts)
+            const effortsList = effortsKnown ? rawEfforts : fallbackEfforts
+            const noEfforts = effortsKnown && rawEfforts.length === 0
+            return [
+              ...(catalog.length === 0
+                ? [h('div', { key: 'empty', className: 'sa-card-meta', style: { padding: '6px' } }, '未读取到可用模型目录')]
+                : catalog.map((p: any) =>
+                    h('div', { key: p.id },
+                      h('div', { className: 'sa-cmp-group-title' }, p.name || p.id),
+                      ...(p.models ?? []).map((m: any) => {
+                        const active = curProv === p.id && curModel === m.id
+                        return h('button', {
+                          key: `${p.id}/${m.id}`, type: 'button',
+                          className: `sa-cmp-item ${active ? 'active' : ''}`,
+                          onClick: () => {
+                            const nextEffort = curEffort && Array.isArray(m.efforts)
+                              ? (m.efforts.some((ef: any) => ef.id === curEffort) ? curEffort : '')
+                              : curEffort
+                            onPick(p.id, m.id, nextEffort)
+                          },
+                        },
+                          h('span', { className: 'sa-ellipsis' }, m.name || m.id),
+                          active ? CheckIcon(12) : null,
+                        )
+                      }),
+                    ),
+                  )),
+              curProv && curModel
+                ? h('div', { key: 'efforts', className: 'sa-cmp-efforts' },
+                    h('span', { className: 'sa-card-meta', style: { width: '100%' } }, 'Thinking Level'),
+                    noEfforts && !curEffort
+                      ? h('span', { className: 'sa-card-meta' }, '当前模型不支持 Thinking 档位')
+                      : [
+                          h('button', {
+                            key: 'def', type: 'button',
+                            className: `sa-cmp-effort-btn ${!curEffort ? 'active' : ''}`,
+                            onClick: () => onEffort(''),
+                          }, '默认'),
+                          ...effortsList.map((ef: any) =>
+                            h('button', {
+                              key: ef.id, type: 'button',
+                              className: `sa-cmp-effort-btn ${curEffort === ef.id ? 'active' : ''}`,
+                              onClick: () => onEffort(ef.id),
+                            }, ef.name || ef.id),
+                          ),
+                        ],
+                  )
+                : null,
+            ]
+          }
+
+          if (role === 'router') {
+            return h('div', { className: 'sa-cmp-menu', role: 'menu', 'aria-label': '选择 Router 模型' },
+              h('div', { className: 'sa-cmp-menu-hd' },
+                h('span', null, 'Router 模型'),
+                h('button', {
+                  type: 'button', className: 'sa-mini-btn',
+                  onClick: () => { updateConfig({ routerProvider: '', routerModel: '', routerEffort: '' }); setOpenPicker('') },
+                }, '恢复默认'),
+              ),
+              ...renderCatalogPickerBody(
+                settings.routerProvider ?? '',
+                settings.routerModel ?? '',
+                settings.routerEffort ?? '',
+                (routerProvider, routerModel, routerEffort) => updateConfig({ routerProvider, routerModel, routerEffort }),
+                (routerEffort) => updateConfig({ routerEffort }),
+              ),
+            )
+          }
+
+          return h('div', { className: 'sa-cmp-menu', role: 'menu', 'aria-label': '选择 Worker 模型' },
+            h('div', { className: 'sa-cmp-menu-hd' },
+              h('span', null, 'Worker 模型'),
+              h('button', {
+                type: 'button',
+                className: `sa-mini-btn ${composerOrch ? 'accent' : ''}`,
+                onClick: () => {
+                  const next = !composerOrch
+                  setComposerOrch(next)
+                  updateConfig({ defaultWorkerOrchestrator: next })
+                },
+              }, `Orchestrator: ${composerOrch ? 'ON' : 'OFF'}`),
+            ),
+            ...(composerOrch
+              ? [
+                  h('div', { key: 'og', className: 'sa-cmp-group-title' }, 'Orchestrator 组合'),
+                  ...liveCombos.map((c: any) => {
+                    const active = curCombo === c.id
+                    return h('button', {
+                      key: c.id, type: 'button',
+                      className: `sa-cmp-item ${active ? 'active' : ''}`,
+                      onClick: () => {
+                        updateConfig({ defaultWorkerOrchestrator: true, defaultOrchestratorCombo: c.id })
+                        setOpenPicker('')
+                      },
+                    },
+                      h('span', { className: 'sa-ellipsis' }, c.name || c.id),
+                      active ? CheckIcon(12) : null,
+                    )
+                  }),
+                ]
+              : renderCatalogPickerBody(
+                  settings.workerProvider ?? '',
+                  settings.workerModel ?? '',
+                  settings.workerEffort ?? '',
+                  (workerProvider, workerModel, workerEffort) => updateConfig({ defaultWorkerOrchestrator: false, workerProvider, workerModel, workerEffort }),
+                  (workerEffort) => updateConfig({ workerEffort }),
+                )),
+          )
+        }
+
         const renderFlowTab = () => h('div', { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
           h('div', { className: 'sa-flow-wrap', ref: flowWrapRef },
             renderFlowLinks(),
@@ -1836,8 +2088,8 @@ void (function dshSuperAgentClient() {
           ),
           renderDetailDrawer(),
 
-          // Lifted two-row floating composer card (bottom, above status bar)
-          h('div', { className: 'sa-composer-dock' },
+          // DSH-style multiline floating composer with quick Router & Worker model pickers
+          h('div', { className: 'sa-composer-dock', ref: composerDockRef },
             requests.length === 0
               ? h('div', { className: 'sa-composer-chips' },
                   h('span', { className: 'sa-card-meta' }, '示例：'),
@@ -1857,32 +2109,74 @@ void (function dshSuperAgentClient() {
                 })()
               : null,
             h('div', { className: 'sa-composer-card' },
-              h('input', {
-                className: 'sa-composer-input',
-                placeholder: '输入需求（支持 #T-12 指定追问），按 Enter 投入 Router…',
+              h('textarea', {
+                className: 'sa-composer-textarea',
+                rows: 1,
+                placeholder: '输入需求（支持 #T-12 指定追问），Enter 发送 / Shift+Enter 换行…',
                 value: composerText,
-                onChange: (e: any) => setComposerText(e.target.value),
-                onKeyDown: (e: any) => { if (e.key === 'Enter' && !e.shiftKey) handleSubmit() },
+                onChange: (e: any) => {
+                  setComposerText(e.target.value)
+                  const el = e.target
+                  if (el && el.style) {
+                    el.style.height = 'auto'
+                    el.style.height = `${Math.min(140, el.scrollHeight || 24)}px`
+                  }
+                },
+                onKeyDown: (e: any) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
+                    e.preventDefault?.()
+                    handleSubmit()
+                  }
+                },
               }),
               h('div', { className: 'sa-composer-bar' },
                 h('div', { className: 'sa-composer-controls' },
-                  h('select', { className: 'sa-select', 'aria-label': '目标 Workspace', value: composerWs, onChange: (e: any) => setComposerWs(e.target.value) },
+                  h('div', { className: 'sa-cmp-anchor' },
+                    h('button', {
+                      type: 'button',
+                      className: `sa-cmp-pill ${openPicker === 'router' ? 'open' : ''}`,
+                      title: '切换 Router 模型与 Thinking 档位',
+                      onClick: () => setOpenPicker(openPicker === 'router' ? '' : 'router'),
+                    },
+                      h('span', { className: 'sa-ellipsis' },
+                        `Router · ${shortModelName(settings.routerProvider ?? '', settings.routerModel ?? '', Array.isArray(data?.llmCatalog) ? data.llmCatalog : [])}${settings.routerEffort ? ` · ${settings.routerEffort}` : ''}`,
+                      ),
+                      ChevronDownIcon(11),
+                    ),
+                    openPicker === 'router' ? renderModelPopover('router') : null,
+                  ),
+                  h('div', { className: 'sa-cmp-anchor' },
+                    h('button', {
+                      type: 'button',
+                      className: `sa-cmp-pill ${openPicker === 'worker' ? 'open' : ''}`,
+                      title: '切换 Worker 模型 / Orchestrator 组合与 Thinking 档位',
+                      onClick: () => setOpenPicker(openPicker === 'worker' ? '' : 'worker'),
+                    },
+                      h('span', { className: 'sa-ellipsis' },
+                        composerOrch
+                          ? `Orch · ${sloganOf((Array.isArray(data?.orchestratorCombos) ? data.orchestratorCombos.find((c: any) => c.id === (settings.defaultOrchestratorCombo || 'orchestrator'))?.name : '') || settings.defaultOrchestratorCombo || 'orchestrator', 16)}`
+                          : `Worker · ${shortModelName(settings.workerProvider ?? '', settings.workerModel ?? '', Array.isArray(data?.llmCatalog) ? data.llmCatalog : [])}${settings.workerEffort ? ` · ${settings.workerEffort}` : ''}`,
+                      ),
+                      ChevronDownIcon(11),
+                    ),
+                    openPicker === 'worker' ? renderModelPopover('worker') : null,
+                  ),
+                  h('select', { className: 'sa-cmp-select', 'aria-label': '目标 Workspace', value: composerWs, onChange: (e: any) => setComposerWs(e.target.value) },
                     h('option', { value: '' }, '自动路由'),
                     ...workspaces.map((ws: any) => h('option', { key: ws.id, value: ws.id }, ws.name)),
                   ),
-                  h('select', { className: 'sa-select', 'aria-label': '派发模式', value: composerMode, onChange: (e: any) => setComposerMode(e.target.value) },
+                  h('select', { className: 'sa-cmp-select', 'aria-label': '派发模式', value: composerMode, onChange: (e: any) => setComposerMode(e.target.value) },
                     h('option', { value: 'fast' }, '快速派单'),
                     h('option', { value: 'wayfinder' }, '先拆解'),
                   ),
-                  h('label', { className: 'sa-row', style: { fontSize: '12px', color: 'var(--sa-fg-2)', cursor: 'pointer', gap: '5px', padding: '0 4px' } },
-                    h('input', { type: 'checkbox', checked: composerOrch, onChange: (e: any) => setComposerOrch(!!e.target.checked) }),
-                    'Orchestrator',
-                  ),
                 ),
                 h('button', {
-                  type: 'button', className: 'sa-btn primary sm', disabled: sending || !composerText.trim(),
+                  type: 'button', className: 'sa-send-btn',
+                  disabled: sending || !composerText.trim(),
+                  'aria-label': '投入 Router',
+                  title: '投入 Router (Enter)',
                   onClick: handleSubmit,
-                }, sending ? '派发中…' : '投入 Router', sending ? null : h('kbd', { className: 'sa-kbd' }, '⏎')),
+                }, ArrowUpIcon(14)),
               ),
             ),
           ),
