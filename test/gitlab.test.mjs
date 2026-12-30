@@ -194,6 +194,11 @@ test('scanLocalGitDirs discovers git repos with remotes and completes path prefi
     assert.equal(byPrefix.length, 2)
     assert.equal(byPrefix[0].repo, 'team-a/alert-service')
 
+    const byContainerDir = await scanLocalGitDirs({ roots: [], query: root })
+    assert.equal(byContainerDir.length, 2)
+    assert.equal(byContainerDir[0].repo, 'team-a/alert-service')
+    assert.equal(byContainerDir[0].localPath, path.resolve(repoA))
+
     const byText = await scanLocalGitDirs({ roots: [root], query: 'team-a/alert' })
     assert.equal(byText.length, 1)
     assert.equal(byText[0].name, 'alert-service')

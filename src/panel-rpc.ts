@@ -18,9 +18,11 @@ export const API_ENDPOINTS = [
   'submit',
   'request/disambiguate',
   'request/confirm-repo',
+  'request/cancel',
   'question/answer',
   'session/steer',
   'session/stop',
+  'session/finish',
   'session/approve',
   'worktree/inspect',
   'worktree/cleanup',
@@ -34,6 +36,7 @@ export const API_ENDPOINTS = [
   'gitlab/glab/install',
   'gitlab/token/set',
   'gitlab/repo/upsert',
+  'gitlab/repo/upsert-batch',
   'gitlab/repo/toggle',
   'gitlab/repo/remove',
   'gitlab/repo/discover',
@@ -95,9 +98,27 @@ export async function dispatchRpc(
     case 'request/confirm-repo': {
       const requestId = typeof body.requestId === 'string' ? body.requestId : ''
       const targets = Array.isArray(body.targets) ? body.targets.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : []
-      const res = await runtime.confirmRepoForRequest({ requestId, targets })
+      const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : undefined
+      const res = await runtime.confirmRepoForRequest({ requestId, targets, ...(note ? { note } : {}) })
       if (!res.ok) throw new Error(String(res.error ?? 'confirm-repo failed'))
       return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'request/cancel': {
+      const requestId = typeof body.requestId === 'string' ? body.requestId.trim() : ''
+      if (!requestId) throw new Error('requestId is required')
+      const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : undefined
+      const request = await runtime.cancelRequest(requestId, reason)
+      if (!request) throw new Error(`Request ${requestId} not found`)
+      return { request, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'session/finish': {
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+      if (!sessionId) throw new Error('sessionId is required')
+      const session = await runtime.finishSession(sessionId)
+      if (!session) throw new Error(`Session ${sessionId} not found`)
+      return { session, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'session/approve': {
@@ -158,6 +179,40 @@ export async function dispatchRpc(
       }
       runtime.store.upsertGitLabRepo(monitor)
       return { repo: monitor, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'gitlab/repo/upsert-batch': {
+      const items = Array.isArray(body.repos) ? body.repos : []
+      let count = 0
+      for (const raw of items) {
+        if (!isRecord(raw)) continue
+        const repo = typeof raw.repo === 'string' ? raw.repo.trim() : ''
+        if (!repo) continue
+        const localPath = typeof raw.localPath === 'string' ? raw.localPath.trim() : ''
+        const existing = runtime.store.data.gitlabRepos.find(r => r.repo.toLowerCase() === repo.toLowerCase())
+        const aliases = Array.isArray(raw.aliases)
+          ? raw.aliases.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : (existing?.aliases ?? repo.split(/[/_-]+/).filter(Boolean))
+        const monitor: GitLabRepoMonitor = {
+          repo,
+          localPath: localPath || existing?.localPath || '',
+          branch: (typeof raw.branch === 'string' && raw.branch.trim()) ? raw.branch.trim() : (existing?.branch ?? 'main'),
+          enabled: typeof raw.enabled === 'boolean' ? raw.enabled : (existing?.enabled ?? true),
+          status: existing?.status ?? 'healthy',
+          ...(existing?.statusNote ? { statusNote: existing.statusNote } : {}),
+          ...(existing?.lastPollAt ? { lastPollAt: existing.lastPollAt } : {}),
+          ...(existing?.cursorIso ? { cursorIso: existing.cursorIso } : {}),
+          arrived24h: existing?.arrived24h ?? 0,
+          filtered24h: existing?.filtered24h ?? 0,
+          ...(typeof raw.labelOverride === 'string' && raw.labelOverride.trim()
+            ? { labelOverride: raw.labelOverride.trim() }
+            : (existing?.labelOverride ? { labelOverride: existing.labelOverride } : {})),
+          aliases,
+        }
+        runtime.store.upsertGitLabRepo(monitor)
+        count++
+      }
+      return { count, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'gitlab/repo/toggle': {

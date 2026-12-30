@@ -155,7 +155,7 @@ export async function scanLocalGitDirs(params: {
   hostFilter?: string
   limit?: number
 }): Promise<LocalRepoDirCandidate[]> {
-  const limit = Math.max(1, Math.min(100, params.limit ?? 25))
+  const limit = Math.max(1, Math.min(120, params.limit ?? 80))
   const filterHost = params.hostFilter ? hostOnly(normalizeGitLabHost(params.hostFilter)).toLowerCase() : ''
   const rawQuery = String(params.query ?? '').trim()
   const isPathQuery = rawQuery.startsWith('/') || rawQuery.startsWith('~')
@@ -185,7 +185,18 @@ export async function scanLocalGitDirs(params: {
           if (rawPaths.length >= 120) break
         }
       } catch { /* ignore unreadable dir */ }
-      addPath(expanded)
+      if (existsSync(path.join(expanded, '.git'))) addPath(expanded)
+    } else if (existsSync(expanded) && isDirSafe(expanded) && !existsSync(path.join(expanded, '.git'))) {
+      // Existing non-git container directory (e.g. `~/vcc-repo` without trailing slash):
+      // immediately surface its depth-1 subdirectories for one-click Select All + batch add.
+      try {
+        for (const ent of readdirSync(expanded, { withFileTypes: true })) {
+          if (!ent.isDirectory() || ent.name.startsWith('.') || ent.name === 'node_modules') continue
+          addPath(path.join(expanded, ent.name))
+          if (rawPaths.length >= 120) break
+        }
+      } catch { /* ignore unreadable dir */ }
+      if (rawPaths.length === 0) addPath(expanded)
     } else if (existsSync(parentDir) && isDirSafe(parentDir)) {
       if (existsSync(expanded) && isDirSafe(expanded)) addPath(expanded)
       try {
@@ -618,7 +629,7 @@ export async function searchGitLabProjects(
   const list = await gitlabApiRequest<RawGitLabProject[]>(
     opts,
     'GET',
-    `projects?simple=true&order_by=last_activity_at&per_page=20${filter}`,
+    `projects?simple=true&order_by=last_activity_at&per_page=50${filter}`,
   )
   if (!Array.isArray(list)) return []
   return list

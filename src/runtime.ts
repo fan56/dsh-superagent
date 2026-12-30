@@ -968,6 +968,7 @@ export class SuperAgentRuntime {
     this.store.upsertTrack(track)
     card.trackId = track.id
     card.targetRepos = repos
+    card.state = 'routing'
     card.updatedAt = Date.now()
     this.store.addEval({
       id: newId('ev'),
@@ -984,22 +985,27 @@ export class SuperAgentRuntime {
       const monitor = this.store.data.gitlabRepos.find(r => r.repo.toLowerCase() === repoName.toLowerCase())
       if (!monitor?.localPath) continue
       const ws = this.ensureWorkspaceForPath(monitor.localPath, repoName.split('/').pop() ?? repoName, this.settings.defaultWorktreeIsolation)
-      const res = await this.dispatchTask({
-        requestId: card.id,
-        workspaceId: ws.id,
-        title: `[${track.id}] ${firstLine}`,
-        goal: firstLine,
-        mandate: `Cross-repo local track: ${track.id}\nShared Track file: ${track.trackFile}\nAll target repos: ${repos.join(', ')}\nYour repo: ${repoName}\n\nRequirement:\n${card.text}`,
-        mode: 'new',
-        trackId: track.id,
-        targetMode: 'worktree',
-      })
-      if (res.ok) dispatchedCount++
+      try {
+        const res = await this.dispatchTask({
+          requestId: card.id,
+          workspaceId: ws.id,
+          title: `[${track.id}] ${firstLine}`,
+          goal: firstLine,
+          mandate: `Cross-repo local track: ${track.id}\nShared Track file: ${track.trackFile}\nAll target repos: ${repos.join(', ')}\nYour repo: ${repoName}\n\nRequirement:\n${card.text}`,
+          mode: 'new',
+          trackId: track.id,
+          targetMode: 'worktree',
+        })
+        if (res.ok) dispatchedCount++
+      } catch (err) {
+        this.ctx.logger?.warn?.(`dsh-superagent: cross-repo dispatch failed for ${repoName}: ${err instanceof Error ? err.message : String(err)}`)
+      }
     }
     card.routerNote = dispatchedCount > 0
       ? `本地跨仓追踪 ${track.id}：已派发 ${dispatchedCount}/${repos.length} 个仓库子任务`
       : `已创建本地跨仓追踪 ${track.id}（未找到可派工本地路径）`
     if (dispatchedCount === 0) card.state = 'failed'
+    else if (card.state === 'routing') card.state = 'dispatched'
     this.store.save()
   }
 
@@ -1078,11 +1084,15 @@ export class SuperAgentRuntime {
   async confirmRepoForRequest(params: {
     requestId: string
     targets: string[]
+    note?: string
   }): Promise<Record<string, unknown>> {
     const req = this.store.data.requests.find(r => r.id === params.requestId)
     if (!req) return { ok: false, error: `Request ${params.requestId} not found` }
     const cleaned = params.targets.map(t => t.trim()).filter(Boolean)
     if (cleaned.length === 0) return { ok: false, error: 'Select at least one target' }
+    if (params.note?.trim()) {
+      req.text = `${req.text.trim()}\n\n[补充说明]\n${params.note.trim()}`
+    }
     req.repoClarifyCandidates = undefined
     req.updatedAt = Date.now()
 
@@ -1816,24 +1826,123 @@ export class SuperAgentRuntime {
     await this.sendToAgent(resolved.agent, message, 'steer')
   }
 
+  private abortOpenQuestionsFor(filter: { sessionId?: string; requestId?: string }): void {
+    const now = Date.now()
+    const touchedSessions = new Set<string>()
+    for (const q of this.store.data.questions) {
+      if (!isQuestionOpen(q.state)) continue
+      const matchSession = Boolean(filter.sessionId && q.sessionId === filter.sessionId)
+      const matchRequest = Boolean(filter.requestId && q.requestId === filter.requestId)
+      if (!matchSession && !matchRequest) continue
+      q.state = 'aborted'
+      q.answeredAt = now
+      q.answeredBy = 'dashboard'
+      q.triage = {
+        ...(q.triage ?? { category: q.category, riskLevel: 0 }),
+        routerReason: 'Task cancelled or finished by user',
+      }
+      if (q.sessionId) touchedSessions.add(q.sessionId)
+    }
+    if (filter.sessionId) touchedSessions.add(filter.sessionId)
+    for (const sid of touchedSessions) {
+      const m = this.store.getSession(sid)
+      if (m) m.pendingQuestionCount = 0
+    }
+  }
+
   async stopSession(sessionId: string): Promise<void> {
     const controller = this.ctx.get('sessionController')
     if (controller?.cancel) {
       controller.cancel({ sessionId: sessionId as SessionId })
     }
+    const now = Date.now()
+    this.abortOpenQuestionsFor({ sessionId })
     const managed = this.store.getSession(sessionId)
     if (managed) {
       managed.state = 'aborted'
+      managed.awaitingReview = false
       managed.holdsSlot = false
       managed.pendingPrompt = undefined
-      managed.endedAt = Date.now()
-      managed.updatedAt = Date.now()
+      managed.pendingQuestionCount = 0
+      managed.endedAt = now
+      managed.updatedAt = now
       this.store.upsertSession(managed)
+      if (managed.trackId) {
+        const tr = this.store.getTrack(managed.trackId)
+        if (tr) {
+          syncLocalTrackFile(tr, this.store.data.sessions)
+          this.store.upsertTrack(tr)
+        }
+      }
       if (managed.worktree?.state === 'active' || managed.worktree?.state === 'dirty_retained') {
         void this.cleanupSessionWorktree(managed.id, false).catch(() => {})
       }
       void this.drainQueuedSessions()
+    } else {
+      this.store.save()
     }
+  }
+
+  async finishSession(sessionId: string): Promise<ManagedSession | undefined> {
+    const managed = this.store.getSession(sessionId)
+    if (!managed) return undefined
+    const controller = this.ctx.get('sessionController')
+    if ((managed.state === 'running' || managed.state === 'starting') && controller?.cancel) {
+      controller.cancel({ sessionId: sessionId as SessionId })
+    }
+    const now = Date.now()
+    this.abortOpenQuestionsFor({ sessionId })
+    managed.state = 'done'
+    managed.awaitingReview = false
+    managed.holdsSlot = false
+    managed.pendingPrompt = undefined
+    managed.pendingQuestionCount = 0
+    managed.endedAt = now
+    managed.updatedAt = now
+    this.store.upsertSession(managed)
+    if (managed.trackId) {
+      const tr = this.store.getTrack(managed.trackId)
+      if (tr) {
+        syncLocalTrackFile(tr, this.store.data.sessions)
+        this.store.upsertTrack(tr)
+      }
+    }
+    if (managed.worktree?.state === 'active' || managed.worktree?.state === 'dirty_retained') {
+      void this.cleanupSessionWorktree(managed.id, false).catch(() => {})
+    }
+    void this.drainQueuedSessions()
+    return managed
+  }
+
+  async cancelRequest(requestId: string, reason?: string): Promise<UserRequestCard | undefined> {
+    const req = this.store.data.requests.find(r => r.id === requestId)
+    if (!req) return undefined
+    const now = Date.now()
+    req.state = 'cancelled'
+    req.repoClarifyCandidates = undefined
+    req.disambiguationOptions = undefined
+    req.completedAt = now
+    req.updatedAt = now
+    req.routerNote = reason?.trim() || '已由用户取消'
+    this.abortOpenQuestionsFor({ requestId })
+    const linked = this.store.data.sessions.filter(
+      s => (s.requestId === requestId || req.attachedSessionId === s.id) && s.state !== 'done' && s.state !== 'aborted',
+    )
+    for (const s of linked) {
+      await this.stopSession(s.id)
+    }
+    this.store.addEval({
+      id: newId('ev'),
+      decision: 'stop',
+      rule: 'user-cancel',
+      reason: req.routerNote,
+      requestId: req.id,
+      ...(req.trackId ? { trackId: req.trackId } : {}),
+      createdAt: now,
+    })
+    this.store.recomputeRollups()
+    this.store.save()
+    return req
   }
 
   /** Inspect a session's git worktree status (dirty files / unmerged commits). */
@@ -2083,7 +2192,7 @@ export class SuperAgentRuntime {
     ].filter(Boolean)
   }
 
-  async searchLocalRepoDirs(query = '', limit = 25): Promise<LocalRepoDirCandidate[]> {
+  async searchLocalRepoDirs(query = '', limit = 80): Promise<LocalRepoDirCandidate[]> {
     return await scanLocalGitDirs({
       roots: this.getDefaultScanRoots(),
       explicitDirs: this.getExplicitWorkspaceDirs(),
@@ -2094,7 +2203,7 @@ export class SuperAgentRuntime {
   }
 
   async searchGitLabRemoteProjects(query = ''): Promise<{ projects: GitLabRemoteProject[]; error?: string }> {
-    const localDirs = await this.searchLocalRepoDirs('', 100)
+    const localDirs = await this.searchLocalRepoDirs('', 120)
     const localByRepo = new Map<string, string>()
     for (const d of localDirs) {
       if (d.repo) localByRepo.set(d.repo.toLowerCase(), d.localPath)

@@ -150,10 +150,74 @@ test('panel rpc handles workspace CRUD, config updates, orchestrator combos, and
     assert.equal(Array.isArray(localSearch.dirs), true)
     assert.ok(localSearch.dirs.length >= 1)
 
+    const batchRes = await dispatchRpc(runtime, 'gitlab/repo/upsert-batch', {
+      repos: [
+        { repo: 'team-a/svc-one', localPath: dir, branch: 'main' },
+        { repo: 'team-a/svc-two', localPath: dir, branch: 'dev' },
+      ],
+    })
+    assert.equal(batchRes.count, 2)
+    assert.ok(batchRes.snapshot.gitlabRepos.some(r => r.repo === 'team-a/svc-one'))
+    assert.ok(batchRes.snapshot.gitlabRepos.some(r => r.repo === 'team-a/svc-two'))
+
+    const confirmRes = await dispatchRpc(runtime, 'request/confirm-repo', {
+      requestId: amb.card.id,
+      targets: ['scratch'],
+      note: '先用沙箱验证思路',
+    })
+    assert.equal(confirmRes.ok, true)
+    assert.ok(confirmRes.trackId)
+    const updatedCard = confirmRes.snapshot.requests.find(r => r.id === amb.card.id)
+    assert.notEqual(updatedCard.state, 'clarifying')
+    assert.ok(updatedCard.text.includes('先用沙箱验证思路'))
+
+    // Cancel a clarifying request
+    const amb2 = await dispatchRpc(runtime, 'submit', { text: '优化一下整体链路追踪第二版', targetSpec: 'auto' })
+    assert.equal(amb2.card.state, 'clarifying')
+    const cancelRes = await dispatchRpc(runtime, 'request/cancel', { requestId: amb2.card.id, reason: '暂不处理' })
+    assert.equal(cancelRes.request.state, 'cancelled')
+    assert.equal(cancelRes.snapshot.requests.find(r => r.id === amb2.card.id).state, 'cancelled')
+
+    // Finish a session and abort its open question
+    const now = Date.now()
+    runtime.store.upsertSession({
+      id: 'sess_finish_1',
+      ticketKey: 'T-99',
+      workspaceId: added.workspace.id,
+      title: 'Manual finish test',
+      state: 'running',
+      holdsSlot: true,
+      turns: 2,
+      inputTokens: 100,
+      outputTokens: 50,
+      orchestratorEnabled: false,
+      pendingQuestionCount: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+    runtime.store.upsertQuestion({
+      id: 'q_finish_1',
+      sessionId: 'sess_finish_1',
+      workspaceId: added.workspace.id,
+      callId: 'call_1',
+      items: [{ id: 'i1', question: 'Confirm?' }],
+      category: 'requirement',
+      priority: 1,
+      state: 'pending_human',
+      createdAt: now,
+    })
+    const finishRes = await dispatchRpc(runtime, 'session/finish', { sessionId: 'sess_finish_1' })
+    assert.equal(finishRes.session.state, 'done')
+    assert.equal(finishRes.session.holdsSlot, false)
+    assert.equal(finishRes.session.pendingQuestionCount, 0)
+    assert.equal(finishRes.snapshot.questions.find(q => q.id === 'q_finish_1').state, 'aborted')
+
+    await dispatchRpc(runtime, 'gitlab/repo/remove', { repo: 'team-a/svc-one' })
+    await dispatchRpc(runtime, 'gitlab/repo/remove', { repo: 'team-a/svc-two' })
     await dispatchRpc(runtime, 'gitlab/repo/remove', { repo: 'team-a/alert-service' })
 
     const removed = await dispatchRpc(runtime, 'workspace/remove', { id: added.workspace.id })
-    assert.equal(removed.snapshot.workspaces.length, 0)
+    assert.equal(removed.snapshot.workspaces.some(w => w.id === added.workspace.id), false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
