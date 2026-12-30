@@ -605,6 +605,24 @@ void (function dshSuperAgentClient() {
     }
     .sa-orbit-core-glow { transform-origin: 148px 143px; animation: saHubBreath 3.2s ease-in-out infinite; }
     .sa-orbit-sat-body { cursor: pointer; }
+    .sa-orbit-spoke-hit { cursor: pointer; }
+    .sa-live-focusbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 6px 10px; margin-bottom: 10px; border-radius: 9px;
+      background: var(--sa-surface); border: 1px solid var(--sa-border-l4);
+    }
+    .sa-focus-meta {
+      display: inline-flex; align-items: center; gap: 7px; min-width: 0; flex: 1; font-size: 12px;
+    }
+    .sa-group-ratio {
+      font-family: var(--sa-mono); font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
+      background: var(--sa-surface-2); color: var(--sa-fg-2); flex-shrink: 0; white-space: nowrap;
+    }
+    .sa-roster-hidden-note {
+      font-size: 11px; color: var(--sa-muted); padding: 4px 8px; text-align: center; cursor: pointer;
+      border-radius: 8px;
+    }
+    .sa-roster-hidden-note:hover { background: var(--sa-surface); color: var(--sa-accent); }
     .sa-orbit-legend {
       display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
       margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--sa-border-l4);
@@ -618,7 +636,17 @@ void (function dshSuperAgentClient() {
       background: var(--sa-surface); border-color: var(--sa-border); color: var(--sa-fg);
     }
     .sa-lg-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-    .sa-roster { display: flex; flex-direction: column; gap: 6px; max-height: 268px; overflow-y: auto; padding-right: 2px; }
+    .sa-roster { display: flex; flex-direction: column; gap: 6px; height: 286px; max-height: 286px; overflow-y: auto; padding-right: 4px; }
+    .sa-roster-group { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
+    .sa-roster-children {
+      display: flex; flex-direction: column; gap: 5px;
+      margin-left: 12px; padding-left: 10px;
+      border-left: 1.5px dashed var(--sa-border);
+    }
+    .sa-roster-row.expanded {
+      border-color: var(--sa-accent);
+      background: color-mix(in srgb, var(--sa-accent-soft) 65%, var(--sa-surface));
+    }
     .sa-roster-row {
       min-height: 34px; padding: 0 11px; border-radius: 10px; background: var(--sa-surface);
       border: 1px solid var(--sa-border-l4); display: flex; align-items: center; justify-content: space-between;
@@ -1049,9 +1077,29 @@ void (function dshSuperAgentClient() {
     return `${Math.floor(sec / 3600)}h`
   }
 
+  const ORBIT_MAX_ISSUES = 10
   const ORBIT_CX = 148
   const ORBIT_CY = 143
   const ORBIT_FLASH_MS = 4000
+  function stagePriority(stage: string): number {
+    if (stage === 'error') return 6
+    if (stage === 'ask') return 5
+    if (stage === 'routing') return 4
+    if (stage === 'planning') return 3
+    if (stage === 'executing') return 2
+    if (stage === 'review') return 1
+    return 0
+  }
+  function distributeSpokeAngles(count: number): number[] {
+    if (count <= 0) return []
+    if (count === 1) return [Math.PI / 6]
+    const start = -Math.PI / 2 + 0.38
+    const span = Math.PI * 2 - 0.76
+    return Array.from({ length: count }, (_, i) => start + ((i + 0.5) / count) * span)
+  }
+  function escapeSvgText(s: string): string {
+    return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  }
   const ORBIT_STAGE_META: Record<string, { label: string; radius: number | null; vel: number; color: string }> = {
     routing:   { label: '路由', radius: 40,   vel: 0.90, color: 'var(--sa-route)' },
     planning:  { label: '规划', radius: 55,   vel: 0.30, color: 'var(--sa-plan)' },
@@ -1105,17 +1153,25 @@ void (function dshSuperAgentClient() {
       }
 
       function LiveOrbitStage(props: {
-        tasks: any[]
+        groups: any[]
+        hiddenGroupCount: number
         activeSlots: number
         maxSlots: number
         collapsed: boolean
         onToggleCollapse: () => void
         onSelectTask: (task: any) => void
+        onOpenTrack: (trackId: string) => void
+        onOpenAllExec: () => void
       }) {
-        const { tasks, activeSlots, maxSlots, collapsed, onToggleCollapse, onSelectTask } = props
+        const { groups, hiddenGroupCount, activeSlots, maxSlots, collapsed, onToggleCollapse, onSelectTask, onOpenTrack, onOpenAllExec } = props
         const [hoverId, setHoverId] = useState('')
         const [legendFilter, setLegendFilter] = useState('')
+        const [focusedGroupId, setFocusedGroupId] = useState('')
         const [flashingIds, setFlashingIds] = useState({} as Record<string, boolean>)
+
+        const focusedGroup = focusedGroupId ? groups.find((g: any) => g.id === focusedGroupId) ?? null : null
+        const allTasks = groups.flatMap((g: any) => g.tasks ?? [])
+        const activeTasks = focusedGroup ? (focusedGroup.tasks ?? []) : allTasks
 
         const svgRef = useRef(null as any)
         const pingLayerRef = useRef(null as any)
@@ -1124,64 +1180,76 @@ void (function dshSuperAgentClient() {
         const satLayerRef = useRef(null as any)
         const animMapRef = useRef({} as Record<string, any>)
         const pingsRef = useRef([] as Array<{ born: number }>)
-        const tasksRef = useRef(tasks)
+        const groupsRef = useRef(groups)
+        const focusedRef = useRef(focusedGroup)
         const hoverRef = useRef(hoverId)
         const legendRef = useRef(legendFilter)
-        tasksRef.current = tasks
+        groupsRef.current = groups
+        focusedRef.current = focusedGroup
         hoverRef.current = hoverId
         legendRef.current = legendFilter
 
-        // Reconcile physics nodes & detect stage changes for the 4s flashing beacon.
+        const selectFocus = (gid: string) => {
+          setHoverId('')
+          setFocusedGroupId(gid)
+        }
+
+        // Reconcile radial-spoke physics nodes & detect stage changes for the 4s flashing beacon.
         useEffect(() => {
           const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
           const map = animMapRef.current
           const liveIds = new Set<string>()
-          const count = Math.max(1, tasks.length)
           let changedFlash = false
           const nextFlashing: Record<string, boolean> = {}
 
-          tasks.forEach((t, i) => {
+          const groupAngles = distributeSpokeAngles(groups.length)
+          const angleByTask = new Map<string, number>()
+          if (focusedGroup) {
+            const subAngles = distributeSpokeAngles(focusedGroup.tasks.length)
+            focusedGroup.tasks.forEach((t: any, i: number) => angleByTask.set(t.id, subAngles[i]))
+          } else {
+            groups.forEach((g: any, gi: number) => {
+              const ga = groupAngles[gi]
+              for (const t of g.tasks ?? []) angleByTask.set(t.id, ga)
+            })
+          }
+
+          for (const t of activeTasks) {
             liveIds.add(t.id)
             const meta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
+            const spokeAngle = angleByTask.get(t.id) ?? (Math.PI / 6)
             const existing = map[t.id]
             if (!existing) {
-              const initR = t.stage === 'routing' ? 32 : (meta.radius ?? 71)
-              const rawAngle = (i / count) * Math.PI * 2 - Math.PI / 4
+              const initR = t.stage === 'routing' ? 34 : (meta.radius ?? 71)
               map[t.id] = {
                 id: t.id,
+                groupId: t.groupId,
                 stage: t.stage,
-                angle: avoidTopLabelAngle(rawAngle),
+                angle: spokeAngle,
+                targetAngle: spokeAngle,
                 currentR: initR,
                 targetR: meta.radius ?? initR,
-                vel: meta.vel,
-                targetVel: meta.vel,
                 flashUntil: t.stage === 'routing' ? now + ORBIT_FLASH_MS : 0,
-                localSpin: (i * 1.1) % (Math.PI * 2),
+                localSpin: Math.random() * Math.PI * 2,
                 opacity: 1,
                 doneAt: t.stage === 'done' ? now : 0,
               }
               if (t.stage === 'routing') pingsRef.current.push({ born: now })
-            } else if (existing.stage !== t.stage) {
-              existing.stage = t.stage
-              if (t.stage === 'ask') {
-                existing.targetR = existing.currentR
-                existing.targetVel = 0
-                existing.angle = avoidTopLabelAngle(existing.angle)
-              } else {
-                existing.targetR = meta.radius ?? existing.currentR
-                existing.targetVel = meta.vel
-                if (t.stage === 'done' || t.stage === 'error') {
-                  existing.angle = avoidTopLabelAngle(existing.angle)
-                }
+            } else {
+              existing.targetAngle = spokeAngle
+              existing.groupId = t.groupId
+              if (existing.stage !== t.stage) {
+                existing.stage = t.stage
+                existing.targetR = t.stage === 'ask' ? existing.currentR : (meta.radius ?? existing.currentR)
+                existing.doneAt = t.stage === 'done' ? now : 0
+                existing.opacity = 1
+                existing.flashUntil = now + ORBIT_FLASH_MS
+                if (t.stage === 'routing') pingsRef.current.push({ born: now })
+                changedFlash = true
               }
-              existing.doneAt = t.stage === 'done' ? now : 0
-              existing.opacity = 1
-              existing.flashUntil = now + ORBIT_FLASH_MS
-              if (t.stage === 'routing') pingsRef.current.push({ born: now })
-              changedFlash = true
             }
             if (map[t.id].flashUntil > now) nextFlashing[t.id] = true
-          })
+          }
 
           for (const k of Object.keys(map)) {
             if (!liveIds.has(k)) delete map[k]
@@ -1189,17 +1257,69 @@ void (function dshSuperAgentClient() {
           if (changedFlash || Object.keys(nextFlashing).length > 0) {
             setFlashingIds(nextFlashing)
           }
-        }, [tasks])
+        }, [groups, focusedGroupId])
 
-        // 60fps SVG rAF loop; auto-stops when collapsed, empty, or unmounted.
+        // 60fps SVG rAF loop; tasks slide radially along their Issue/sub-task dashed pointer.
         useEffect(() => {
           const rafFn = (globalThis as any).requestAnimationFrame
           const cafFn = (globalThis as any).cancelAnimationFrame
-          if (collapsed || tasks.length === 0 || typeof rafFn !== 'function') return
+          if (collapsed || groups.length === 0 || typeof rafFn !== 'function') return
           let rafId = 0
           let active = true
           let last = typeof performance !== 'undefined' ? performance.now() : Date.now()
           const prefersReduced = Boolean((globalThis as any).window?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+
+          const renderBead = (
+            x: number, y: number, stage: string, count: number,
+            isHot: boolean, isDim: boolean, isFlashing: boolean,
+            localSpin: number, op: number, now: number, dataAttr: string,
+          ): string => {
+            const meta = ORBIT_STAGE_META[stage] ?? ORBIT_STAGE_META.executing
+            let extras = ''
+            if (stage === 'planning') {
+              const deg = (localSpin * 57.3).toFixed(1)
+              extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="10.5" fill="none" stroke="${meta.color}" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.7" transform="rotate(${deg} ${x.toFixed(1)} ${y.toFixed(1)})"></circle>`
+            }
+            if (stage === 'review') {
+              const deg = (-localSpin * 40).toFixed(1)
+              extras += `<g transform="rotate(${deg} ${x.toFixed(1)} ${y.toFixed(1)})" opacity="0.82"><path d="${describeOrbitArc(x, y, 11.5, -0.7, 0.7)}" fill="none" stroke="${meta.color}" stroke-width="1.4" stroke-linecap="round"></path><path d="${describeOrbitArc(x, y, 11.5, Math.PI - 0.7, Math.PI + 0.7)}" fill="none" stroke="${meta.color}" stroke-width="1.4" stroke-linecap="round"></path></g>`
+            }
+            if (stage === 'ask') {
+              const u1 = (now / 1400) % 1
+              const u2 = ((now + 700) / 1400) % 1
+              extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(7 + u1 * 13).toFixed(1)}" fill="none" stroke="var(--sa-warn-amber)" stroke-width="1.4" opacity="${((1 - u1) * 0.7).toFixed(2)}"></circle>`
+              extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(7 + u2 * 13).toFixed(1)}" fill="none" stroke="var(--sa-warn-amber)" stroke-width="1.1" opacity="${((1 - u2) * 0.45).toFixed(2)}"></circle>`
+            }
+            if (stage === 'executing' && !prefersReduced) {
+              const ph = (now % 1800) / 1800
+              extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(6.5 + ph * 6).toFixed(1)}" fill="none" stroke="${meta.color}" stroke-width="1.2" opacity="${((1 - ph) * 0.42).toFixed(2)}"></circle>`
+            }
+
+            let flashScale = 1
+            if ((isFlashing || stage === 'error') && !prefersReduced) {
+              const period = stage === 'error' ? 760 : 650
+              const phase = (now % period) / period
+              const ringR = 7.5 + phase * (stage === 'error' ? 19 : 16)
+              const ringOp = (1 - phase) * (stage === 'error' ? 0.94 : 0.9)
+              const pulse = Math.sin(phase * Math.PI * 2)
+              flashScale = 1 + (stage === 'error' ? 0.25 : 0.22) * Math.abs(pulse)
+              extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${ringR.toFixed(1)}" fill="none" stroke="${meta.color}" stroke-width="${stage === 'error' ? '2.2' : '2.0'}" opacity="${ringOp.toFixed(2)}"></circle>`
+              extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(9.5 + 3.5 * Math.abs(pulse)).toFixed(1)}" fill="${meta.color}" opacity="${(0.24 + 0.2 * Math.abs(pulse)).toFixed(2)}"></circle>`
+            }
+
+            const baseR = count > 1
+              ? (isHot ? 9.0 : 8.2)
+              : (isHot ? 7.6 : (stage === 'ask' || stage === 'error' || stage === 'done' ? 7.0 : 6.0))
+            const rDraw = baseR * flashScale
+            const glyphText = count > 1
+              ? String(count)
+              : (stage === 'ask' ? '?' : (stage === 'error' ? '!' : (stage === 'done' ? '✓' : '')))
+            const glyph = glyphText
+              ? `<text x="${x.toFixed(1)}" y="${(y + 3.2).toFixed(1)}" text-anchor="middle" font-size="${count > 1 ? '8.5' : '9'}" font-weight="700" fill="#FFFFFF" pointer-events="none">${glyphText}</text>`
+              : ''
+            const beadOp = (isDim ? 0.18 : 1) * op
+            return `<g opacity="${beadOp.toFixed(2)}" ${dataAttr}>${extras}<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(baseR + 4.0).toFixed(1)}" fill="${meta.color}" opacity="${isHot ? 0.30 : 0.13}"></circle><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rDraw.toFixed(1)}" fill="${meta.color}" stroke="var(--sa-surface)" stroke-width="1.3" class="sa-orbit-sat-body"></circle>${glyph}</g>`
+          }
 
           const tick = (now: number) => {
             if (!active) return
@@ -1211,24 +1331,28 @@ void (function dshSuperAgentClient() {
             const tetherEl = tetherLayerRef.current
             if (!satEl) return
 
-            const list = tasksRef.current
+            const fg = focusedRef.current
+            const gList = groupsRef.current
+            const tList = fg ? (fg.tasks ?? []) : gList.flatMap((g: any) => g.tasks ?? [])
             const map = animMapRef.current
             const hId = hoverRef.current
             const lf = legendRef.current
             let flashCleared = false
 
-            for (const t of list) {
+            for (const t of tList) {
               const node = map[t.id]
               if (!node) continue
               if (!prefersReduced) {
-                const kR = 1 - Math.exp(-5.4 * dt)
+                const kR = 1 - Math.exp(-6.2 * dt)
                 node.currentR += (node.targetR - node.currentR) * kR
-                const kV = 1 - Math.exp(-8.0 * dt)
-                node.vel += (node.targetVel - node.vel) * kV
-                node.angle += node.vel * dt
+                let da = node.targetAngle - node.angle
+                while (da > Math.PI) da -= Math.PI * 2
+                while (da < -Math.PI) da += Math.PI * 2
+                node.angle += da * (1 - Math.exp(-7.0 * dt))
                 node.localSpin += dt * 1.6
               } else {
                 node.currentR = node.targetR
+                node.angle = node.targetAngle
               }
               if (node.flashUntil > 0 && now >= node.flashUntil) {
                 node.flashUntil = 0
@@ -1261,88 +1385,85 @@ void (function dshSuperAgentClient() {
                 return `<circle cx="${ORBIT_CX}" cy="${ORBIT_CY}" r="${r.toFixed(1)}" fill="none" stroke="var(--sa-route)" stroke-width="1.6" opacity="${((1 - u) * 0.55).toFixed(2)}"></circle>`
               }).join('')
             }
-
-            if (constEl) {
-              const hoveredTask = hId ? list.find((t: any) => t.id === hId) : null
-              let constHtml = ''
-              if (hoveredTask?.trackId) {
-                const siblings = list.filter((t: any) => t.trackId === hoveredTask.trackId)
-                for (let i = 0; i < siblings.length; i++) {
-                  const a = map[siblings[i].id]
-                  const b = map[siblings[(i + 1) % siblings.length].id]
-                  if (!a || !b || a.id === b.id) continue
-                  const ax = ORBIT_CX + Math.cos(a.angle) * a.currentR
-                  const ay = ORBIT_CY + Math.sin(a.angle) * a.currentR
-                  const bx = ORBIT_CX + Math.cos(b.angle) * b.currentR
-                  const by = ORBIT_CY + Math.sin(b.angle) * b.currentR
-                  constHtml += `<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${bx.toFixed(1)}" y2="${by.toFixed(1)}" stroke="var(--sa-iris)" stroke-width="1" stroke-dasharray="3 4" opacity="0.45"></line>`
-                }
-              }
-              constEl.innerHTML = constHtml
-            }
+            if (constEl) constEl.innerHTML = ''
 
             let tetherHtml = ''
             let satHtml = ''
-            for (const t of list) {
-              const node = map[t.id]
-              if (!node) continue
-              const meta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
-              const x = ORBIT_CX + Math.cos(node.angle) * node.currentR
-              const y = ORBIT_CY + Math.sin(node.angle) * node.currentR
-              const isHot = hId === t.id
-              const isDim = Boolean(lf && lf !== t.stage)
-              const isFlashing = node.flashUntil > now
-              const op = (isDim ? 0.18 : 1) * node.opacity
 
-              if (t.stage === 'ask') {
-                tetherHtml += `<line x1="${ORBIT_CX}" y1="${ORBIT_CY}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--sa-warn-amber)" stroke-width="1" stroke-dasharray="3 4" opacity="${(0.45 * op).toFixed(2)}"></line>`
-              } else if (t.stage === 'error') {
-                tetherHtml += `<line x1="${ORBIT_CX}" y1="${ORBIT_CY}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--sa-err-alert)" stroke-width="1.1" stroke-dasharray="2 3" opacity="${(0.55 * op).toFixed(2)}"></line>`
-              }
+            if (!fg) {
+              // Global Issue Mode: one radial dashed pointer per Issue; dots sit on each occupied ring along the pointer.
+              for (const g of gList) {
+                const gNodes = (g.tasks ?? []).map((t: any) => ({ t, node: map[t.id] })).filter((x: any) => Boolean(x.node))
+                if (gNodes.length === 0) continue
+                const spokeAngle = gNodes[0].node.angle
+                const cosA = Math.cos(spokeAngle)
+                const sinA = Math.sin(spokeAngle)
+                const maxR = Math.max(40, ...gNodes.map((x: any) => x.node.currentR))
+                const isHot = hId === g.id
+                const isDim = Boolean((hId && hId !== g.id) || (lf && !g.tasks.some((t: any) => t.stage === lf)))
+                const spokeColor = g.errorCount > 0
+                  ? 'var(--sa-err-alert)'
+                  : (g.askCount > 0 ? 'var(--sa-warn-amber)' : (g.activeCount === 0 ? 'var(--sa-ok-fg)' : 'var(--sa-accent)'))
+                const sx = ORBIT_CX + cosA * 30
+                const sy = ORBIT_CY + sinA * 30
+                const ex = ORBIT_CX + cosA * maxR
+                const ey = ORBIT_CY + sinA * maxR
+                const sOp = isDim ? 0.14 : (isHot ? 0.92 : 0.55)
+                tetherHtml += `<g data-spoke="${g.id}" class="sa-orbit-spoke-hit"><line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${spokeColor}" stroke-width="${isHot ? 2.1 : 1.25}" stroke-dasharray="3 3" opacity="${sOp.toFixed(2)}"></line><line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="transparent" stroke-width="12"></line></g>`
 
-              let extras = ''
-              if (t.stage === 'executing' && node.currentR > 50) {
-                extras += `<path d="${describeOrbitArc(ORBIT_CX, ORBIT_CY, node.currentR, node.angle - 0.38, node.angle)}" fill="none" stroke="${meta.color}" stroke-width="2.6" stroke-linecap="round" opacity="${(0.38 * op).toFixed(2)}"></path>`
-              }
-              if (t.stage === 'planning') {
-                const deg = (node.localSpin * 57.3).toFixed(1)
-                extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="10.5" fill="none" stroke="${meta.color}" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.7" transform="rotate(${deg} ${x.toFixed(1)} ${y.toFixed(1)})"></circle>`
-              }
-              if (t.stage === 'review') {
-                const deg = (-node.localSpin * 40).toFixed(1)
-                extras += `<g transform="rotate(${deg} ${x.toFixed(1)} ${y.toFixed(1)})" opacity="0.82"><path d="${describeOrbitArc(x, y, 11.5, -0.7, 0.7)}" fill="none" stroke="${meta.color}" stroke-width="1.4" stroke-linecap="round"></path><path d="${describeOrbitArc(x, y, 11.5, Math.PI - 0.7, Math.PI + 0.7)}" fill="none" stroke="${meta.color}" stroke-width="1.4" stroke-linecap="round"></path></g>`
-              }
-              if (t.stage === 'ask') {
-                const u1 = (now / 1400) % 1
-                const u2 = ((now + 700) / 1400) % 1
-                extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(7 + u1 * 14).toFixed(1)}" fill="none" stroke="var(--sa-warn-amber)" stroke-width="1.5" opacity="${((1 - u1) * 0.72).toFixed(2)}"></circle>`
-                extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(7 + u2 * 14).toFixed(1)}" fill="none" stroke="var(--sa-warn-amber)" stroke-width="1.2" opacity="${((1 - u2) * 0.5).toFixed(2)}"></circle>`
-              }
+                // Cluster co-located tasks on the same spoke & ring into a single bead with count.
+                const clusters: Array<{ stage: string; sumR: number; count: number; isFlashing: boolean; localSpin: number; maxOp: number }> = []
+                for (const { t, node } of gNodes) {
+                  const hit = clusters.find(c => c.stage === t.stage && Math.abs(c.sumR / c.count - node.currentR) < 7)
+                  const fl = node.flashUntil > now
+                  if (hit) {
+                    hit.sumR += node.currentR
+                    hit.count++
+                    hit.isFlashing = hit.isFlashing || fl
+                    hit.maxOp = Math.max(hit.maxOp, node.opacity)
+                  } else {
+                    clusters.push({ stage: t.stage, sumR: node.currentR, count: 1, isFlashing: fl, localSpin: node.localSpin, maxOp: node.opacity })
+                  }
+                }
+                for (const c of clusters) {
+                  const rAvg = c.sumR / c.count
+                  const bx = ORBIT_CX + cosA * rAvg
+                  const by = ORBIT_CY + sinA * rAvg
+                  const cDim = Boolean((hId && hId !== g.id) || (lf && lf !== c.stage))
+                  satHtml += renderBead(bx, by, c.stage, c.count, isHot, cDim, c.isFlashing, c.localSpin, c.maxOp, now, `data-spoke="${g.id}"`)
+                }
 
-              let flashScale = 1
-              if ((isFlashing || t.stage === 'error') && !prefersReduced) {
-                const period = t.stage === 'error' ? 760 : 650
-                const phase = (now % period) / period
-                const ringR = 7.5 + phase * (t.stage === 'error' ? 20 : 18)
-                const ringOp = (1 - phase) * (t.stage === 'error' ? 0.96 : 0.92)
-                const pulse = Math.sin(phase * Math.PI * 2)
-                flashScale = 1 + (t.stage === 'error' ? 0.28 : 0.24) * Math.abs(pulse)
-                extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${ringR.toFixed(1)}" fill="none" stroke="${meta.color}" stroke-width="${t.stage === 'error' ? '2.4' : '2.2'}" opacity="${ringOp.toFixed(2)}"></circle>`
-                extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(10 + 4 * Math.abs(pulse)).toFixed(1)}" fill="${meta.color}" opacity="${(0.28 + 0.22 * Math.abs(pulse)).toFixed(2)}"></circle>`
+                if (isHot) {
+                  const lx = Math.max(26, Math.min(270, ORBIT_CX + cosA * (maxR + 18)))
+                  const ly = Math.max(14, Math.min(274, ORBIT_CY + sinA * (maxR + 18)))
+                  satHtml += `<text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" font-family="var(--sa-mono)" fill="${spokeColor}" pointer-events="none">${escapeSvgText(g.key)}</text>`
+                }
               }
-
-              const baseR = isHot ? 7.6 : (t.stage === 'ask' || t.stage === 'error' || t.stage === 'done' ? 7.0 : 5.8)
-              const rDraw = baseR * flashScale
-              const glyph = t.stage === 'ask'
-                ? `<text x="${x.toFixed(1)}" y="${(y + 3.2).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" fill="#FFFFFF" pointer-events="none">?</text>`
-                : (t.stage === 'error'
-                  ? `<text x="${x.toFixed(1)}" y="${(y + 3.2).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#FFFFFF" pointer-events="none">!</text>`
-                  : (t.stage === 'done'
-                    ? `<text x="${x.toFixed(1)}" y="${(y + 3.2).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" fill="#FFFFFF" pointer-events="none">✓</text>`
-                    : ''))
-
-              satHtml += `<g opacity="${op.toFixed(2)}" data-sat="${t.id}">${extras}<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(baseR + 4.5).toFixed(1)}" fill="${meta.color}" opacity="${isHot ? 0.32 : 0.14}"></circle><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rDraw.toFixed(1)}" fill="${meta.color}" stroke="var(--sa-surface)" stroke-width="1.3" class="sa-orbit-sat-body"></circle>${glyph}</g>`
+            } else {
+              // Focused Issue Mode: one radial dashed pointer per sub-task inside this Issue.
+              for (const t of tList) {
+                const node = map[t.id]
+                if (!node) continue
+                const cosA = Math.cos(node.angle)
+                const sinA = Math.sin(node.angle)
+                const meta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
+                const isHot = hId === t.id
+                const isDim = Boolean((hId && hId !== t.id) || (lf && lf !== t.stage))
+                const sx = ORBIT_CX + cosA * 30
+                const sy = ORBIT_CY + sinA * 30
+                const ex = ORBIT_CX + cosA * node.currentR
+                const ey = ORBIT_CY + sinA * node.currentR
+                const sOp = isDim ? 0.14 : (isHot ? 0.92 : 0.55)
+                tetherHtml += `<g data-sat="${t.id}" class="sa-orbit-spoke-hit"><line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${meta.color}" stroke-width="${isHot ? 2.1 : 1.25}" stroke-dasharray="3 3" opacity="${sOp.toFixed(2)}"></line><line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="transparent" stroke-width="12"></line></g>`
+                satHtml += renderBead(ex, ey, t.stage, 1, isHot, isDim, node.flashUntil > now, node.localSpin, node.opacity, now, `data-sat="${t.id}"`)
+                if (isHot) {
+                  const lx = Math.max(26, Math.min(270, ORBIT_CX + cosA * (node.currentR + 18)))
+                  const ly = Math.max(14, Math.min(274, ORBIT_CY + sinA * (node.currentR + 18)))
+                  satHtml += `<text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" font-family="var(--sa-mono)" fill="${meta.color}" pointer-events="none">${escapeSvgText(t.ticketKey || t.repo)}</text>`
+                }
+              }
             }
+
             if (tetherEl) tetherEl.innerHTML = tetherHtml
             satEl.innerHTML = satHtml
             rafId = rafFn(tick)
@@ -1352,36 +1473,49 @@ void (function dshSuperAgentClient() {
             active = false
             if (rafId && typeof cafFn === 'function') cafFn(rafId)
           }
-        }, [collapsed, tasks.length])
+        }, [collapsed, groups.length, focusedGroupId])
 
-        const liveCount = tasks.filter(t => t.stage !== 'done').length
-        const askCount = tasks.filter(t => t.stage === 'ask').length
-        const errCount = tasks.filter(t => t.stage === 'error').length
-        const summary = liveCount === 0
+        const liveIssueCount = groups.filter((g: any) => g.activeCount > 0).length
+        const askTotal = groups.reduce((acc: number, g: any) => acc + (g.askCount || 0), 0)
+        const errTotal = groups.reduce((acc: number, g: any) => acc + (g.errorCount || 0), 0)
+        const otherAsk = focusedGroup ? groups.some((g: any) => g.id !== focusedGroup.id && g.askCount > 0) : false
+        const otherErr = focusedGroup ? groups.some((g: any) => g.id !== focusedGroup.id && g.errorCount > 0) : false
+        const summary = liveIssueCount === 0
           ? '执行器空闲，静默待命中'
-          : `${liveCount} 个任务活跃${askCount > 0 ? ` · ${askCount} 待回答` : ''}${errCount > 0 ? ` · ${errCount} 异常` : ''}`
+          : `${liveIssueCount} 个 Issue 活跃${askTotal > 0 ? ` · ${askTotal} 待回答` : ''}${errTotal > 0 ? ` · ${errTotal} 异常` : ''}`
         const circ = 2 * Math.PI * 30
         const arcOffset = circ * (1 - activeSlots / Math.max(1, maxSlots))
+        const hubCount = focusedGroup ? focusedGroup.activeCount : liveIssueCount
+        const hubLabel = focusedGroup ? '子任务活跃' : '活跃 Issue'
 
         return h('section', { className: 'sa-section' },
           h('div', { className: `sa-live-shell ${collapsed ? 'collapsed' : ''}` },
             h('div', { className: 'sa-live-header' },
               h('div', { className: 'sa-live-header-left' },
-                h('span', { className: `sa-live-beacon ${liveCount === 0 ? 'idle' : ''}` }),
+                h('span', { className: `sa-live-beacon ${liveIssueCount === 0 ? 'idle' : ''}` }),
                 h('span', { className: 'sa-live-title' }, '实时执行动态'),
                 activeSlots > 0
                   ? h('span', { className: 'sa-tag accent mono' }, `${activeSlots}/${maxSlots} 槽位`)
                   : h('span', { className: 'sa-tag ok' }, '静默'),
                 collapsed ? h('span', { className: 'sa-mini-pips' },
-                  ...tasks.slice(0, 10).map((t: any) => h('span', { key: t.id, className: `sa-mini-pip ${t.stage}` })),
-                  ...Array.from({ length: Math.max(0, 10 - tasks.length) }).map((_: any, i: number) => h('span', { key: `e${i}`, className: 'sa-mini-pip' })),
+                  ...groups.slice(0, ORBIT_MAX_ISSUES).map((g: any) => h('span', { key: g.id, className: `sa-mini-pip ${g.primaryStage}` })),
+                  ...Array.from({ length: Math.max(0, ORBIT_MAX_ISSUES - groups.length) }).map((_: any, i: number) => h('span', { key: `e${i}`, className: 'sa-mini-pip' })),
                 ) : null,
                 h('span', { className: 'sa-live-sub' }, summary),
+                focusedGroup ? h('button', {
+                  type: 'button',
+                  className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                  style: { marginLeft: 4, padding: '2px 8px', height: 22, fontSize: 11 },
+                  onClick: () => selectFocus(''),
+                },
+                  `← 全部 Issue (${groups.length})`,
+                  otherErr ? h('span', { className: 'sa-dot inline err', style: { marginLeft: 5 } }) : (otherAsk ? h('span', { className: 'sa-dot inline warn', style: { marginLeft: 5 } }) : null),
+                ) : null,
               ),
               h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: onToggleCollapse }, collapsed ? '展开 ▾' : '折叠 ▴'),
             ),
             !collapsed ? h('div', { className: 'sa-live-body' },
-              tasks.length === 0
+              groups.length === 0
                 ? h('div', { className: 'sa-idle-serene' },
                   h('div', { className: 'sa-serene-ring' }, h('span', { className: 'sa-dot inline ok', style: { width: 10, height: 10 } })),
                   h('div', null, '当前无执行中 Worker · SuperAgent 安静守候新需求'),
@@ -1394,17 +1528,23 @@ void (function dshSuperAgentClient() {
                         className: 'sa-orbit-svg',
                         viewBox: '0 0 296 286',
                         onMouseOver: (e: any) => {
-                          const g = e.target?.closest?.('[data-sat]')
-                          if (g) setHoverId(g.getAttribute('data-sat') || '')
+                          const target = e.target?.closest?.(focusedGroup ? '[data-sat]' : '[data-spoke]')
+                          if (target) setHoverId(target.getAttribute(focusedGroup ? 'data-sat' : 'data-spoke') || '')
                         },
                         onMouseOut: (e: any) => {
-                          if (e.target?.closest?.('[data-sat]')) setHoverId('')
+                          if (e.target?.closest?.(focusedGroup ? '[data-sat]' : '[data-spoke]')) setHoverId('')
                         },
                         onClick: (e: any) => {
-                          const g = e.target?.closest?.('[data-sat]')
-                          const id = g?.getAttribute?.('data-sat')
-                          const hit = id ? tasks.find((t: any) => t.id === id) : null
-                          if (hit) onSelectTask(hit)
+                          if (focusedGroup) {
+                            const g = e.target?.closest?.('[data-sat]')
+                            const id = g?.getAttribute?.('data-sat')
+                            const hit = id ? focusedGroup.tasks.find((t: any) => t.id === id) : null
+                            if (hit) onSelectTask(hit)
+                          } else {
+                            const sp = e.target?.closest?.('[data-spoke]')
+                            const gid = sp?.getAttribute?.('data-spoke')
+                            if (gid) selectFocus(gid)
+                          }
                         },
                       },
                         h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 122, fill: 'none', stroke: 'var(--sa-err-alert)', strokeOpacity: 0.36, strokeWidth: 1, strokeDasharray: '4 4' }),
@@ -1431,48 +1571,112 @@ void (function dshSuperAgentClient() {
                           strokeDashoffset: arcOffset.toFixed(1),
                           transform: `rotate(-90 ${ORBIT_CX} ${ORBIT_CY})`,
                         }),
-                        h('text', { x: ORBIT_CX, y: ORBIT_CY + 3, textAnchor: 'middle', fontSize: 16, fontWeight: 700, fill: 'var(--sa-fg)', fontFamily: 'var(--sa-mono)' }, String(liveCount)),
-                        h('text', { x: ORBIT_CX, y: ORBIT_CY + 15, textAnchor: 'middle', fontSize: 8.5, fill: 'var(--sa-muted)' }, '执行中'),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY + 3, textAnchor: 'middle', fontSize: 16, fontWeight: 700, fill: 'var(--sa-fg)', fontFamily: 'var(--sa-mono)' }, String(hubCount)),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY + 15, textAnchor: 'middle', fontSize: 8.5, fill: 'var(--sa-muted)' }, hubLabel),
                         h('g', { ref: satLayerRef }),
                       ),
                     ),
                     h('div', { className: 'sa-roster' },
-                      ...tasks.map((t: any) => {
-                        const meta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
-                        const pausedWave = t.stage === 'ask' || t.stage === 'error' || t.stage === 'done'
+                      ...groups.map((g: any) => {
+                        const isExpanded = focusedGroup?.id === g.id
+                        const meta = ORBIT_STAGE_META[g.primaryStage] ?? ORBIT_STAGE_META.executing
+                        const pausedWave = g.activeCount === 0 || g.primaryStage === 'ask' || g.primaryStage === 'error'
+                        const anyFlash = (g.tasks ?? []).some((t: any) => flashingIds[t.id])
                         const rowCls = [
                           'sa-roster-row',
-                          t.stage,
-                          hoverId === t.id ? 'hot' : '',
-                          legendFilter && legendFilter !== t.stage ? 'dim' : '',
-                          t.stage === 'error' ? 'error-alert' : (flashingIds[t.id] ? 'flashing' : ''),
+                          g.primaryStage,
+                          isExpanded ? 'expanded' : '',
+                          !focusedGroup && hoverId === g.id ? 'hot' : '',
+                          legendFilter && !g.tasks.some((t: any) => t.stage === legendFilter) ? 'dim' : '',
+                          g.primaryStage === 'error' ? 'error-alert' : (anyFlash ? 'flashing' : ''),
                         ].filter(Boolean).join(' ')
-                        return h('div', {
-                          key: t.id,
-                          className: rowCls,
-                          onMouseEnter: () => setHoverId(t.id),
-                          onMouseLeave: () => setHoverId(''),
-                          onClick: () => onSelectTask(t),
-                        },
-                          h('div', { className: 'sa-roster-left' },
-                            h('span', { className: 'sa-dot inline', style: { background: meta.color } }),
-                            h('span', { className: `sa-state-bracket ${t.stage}` }, `[${meta.label}]`),
-                            h('span', { className: 'sa-roster-repo' }, t.repo),
-                            t.ticketKey ? h('span', { className: 'sa-mono', style: { fontSize: 10.5, color: 'var(--sa-muted)', flexShrink: 0 } }, `#${t.ticketKey}`) : null,
-                          ),
-                          h('div', { className: 'sa-roster-right' },
-                            h('svg', { className: 'sa-wave-svg', viewBox: '0 0 38 14' },
-                              h('path', {
-                                className: `sa-wave-path ${pausedWave ? 'paused' : ''}`,
-                                stroke: meta.color,
-                                d: 'M0,7 Q4.5,1 9,7 T18,7 T27,7 T38,7',
-                              }),
+                        const ratio = g.tasks.length > 1
+                          ? `${g.doneCount}/${g.tasks.length} 完成`
+                          : ''
+                        return h('div', { key: g.id, className: 'sa-roster-group' },
+                          h('div', {
+                            className: rowCls,
+                            onMouseEnter: () => { if (!focusedGroup) setHoverId(g.id) },
+                            onMouseLeave: () => { if (!focusedGroup) setHoverId('') },
+                            onClick: () => selectFocus(isExpanded ? '' : g.id),
+                          },
+                            h('div', { className: 'sa-roster-left' },
+                              h('span', { className: 'sa-dot inline', style: { background: meta.color } }),
+                              h('span', { className: `sa-state-bracket ${g.primaryStage}` }, `[${meta.label}]`),
+                              h('span', { className: 'sa-roster-repo' }, g.title),
+                              h('span', { className: 'sa-mono', style: { fontSize: 10.5, color: 'var(--sa-muted)', flexShrink: 0 } }, `#${g.key}`),
+                              ratio ? h('span', { className: 'sa-group-ratio' }, ratio) : null,
                             ),
-                            h('span', { className: 'sa-meta-step' }, `${t.steps} 步 · ${t.toolCalls} tools`),
-                            h('span', { className: 'sa-meta-time' }, t.elapsed),
+                            h('div', { className: 'sa-roster-right' },
+                              isExpanded
+                                ? h('button', {
+                                  type: 'button',
+                                  className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                                  style: { padding: '1px 6px', height: 20, fontSize: 10.5 },
+                                  onClick: (e: any) => {
+                                    e.stopPropagation()
+                                    if (g.trackId) onOpenTrack(g.trackId)
+                                    else if (g.tasks?.[0]) onSelectTask(g.tasks[0])
+                                  },
+                                }, g.trackId ? '总报告' : '报告')
+                                : null,
+                              h('svg', { className: 'sa-wave-svg', viewBox: '0 0 38 14' },
+                                h('path', {
+                                  className: `sa-wave-path ${pausedWave ? 'paused' : ''}`,
+                                  stroke: meta.color,
+                                  d: 'M0,7 Q4.5,1 9,7 T18,7 T27,7 T38,7',
+                                }),
+                              ),
+                              h('span', { className: 'sa-meta-step' }, `${g.totalSteps} 步 · ${g.totalTools} tools`),
+                              h('span', { className: 'sa-meta-time' }, g.elapsed),
+                              h('span', { style: { fontSize: 12, color: 'var(--sa-muted)', marginLeft: -2 } }, isExpanded ? '▾' : '›'),
+                            ),
                           ),
+                          isExpanded ? h('div', { className: 'sa-roster-children' },
+                            ...(g.tasks ?? []).map((t: any) => {
+                              const tMeta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
+                              const tPaused = t.stage === 'ask' || t.stage === 'error' || t.stage === 'done'
+                              const tCls = [
+                                'sa-roster-row',
+                                t.stage,
+                                hoverId === t.id ? 'hot' : '',
+                                legendFilter && legendFilter !== t.stage ? 'dim' : '',
+                                t.stage === 'error' ? 'error-alert' : (flashingIds[t.id] ? 'flashing' : ''),
+                              ].filter(Boolean).join(' ')
+                              return h('div', {
+                                key: t.id,
+                                className: tCls,
+                                onMouseEnter: () => setHoverId(t.id),
+                                onMouseLeave: () => setHoverId(''),
+                                onClick: (e: any) => { e.stopPropagation(); onSelectTask(t) },
+                              },
+                                h('div', { className: 'sa-roster-left' },
+                                  h('span', { className: 'sa-dot inline', style: { background: tMeta.color } }),
+                                  h('span', { className: `sa-state-bracket ${t.stage}` }, `[${tMeta.label}]`),
+                                  h('span', { className: 'sa-roster-repo' }, t.repo),
+                                  t.ticketKey ? h('span', { className: 'sa-mono', style: { fontSize: 10.5, color: 'var(--sa-muted)', flexShrink: 0 } }, `#${t.ticketKey}`) : null,
+                                ),
+                                h('div', { className: 'sa-roster-right' },
+                                  h('svg', { className: 'sa-wave-svg', viewBox: '0 0 38 14' },
+                                    h('path', {
+                                      className: `sa-wave-path ${tPaused ? 'paused' : ''}`,
+                                      stroke: tMeta.color,
+                                      d: 'M0,7 Q4.5,1 9,7 T18,7 T27,7 T38,7',
+                                    }),
+                                  ),
+                                  h('span', { className: 'sa-meta-step' }, `${t.steps} 步 · ${t.toolCalls} tools`),
+                                  h('span', { className: 'sa-meta-time' }, t.elapsed),
+                                ),
+                              )
+                            }),
+                          ) : null,
                         )
                       }),
+                      hiddenGroupCount > 0 ? h('div', {
+                        key: '__hidden_note',
+                        className: 'sa-roster-hidden-note',
+                        onClick: onOpenAllExec,
+                      }, `已隐藏 ${hiddenGroupCount} 个较早的 Issue · 点击前往「执行」查看全部`) : null,
                     ),
                   ),
                   h('div', { className: 'sa-orbit-legend' },
@@ -2433,12 +2637,13 @@ void (function dshSuperAgentClient() {
 
           const warnRepos = gitlabRepos.filter((r: any) => r.enabled && r.status !== 'healthy')
 
-          // Derive real-time orbit tasks from requests, sessions, and open questions.
+          // Derive real-time orbit tasks and aggregate by Issue / Track (up to 10 visible).
           const nowMs = Date.now()
           const activeTrackIds = new Set(tracks.filter((tr: any) => tr.state === 'active').map((tr: any) => tr.id))
           const orbitTasks: any[] = []
           for (const r of requests) {
             if (r.state === 'routing' || r.state === 'queued') {
+              const tr = r.trackId ? tracks.find((x: any) => x.id === r.trackId) : null
               orbitTasks.push({
                 id: `req:${r.id}`,
                 requestId: r.id,
@@ -2446,8 +2651,14 @@ void (function dshSuperAgentClient() {
                 repo: (r.targetRepos?.[0] ?? r.text.slice(0, 18)).split('/').pop() || '路由中',
                 ticketKey: '',
                 trackId: r.trackId || '',
+                groupId: r.trackId ? `trk:${r.trackId}` : `req:${r.id}`,
+                groupKey: r.trackId || '路由',
+                groupTitle: tr?.title || r.text.slice(0, 48) || '新需求路由中',
                 steps: 0,
                 toolCalls: 0,
+                startTs: r.createdAt,
+                endTs: undefined,
+                updatedAt: r.updatedAt || r.createdAt,
                 elapsed: fmtElapsed(r.createdAt),
               })
             }
@@ -2460,6 +2671,8 @@ void (function dshSuperAgentClient() {
             if (s.state === 'idle' && !s.awaitingReview && !inActiveTrack && idleRefTs && nowMs - idleRefTs > 10_000) continue
             const openQ = openQuestions.find((q: any) => q.sessionId === s.id)
             const wsObj = workspaces.find((w: any) => w.id === s.workspaceId)
+            const tr = s.trackId ? tracks.find((x: any) => x.id === s.trackId) : null
+            const reqObj = s.requestId ? requests.find((x: any) => x.id === s.requestId) : null
             const phaseText = String(s.phase ?? '')
             let stage = 'executing'
             if (openQ || s.state === 'pending') stage = 'ask'
@@ -2468,6 +2681,13 @@ void (function dshSuperAgentClient() {
             else if (s.awaitingReview || /review|评审|verify/i.test(phaseText)) stage = 'review'
             else if (/plan|规划/i.test(phaseText) || s.state === 'queued' || s.state === 'starting') stage = 'planning'
             const repoName = (s.issue?.repo ? String(s.issue.repo).split('/').pop() : '') || wsObj?.name || s.title.slice(0, 18)
+            const groupId = s.trackId
+              ? `trk:${s.trackId}`
+              : (s.issue ? `iss:${s.issue.repo}#${s.issue.iid}` : (s.requestId ? `req:${s.requestId}` : `sess:${s.id}`))
+            const groupKey = s.trackId || (s.issue ? `${String(s.issue.repo).split('/').pop()}#${s.issue.iid}` : s.ticketKey)
+            const groupTitle = tr?.title || s.issue?.title || (reqObj?.text ? String(reqObj.text).slice(0, 48) : s.title)
+            const startTs = s.startedAt || s.createdAt
+            const endTs = (s.state === 'done' || s.state === 'idle' || s.state === 'failed') ? (s.endedAt || s.updatedAt) : undefined
             orbitTasks.push({
               id: `sess:${s.id}`,
               sessionId: s.id,
@@ -2476,12 +2696,69 @@ void (function dshSuperAgentClient() {
               repo: repoName,
               ticketKey: s.ticketKey,
               trackId: s.trackId || '',
+              groupId,
+              groupKey,
+              groupTitle,
               steps: s.turns || 0,
               toolCalls: s.toolCalls || 0,
-              elapsed: fmtElapsed(s.startedAt || s.createdAt, s.state === 'done' || s.state === 'idle' || s.state === 'failed' ? (s.endedAt || s.updatedAt) : undefined),
+              startTs,
+              endTs,
+              updatedAt: s.updatedAt || startTs || 0,
+              elapsed: fmtElapsed(startTs, endTs),
               fadeOut: s.state === 'done' && !s.awaitingReview,
             })
           }
+
+          const groupMap = new Map<string, any>()
+          for (const t of orbitTasks) {
+            let g = groupMap.get(t.groupId)
+            if (!g) {
+              g = {
+                id: t.groupId,
+                key: t.groupKey,
+                title: t.groupTitle,
+                trackId: t.trackId || '',
+                sessionId: t.sessionId || '',
+                primaryStage: t.stage,
+                tasks: [],
+                totalSteps: 0,
+                totalTools: 0,
+                doneCount: 0,
+                activeCount: 0,
+                askCount: 0,
+                errorCount: 0,
+                minStartTs: t.startTs || 0,
+                maxEndTs: t.endTs || 0,
+                updatedAt: t.updatedAt || 0,
+              }
+              groupMap.set(t.groupId, g)
+            }
+            g.tasks.push(t)
+            g.totalSteps += t.steps || 0
+            g.totalTools += t.toolCalls || 0
+            if (t.stage === 'done') g.doneCount++
+            else g.activeCount++
+            if (t.stage === 'ask') g.askCount++
+            if (t.stage === 'error') g.errorCount++
+            if (stagePriority(t.stage) > stagePriority(g.primaryStage)) g.primaryStage = t.stage
+            if (t.startTs && (!g.minStartTs || t.startTs < g.minStartTs)) g.minStartTs = t.startTs
+            if (t.endTs && t.endTs > g.maxEndTs) g.maxEndTs = t.endTs
+            if ((t.updatedAt || 0) > g.updatedAt) g.updatedAt = t.updatedAt || 0
+          }
+          const allOrbitGroups = [...groupMap.values()].map((g: any) => ({
+            ...g,
+            isMulti: g.tasks.length > 1 || Boolean(g.trackId),
+            elapsed: fmtElapsed(g.minStartTs || undefined, g.activeCount === 0 ? (g.maxEndTs || undefined) : undefined),
+          })).sort((a: any, b: any) => {
+            const pa = a.activeCount > 0 ? 1 : 0
+            const pb = b.activeCount > 0 ? 1 : 0
+            if (pb !== pa) return pb - pa
+            const prDiff = stagePriority(b.primaryStage) - stagePriority(a.primaryStage)
+            if (prDiff !== 0) return prDiff
+            return (b.updatedAt || 0) - (a.updatedAt || 0)
+          })
+          const visibleOrbitGroups = allOrbitGroups.slice(0, ORBIT_MAX_ISSUES)
+          const hiddenOrbitGroupCount = Math.max(0, allOrbitGroups.length - ORBIT_MAX_ISSUES)
 
           const handleToggleLiveCollapse = () => {
             setLiveCollapsed((prev: boolean) => {
@@ -2620,12 +2897,15 @@ void (function dshSuperAgentClient() {
             ) : null,
 
             h(LiveOrbitStage, {
-              tasks: orbitTasks,
+              groups: visibleOrbitGroups,
+              hiddenGroupCount: hiddenOrbitGroupCount,
               activeSlots,
               maxSlots,
               collapsed: liveCollapsed,
               onToggleCollapse: handleToggleLiveCollapse,
               onSelectTask: handleSelectOrbitTask,
+              onOpenTrack: (trackId: string) => { setSelectedTrackId(trackId); setSelectedSessionId(''); setTab('execution') },
+              onOpenAllExec: () => { setSelectedSessionId(''); setSelectedTrackId(''); setTab('execution') },
             }),
 
             h('section', { className: 'sa-section' },
