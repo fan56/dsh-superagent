@@ -31,6 +31,9 @@ export {
   normalizeGitLabHost,
   parseGitLabRemoteUrl,
   discoverLocalGitLabRepos,
+  scanLocalGitDirs,
+  searchGitLabProjects,
+  cloneGitLabRepo,
   matchGitLabReposFuzzy,
   detectGlab,
   installGlab,
@@ -40,6 +43,7 @@ export {
   fetchIssueRelatedMrs,
   pollGitLabRepo,
 } from './gitlab.ts'
+export type { GitLabRemoteProject, LocalRepoDirCandidate } from './gitlab.ts'
 export {
   slugifyProjectName,
   createLocalTrack,

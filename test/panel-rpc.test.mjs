@@ -146,6 +146,10 @@ test('panel rpc handles workspace CRUD, config updates, orchestrator combos, and
     const readRes = await dispatchRpc(runtime, 'completions/mark-read', {})
     assert.equal(readRes.count, 1)
 
+    const localSearch = await dispatchRpc(runtime, 'gitlab/local/search', { query: dir })
+    assert.equal(Array.isArray(localSearch.dirs), true)
+    assert.ok(localSearch.dirs.length >= 1)
+
     await dispatchRpc(runtime, 'gitlab/repo/remove', { repo: 'team-a/alert-service' })
 
     const removed = await dispatchRpc(runtime, 'workspace/remove', { id: added.workspace.id })

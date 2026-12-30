@@ -10,6 +10,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import path from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
@@ -25,19 +28,22 @@ import {
 import { DecisionClient } from './decision.ts'
 import {
   BOT_MARKER,
+  cloneGitLabRepo,
   commentGitLabIssue,
   createGitLabIssue,
   detectGlab,
-  discoverLocalGitLabRepos,
   installGlab,
   maskToken,
   matchGitLabReposFuzzy,
   normalizeGitLabHost,
   pollGitLabRepo,
   readGitLabToken,
+  scanLocalGitDirs,
+  searchGitLabProjects,
   testGitLabConnection,
   writeGitLabToken,
 } from './gitlab.ts'
+import type { GitLabRemoteProject, LocalRepoDirCandidate } from './gitlab.ts'
 import { extractEntities, extractExplicitTicketKey, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
 import { QuestionQueue } from './question-queue.ts'
 import { isQuestionOpen, sortQuestions, SuperAgentStore } from './store.ts'
@@ -2047,12 +2053,121 @@ export class SuperAgentRuntime {
     return res
   }
 
-  async discoverGitLabRepos() {
-    const candidates = [
-      ...this.listDshWorkspaces().map(w => ({ cwd: w.cwd, label: w.title })),
-      ...this.store.data.workspaces.map(w => ({ cwd: w.cwd, label: w.name })),
+  private getDefaultScanRoots(): string[] {
+    const home = homedir()
+    const raw = [
+      this.settings.newProjectRoot,
+      path.join(home, 'workspace'),
+      path.join(home, 'github'),
+      path.join(home, 'projects'),
+      path.join(home, 'code'),
+      path.join(home, 'repo-linux'),
+      path.join(home, 'vcc-repo'),
     ]
-    return await discoverLocalGitLabRepos(candidates, this.settings.gitlabHost || undefined)
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const dir of raw) {
+      if (!dir) continue
+      const resolved = path.resolve(dir)
+      if (seen.has(resolved) || !existsSync(resolved)) continue
+      seen.add(resolved)
+      out.push(resolved)
+    }
+    return out
+  }
+
+  private getExplicitWorkspaceDirs(): string[] {
+    return [
+      ...this.listDshWorkspaces().map(w => w.cwd),
+      ...this.store.data.workspaces.map(w => w.cwd),
+    ].filter(Boolean)
+  }
+
+  async searchLocalRepoDirs(query = '', limit = 25): Promise<LocalRepoDirCandidate[]> {
+    return await scanLocalGitDirs({
+      roots: this.getDefaultScanRoots(),
+      explicitDirs: this.getExplicitWorkspaceDirs(),
+      query,
+      hostFilter: this.settings.gitlabHost || undefined,
+      limit,
+    })
+  }
+
+  async searchGitLabRemoteProjects(query = ''): Promise<{ projects: GitLabRemoteProject[]; error?: string }> {
+    const localDirs = await this.searchLocalRepoDirs('', 100)
+    const localByRepo = new Map<string, string>()
+    for (const d of localDirs) {
+      if (d.repo) localByRepo.set(d.repo.toLowerCase(), d.localPath)
+    }
+
+    if (!normalizeGitLabHost(this.settings.gitlabHost)) {
+      return { projects: [], error: '未配置 GitLab Host，仅展示本地扫描结果' }
+    }
+    if (this.settings.gitlabAuthMode !== 'glab' && !readGitLabToken(this.settings.stateDir)) {
+      return { projects: [], error: '未配置 GitLab Token，仅展示本地扫描结果' }
+    }
+
+    try {
+      const remote = await searchGitLabProjects(this.getGitLabClientOptions(), query)
+      const projects = remote.map(p => {
+        const matchedLocalPath = localByRepo.get(p.repo.toLowerCase())
+        return matchedLocalPath ? { ...p, matchedLocalPath } : p
+      })
+      return { projects }
+    } catch (err) {
+      return {
+        projects: [],
+        error: redactText(err instanceof Error ? err.message : String(err), 180),
+      }
+    }
+  }
+
+  async cloneGitLabRepoLocal(params: { repo: string; targetDir?: string; cloneUrl?: string }) {
+    const repo = String(params.repo ?? '').trim()
+    if (!repo) throw new Error('repo is required')
+    const baseName = repo.split('/').filter(Boolean).pop() || repo.replace(/[^\w.-]+/g, '-')
+    const defaultRoot = this.settings.newProjectRoot || path.join(homedir(), 'workspace')
+    const targetDir = params.targetDir?.trim() || path.join(defaultRoot, baseName)
+    return await cloneGitLabRepo(this.getGitLabClientOptions(), {
+      repo,
+      targetDir,
+      ...(params.cloneUrl ? { cloneUrl: params.cloneUrl } : {}),
+    })
+  }
+
+  async discoverGitLabRepos() {
+    const scanned = await scanLocalGitDirs({
+      roots: this.getDefaultScanRoots(),
+      explicitDirs: this.getExplicitWorkspaceDirs(),
+      hostFilter: this.settings.gitlabHost || undefined,
+      limit: 100,
+    })
+    const gitRepos = scanned.filter((d): d is LocalRepoDirCandidate & { host: string; repo: string } =>
+      Boolean(d.isGit && d.repo && d.host),
+    )
+    const normalizedHost = this.settings.gitlabHost ? normalizeGitLabHost(this.settings.gitlabHost) : ''
+    let hostKey = ''
+    if (normalizedHost) {
+      try { hostKey = new URL(normalizedHost).host.toLowerCase() } catch { /* ignore */ }
+    }
+    const matchingHost = hostKey
+      ? gitRepos.filter(d => d.host.toLowerCase() === hostKey || d.host.toLowerCase().includes(hostKey))
+      : []
+    const chosen = matchingHost.length > 0 ? matchingHost : gitRepos
+    const seen = new Set<string>()
+    const out: Array<{ host: string; repo: string; localPath: string; branch: string }> = []
+    for (const d of chosen) {
+      const key = `${d.host}/${d.repo}`.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({
+        host: d.host,
+        repo: d.repo,
+        localPath: d.localPath,
+        branch: d.branch || 'main',
+      })
+    }
+    return out
   }
 
   async pollGitLabNow(repoFilter?: string): Promise<{ pulled: number; filtered: number; errors: string[] }> {

@@ -10,7 +10,7 @@
  */
 
 import { execFile, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
 import { homedir } from 'node:os'
@@ -79,6 +79,175 @@ export interface GitLabPolledFiltered {
   repo: string
   title: string
   reason: string
+}
+
+export interface GitLabRemoteProject {
+  id: number
+  repo: string
+  name: string
+  description: string
+  defaultBranch: string
+  sshUrl: string
+  httpUrl: string
+  webUrl: string
+  matchedLocalPath?: string
+}
+
+export interface LocalRepoDirCandidate {
+  localPath: string
+  name: string
+  isGit: boolean
+  host?: string
+  repo?: string
+  branch?: string
+}
+
+function expandHomePath(p: string): string {
+  const s = String(p ?? '').trim()
+  if (!s) return ''
+  if (s === '~') return homedir()
+  if (s.startsWith('~/')) return path.join(homedir(), s.slice(2))
+  return s
+}
+
+function isDirSafe(p: string): boolean {
+  try {
+    return statSync(p).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+async function inspectLocalGitDir(dirPath: string): Promise<LocalRepoDirCandidate> {
+  const name = path.basename(dirPath) || dirPath
+  const isGit = existsSync(path.join(dirPath, '.git'))
+  if (!isGit) return { localPath: dirPath, name, isGit: false }
+  let host: string | undefined
+  let repo: string | undefined
+  let branch: string | undefined
+  try {
+    const { stdout: remote } = await execFileAsync('git', ['-C', dirPath, 'remote', 'get-url', 'origin'], { timeout: 3_500 })
+    const parsed = parseGitLabRemoteUrl(remote)
+    if (parsed) {
+      host = parsed.host
+      repo = parsed.repo
+    }
+  } catch { /* no origin remote */ }
+  try {
+    const { stdout: b } = await execFileAsync('git', ['-C', dirPath, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 3_500 })
+    const trimmed = b.trim()
+    if (trimmed && trimmed !== 'HEAD') branch = trimmed
+  } catch { /* detached or empty repo */ }
+  return {
+    localPath: dirPath,
+    name,
+    isGit: true,
+    ...(host ? { host } : {}),
+    ...(repo ? { repo } : {}),
+    ...(branch ? { branch } : {}),
+  }
+}
+
+export async function scanLocalGitDirs(params: {
+  roots: readonly string[]
+  explicitDirs?: readonly string[]
+  query?: string
+  hostFilter?: string
+  limit?: number
+}): Promise<LocalRepoDirCandidate[]> {
+  const limit = Math.max(1, Math.min(100, params.limit ?? 25))
+  const filterHost = params.hostFilter ? hostOnly(normalizeGitLabHost(params.hostFilter)).toLowerCase() : ''
+  const rawQuery = String(params.query ?? '').trim()
+  const isPathQuery = rawQuery.startsWith('/') || rawQuery.startsWith('~')
+  const lq = rawQuery.toLowerCase()
+  const seen = new Set<string>()
+  const rawPaths: string[] = []
+
+  const addPath = (p: string) => {
+    const resolved = path.resolve(expandHomePath(p))
+    if (seen.has(resolved) || !isDirSafe(resolved)) return
+    seen.add(resolved)
+    rawPaths.push(resolved)
+  }
+
+  // Live path-prefix completion when user types `/` or `~/...`
+  if (isPathQuery) {
+    const expanded = expandHomePath(rawQuery)
+    const trailingSlash = rawQuery.endsWith('/')
+    const parentDir = trailingSlash ? expanded : path.dirname(expanded)
+    const prefix = trailingSlash ? '' : path.basename(expanded).toLowerCase()
+    if (existsSync(expanded) && isDirSafe(expanded) && trailingSlash) {
+      // List children of the typed directory
+      try {
+        for (const ent of readdirSync(parentDir, { withFileTypes: true })) {
+          if (!ent.isDirectory() || ent.name.startsWith('.') || ent.name === 'node_modules') continue
+          addPath(path.join(parentDir, ent.name))
+          if (rawPaths.length >= 120) break
+        }
+      } catch { /* ignore unreadable dir */ }
+      addPath(expanded)
+    } else if (existsSync(parentDir) && isDirSafe(parentDir)) {
+      if (existsSync(expanded) && isDirSafe(expanded)) addPath(expanded)
+      try {
+        for (const ent of readdirSync(parentDir, { withFileTypes: true })) {
+          if (!ent.isDirectory() || ent.name.startsWith('.') || ent.name === 'node_modules') continue
+          if (prefix && !ent.name.toLowerCase().includes(prefix)) continue
+          addPath(path.join(parentDir, ent.name))
+          if (rawPaths.length >= 120) break
+        }
+      } catch { /* ignore unreadable dir */ }
+    }
+  } else {
+    for (const d of params.explicitDirs ?? []) {
+      if (d) addPath(d)
+    }
+    for (const root of params.roots) {
+      if (rawPaths.length >= 120) break
+      const expRoot = expandHomePath(root)
+      if (!expRoot || !isDirSafe(expRoot)) continue
+      try {
+        for (const ent of readdirSync(expRoot, { withFileTypes: true })) {
+          if (!ent.isDirectory() || ent.name.startsWith('.') || ent.name === 'node_modules') continue
+          addPath(path.join(expRoot, ent.name))
+          if (rawPaths.length >= 120) break
+        }
+      } catch { /* ignore unreadable root */ }
+    }
+  }
+
+  const inspected: LocalRepoDirCandidate[] = []
+  for (const p of rawPaths) {
+    inspected.push(await inspectLocalGitDir(p))
+  }
+
+  const filtered = (!isPathQuery && lq)
+    ? inspected.filter(item =>
+      item.localPath.toLowerCase().includes(lq)
+      || item.name.toLowerCase().includes(lq)
+      || (item.repo ?? '').toLowerCase().includes(lq)
+      || (item.host ?? '').toLowerCase().includes(lq),
+    )
+    : inspected
+
+  const score = (item: LocalRepoDirCandidate): number => {
+    const hostMatch = Boolean(
+      filterHost
+      && item.host
+      && (item.host.toLowerCase() === filterHost || item.host.toLowerCase().includes(filterHost)),
+    )
+    if (hostMatch) return 0
+    if (item.isGit && item.repo) return 1
+    if (item.isGit) return 2
+    return 3
+  }
+
+  filtered.sort((a, b) => {
+    const sa = score(a)
+    const sb = score(b)
+    if (sa !== sb) return sa - sb
+    return a.localPath.localeCompare(b.localPath)
+  })
+  return filtered.slice(0, limit)
 }
 
 export function tokenFilePath(stateDir: string): string {
@@ -425,6 +594,80 @@ export async function gitlabApiRequest<T>(
     if (payload !== undefined) req.write(payload)
     req.end()
   })
+}
+
+interface RawGitLabProject {
+  id: number
+  path_with_namespace?: string
+  name?: string
+  description?: string | null
+  default_branch?: string | null
+  ssh_url_to_repo?: string
+  http_url_to_repo?: string
+  web_url?: string
+}
+
+export async function searchGitLabProjects(
+  opts: GitLabClientOptions,
+  query: string,
+): Promise<GitLabRemoteProject[]> {
+  const q = String(query ?? '').trim()
+  const filter = q
+    ? `&search=${encodeURIComponent(q)}`
+    : '&membership=true'
+  const list = await gitlabApiRequest<RawGitLabProject[]>(
+    opts,
+    'GET',
+    `projects?simple=true&order_by=last_activity_at&per_page=20${filter}`,
+  )
+  if (!Array.isArray(list)) return []
+  return list
+    .filter(p => typeof p?.path_with_namespace === 'string' && p.path_with_namespace.length > 0)
+    .map(p => ({
+      id: p.id,
+      repo: p.path_with_namespace!,
+      name: p.name || p.path_with_namespace!.split('/').pop() || p.path_with_namespace!,
+      description: p.description ?? '',
+      defaultBranch: p.default_branch || 'main',
+      sshUrl: p.ssh_url_to_repo ?? '',
+      httpUrl: p.http_url_to_repo ?? '',
+      webUrl: p.web_url ?? `${normalizeGitLabHost(opts.host)}/${p.path_with_namespace}`,
+    }))
+}
+
+export async function cloneGitLabRepo(
+  opts: GitLabClientOptions,
+  params: { repo: string; targetDir: string; cloneUrl?: string },
+): Promise<{ ok: boolean; localPath: string; skipped?: boolean; branch?: string; error?: string }> {
+  const targetDir = path.resolve(expandHomePath(params.targetDir))
+  if (existsSync(path.join(targetDir, '.git'))) {
+    let branch = 'main'
+    try {
+      const { stdout } = await execFileAsync('git', ['-C', targetDir, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 5_000 })
+      if (stdout.trim() && stdout.trim() !== 'HEAD') branch = stdout.trim()
+    } catch { /* default main */ }
+    return { ok: true, localPath: targetDir, skipped: true, branch }
+  }
+  const normalized = normalizeGitLabHost(opts.host)
+  const url = params.cloneUrl?.trim() || (normalized ? `${normalized}/${params.repo}.git` : '')
+  if (!url) return { ok: false, localPath: targetDir, error: 'GitLab Host 未配置且未提供 clone URL' }
+  try {
+    mkdirSync(path.dirname(targetDir), { recursive: true })
+    await execFileAsync('git', ['clone', url, targetDir], {
+      env: { ...process.env, PATH: augmentedPath(), GIT_TERMINAL_PROMPT: '0' },
+      timeout: 120_000,
+      maxBuffer: 4 * 1024 * 1024,
+    })
+    let branch = 'main'
+    try {
+      const { stdout } = await execFileAsync('git', ['-C', targetDir, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 5_000 })
+      if (stdout.trim() && stdout.trim() !== 'HEAD') branch = stdout.trim()
+    } catch { /* default main */ }
+    return { ok: true, localPath: targetDir, branch }
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err)
+    return { ok: false, localPath: targetDir, error: redactSecret(raw, opts.token).slice(0, 300) }
+  }
 }
 
 export async function testGitLabConnection(opts: GitLabClientOptions): Promise<GitLabConnectionResult> {

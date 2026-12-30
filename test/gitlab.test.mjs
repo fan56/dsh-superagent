@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -14,6 +15,8 @@ import {
   parseGitLabRemoteUrl,
   pollGitLabRepo,
   readGitLabToken,
+  scanLocalGitDirs,
+  searchGitLabProjects,
   testGitLabConnection,
   tokenFilePath,
   writeGitLabToken,
@@ -128,5 +131,73 @@ test('gitlab REST client tests connection, creates issue, comments, and suppress
     assert.equal(polled.filtered.length, 3) // Issue #11 no label + Issue #12 bot + note #1 bot echo
   } finally {
     await new Promise(resolve => server.close(resolve))
+  }
+})
+
+test('searchGitLabProjects supports empty membership listing and search query', async () => {
+  const seenUrls = []
+  const server = http.createServer((req, res) => {
+    seenUrls.push(req.url)
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify([
+      {
+        id: 101,
+        path_with_namespace: 'team-a/alert-service',
+        name: 'alert-service',
+        description: 'Alerting backend',
+        default_branch: 'main',
+        ssh_url_to_repo: 'git@gitlab.local:team-a/alert-service.git',
+        http_url_to_repo: 'https://gitlab.local/team-a/alert-service.git',
+        web_url: 'https://gitlab.local/team-a/alert-service',
+      },
+    ]))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const addr = server.address()
+  const opts = { host: `http://127.0.0.1:${addr.port}`, authMode: 'token', token: 'test-pat' }
+  try {
+    const mine = await searchGitLabProjects(opts, '')
+    assert.equal(mine.length, 1)
+    assert.equal(mine[0].repo, 'team-a/alert-service')
+    assert.ok(seenUrls[0].includes('membership=true'))
+
+    const searched = await searchGitLabProjects(opts, 'alert')
+    assert.equal(searched.length, 1)
+    assert.ok(seenUrls[1].includes('search=alert'))
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+test('scanLocalGitDirs discovers git repos with remotes and completes path prefixes', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'sa-scan-'))
+  try {
+    const repoA = path.join(root, 'alert-service')
+    const plainB = path.join(root, 'alpha-notes')
+    const hiddenC = path.join(root, '.hidden-dir')
+    mkdirSync(repoA, { recursive: true })
+    mkdirSync(plainB, { recursive: true })
+    mkdirSync(hiddenC, { recursive: true })
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoA })
+    execFileSync('git', ['remote', 'add', 'origin', 'git@gitlab.corp.internal:team-a/alert-service.git'], { cwd: repoA })
+
+    const all = await scanLocalGitDirs({ roots: [root], hostFilter: 'https://gitlab.corp.internal' })
+    assert.equal(all.length, 2)
+    assert.equal(all[0].localPath, path.resolve(repoA))
+    assert.equal(all[0].isGit, true)
+    assert.equal(all[0].repo, 'team-a/alert-service')
+    assert.equal(all[0].host, 'gitlab.corp.internal')
+    assert.equal(all[1].localPath, path.resolve(plainB))
+    assert.equal(all[1].isGit, false)
+
+    const byPrefix = await scanLocalGitDirs({ roots: [], query: path.join(root, 'al') })
+    assert.equal(byPrefix.length, 2)
+    assert.equal(byPrefix[0].repo, 'team-a/alert-service')
+
+    const byText = await scanLocalGitDirs({ roots: [root], query: 'team-a/alert' })
+    assert.equal(byText.length, 1)
+    assert.equal(byText[0].name, 'alert-service')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })

@@ -395,6 +395,28 @@ void (function dshSuperAgentClient() {
     .sa-table { width: 100%; border-collapse: collapse; font-size: 12px; }
     .sa-table th, .sa-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--sa-border-l4); }
     .sa-table th { color: var(--sa-muted); font-weight: 500; }
+
+    /* Downward searchable combobox popover for GitLab repo mapping */
+    .sa-combo-wrap { position: relative; }
+    .sa-combo-pop {
+      position: absolute; top: calc(100% + 4px); left: 0; min-width: 340px; max-width: min(520px, 86vw);
+      max-height: 290px; overflow-y: auto; background: var(--sa-elevated); border: 1px solid var(--sa-border);
+      border-radius: 11px; box-shadow: var(--sa-shadow-pop); padding: 6px; z-index: 95;
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .sa-combo-head {
+      font-size: 10.5px; color: var(--sa-muted); padding: 4px 8px 2px; font-weight: 500;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .sa-combo-item {
+      border: none; background: transparent; color: var(--sa-fg); text-align: left;
+      padding: 7px 9px; border-radius: 8px; cursor: pointer; width: 100%;
+      display: flex; flex-direction: column; gap: 2px; font-family: inherit; font-size: 12px;
+    }
+    .sa-combo-item:hover { background: var(--sa-surface-hover); }
+    .sa-combo-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .sa-combo-meta { font-size: 11px; color: var(--sa-muted); word-break: break-all; }
+    .sa-combo-empty { padding: 10px 8px; font-size: 11.5px; color: var(--sa-muted); }
   `
 
   function injectStyles(): void {
@@ -502,12 +524,29 @@ void (function dshSuperAgentClient() {
         const [newRepoPath, setNewRepoPath] = useState('')
         const [newRepoLocal, setNewRepoLocal] = useState('')
         const [newRepoLabels, setNewRepoLabels] = useState('')
+        const [remoteResults, setRemoteResults] = useState([] as any[])
+        const [remoteLocalFallback, setRemoteLocalFallback] = useState([] as any[])
+        const [remoteLoading, setRemoteLoading] = useState(false)
+        const [remoteOpen, setRemoteOpen] = useState(false)
+        const [remoteHint, setRemoteHint] = useState('')
+        const [localResults, setLocalResults] = useState([] as any[])
+        const [localLoading, setLocalLoading] = useState(false)
+        const [localOpen, setLocalOpen] = useState(false)
+        const [selectedCloneUrl, setSelectedCloneUrl] = useState('')
+        const [selectedRemoteUncloned, setSelectedRemoteUncloned] = useState(false)
+        const [cloningRepo, setCloningRepo] = useState(false)
+        const [discoveredBatch, setDiscoveredBatch] = useState([] as any[])
+        const [scanningBatch, setScanningBatch] = useState(false)
         const [draftSettings, setDraftSettings] = useState(null as any)
         const [filteredOpen, setFilteredOpen] = useState(false)
 
         const textareaRef = useRef(null as any)
         const toastTimerRef = useRef(null as any)
         const lastCompletionIdRef = useRef('')
+        const remoteTimerRef = useRef(null as any)
+        const localTimerRef = useRef(null as any)
+        const remoteSeqRef = useRef(0)
+        const localSeqRef = useRef(0)
 
         const showToast = useCallback((msg: string) => {
           setToast(msg)
@@ -547,8 +586,64 @@ void (function dshSuperAgentClient() {
           injectStyles()
           void refresh()
           const timer = setInterval(() => { void refresh() }, 5000)
-          return () => clearInterval(timer)
+          return () => {
+            clearInterval(timer)
+            if (remoteTimerRef.current) clearTimeout(remoteTimerRef.current)
+            if (localTimerRef.current) clearTimeout(localTimerRef.current)
+          }
         }, [refresh])
+
+        const runRemoteSearch = useCallback(async (query: string) => {
+          const seq = ++remoteSeqRef.current
+          setRemoteLoading(true)
+          try {
+            const [remRes, locRes] = await Promise.all([
+              callRpc(connection, 'gitlab/projects/search', { query }).catch((err: any) => ({ projects: [], error: err instanceof Error ? err.message : String(err) })),
+              callRpc(connection, 'gitlab/local/search', { query }).catch(() => ({ dirs: [] })),
+            ])
+            if (seq !== remoteSeqRef.current) return
+            const projects = Array.isArray(remRes?.projects) ? remRes.projects : []
+            const seenRepos = new Set(projects.map((p: any) => String(p.repo ?? '').toLowerCase()))
+            const fallback = (Array.isArray(locRes?.dirs) ? locRes.dirs : []).filter((d: any) =>
+              d.isGit && d.repo && !seenRepos.has(String(d.repo).toLowerCase()),
+            )
+            setRemoteResults(projects)
+            setRemoteLocalFallback(fallback)
+            setRemoteHint(remRes?.error || '')
+          } finally {
+            if (seq === remoteSeqRef.current) setRemoteLoading(false)
+          }
+        }, [connection])
+
+        const scheduleRemoteSearch = useCallback((query: string, immediate = false) => {
+          if (remoteTimerRef.current) clearTimeout(remoteTimerRef.current)
+          if (immediate) {
+            void runRemoteSearch(query)
+          } else {
+            remoteTimerRef.current = setTimeout(() => { void runRemoteSearch(query) }, 250)
+          }
+        }, [runRemoteSearch])
+
+        const runLocalSearch = useCallback(async (query: string) => {
+          const seq = ++localSeqRef.current
+          setLocalLoading(true)
+          try {
+            const res = await callRpc(connection, 'gitlab/local/search', { query }).catch(() => ({ dirs: [] }))
+            if (seq !== localSeqRef.current) return
+            setLocalResults(Array.isArray(res?.dirs) ? res.dirs : [])
+          } finally {
+            if (seq === localSeqRef.current) setLocalLoading(false)
+          }
+        }, [connection])
+
+        const scheduleLocalSearch = useCallback((query: string, immediate = false) => {
+          if (localTimerRef.current) clearTimeout(localTimerRef.current)
+          if (immediate) {
+            void runLocalSearch(query)
+          } else {
+            localTimerRef.current = setTimeout(() => { void runLocalSearch(query) }, 200)
+          }
+        }, [runLocalSearch])
 
         const runRpc = useCallback(async (endpoint: string, payload: unknown, okMsg?: string) => {
           setBusy(true)
@@ -1532,20 +1627,240 @@ void (function dshSuperAgentClient() {
                 h('input', { className: 'sa-input', style: { width: 220 }, value: d.gitlabIssueLabels || 'superagent', onChange: (e: any) => setField('gitlabIssueLabels', e.target.value) }),
               ),
               h('div', { className: 'sa-field sa-field-stack' },
-                h('div', { className: 'sa-field-label' }, '手动添加监控仓库（group/repo ↔ 本地目录）'),
-                h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-                  h('input', { className: 'sa-input', style: { width: 190 }, placeholder: 'team-a/my-service', value: newRepoPath, onChange: (e: any) => setNewRepoPath(e.target.value) }),
-                  h('input', { className: 'sa-input', style: { width: 230 }, placeholder: '/path/to/local/repo', value: newRepoLocal, onChange: (e: any) => setNewRepoLocal(e.target.value) }),
+                h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' } },
+                  h('div', { className: 'sa-field-info' },
+                    h('div', { className: 'sa-field-label' }, '添加与管理监控仓库（group/repo ↔ 本地目录）'),
+                    h('div', { className: 'sa-field-hint' }, '聚焦输入框即可搜索远端 GitLab 项目或本地 Git 仓库（支持 ~/ 路径补全与双向自动填充）。'),
+                  ),
+                  h('button', {
+                    type: 'button', className: 'sa-btn sa-btn-sm', disabled: scanningBatch || busy,
+                    onClick: async () => {
+                      setScanningBatch(true)
+                      try {
+                        const res = await runRpc('gitlab/repo/discover', {})
+                        const existingKeys = new Set(gitlabRepos.map((r: any) => String(r.repo ?? '').toLowerCase()))
+                        const unadded = (res?.discovered ?? []).filter((item: any) => !existingKeys.has(String(item.repo ?? '').toLowerCase()))
+                        setDiscoveredBatch(unadded)
+                        showToast(unadded.length > 0 ? `发现 ${unadded.length} 个未添加的本地 Git 仓库` : '未发现新的本地 Git 仓库')
+                      } finally {
+                        setScanningBatch(false)
+                      }
+                    },
+                  }, scanningBatch ? '扫描中…' : '扫描本地 Git 仓库'),
+                ),
+
+                h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+                  h('div', { className: 'sa-combo-wrap', onClick: (e: any) => e.stopPropagation() },
+                    h('input', {
+                      className: 'sa-input', style: { width: 255 },
+                      placeholder: '搜索或输入 group/repo（聚焦自动列出项目）',
+                      value: newRepoPath,
+                      onFocus: () => { setRemoteOpen(true); setLocalOpen(false); scheduleRemoteSearch(newRepoPath, true) },
+                      onChange: (e: any) => {
+                        const v = e.target.value
+                        setNewRepoPath(v)
+                        setSelectedCloneUrl('')
+                        setSelectedRemoteUncloned(false)
+                        setRemoteOpen(true)
+                        setLocalOpen(false)
+                        scheduleRemoteSearch(v, false)
+                      },
+                    }),
+                    remoteOpen ? h('div', { className: 'sa-combo-pop' },
+                      remoteLoading ? h('div', { className: 'sa-combo-empty' }, '正在搜索 GitLab 项目与本地仓库…') : null,
+                      remoteHint ? h('div', { className: 'sa-combo-head', style: { color: 'var(--sa-warn-fg)' } }, remoteHint) : null,
+                      remoteResults.length > 0 ? h('div', { className: 'sa-combo-head' }, h('span', null, `GitLab 远端项目（${remoteResults.length}）`)) : null,
+                      ...remoteResults.map((p: any) => h('button', {
+                        key: `gl:${p.repo}`, type: 'button', className: 'sa-combo-item',
+                        onClick: () => {
+                          setNewRepoPath(p.repo)
+                          setRemoteOpen(false)
+                          if (p.matchedLocalPath) {
+                            setNewRepoLocal(p.matchedLocalPath)
+                            setSelectedCloneUrl('')
+                            setSelectedRemoteUncloned(false)
+                            showToast(`已自动匹配本地目录：${p.matchedLocalPath}`)
+                          } else {
+                            const slug = String(p.repo).split('/').pop() || p.name || 'repo'
+                            const baseRoot = (d.newProjectRoot || settings.newProjectRoot || '~/workspace').replace(/\/+$/, '')
+                            setNewRepoLocal((prev: string) => prev.trim() ? prev : `${baseRoot}/${slug}`)
+                            setSelectedCloneUrl(p.sshUrl || p.httpUrl || '')
+                            setSelectedRemoteUncloned(true)
+                          }
+                        },
+                      },
+                        h('div', { className: 'sa-combo-item-top' },
+                          h('span', { className: 'sa-mono', style: { fontWeight: 600 } }, p.repo),
+                          p.matchedLocalPath
+                            ? h('span', { className: 'sa-tag ok' }, '已匹配本地')
+                            : h('span', { className: 'sa-tag warn' }, '远端未克隆'),
+                        ),
+                        h('div', { className: 'sa-combo-meta' },
+                          p.matchedLocalPath ? p.matchedLocalPath : (p.description || `默认分支：${p.defaultBranch || 'main'}`),
+                        ),
+                      )),
+                      remoteLocalFallback.length > 0 ? h('div', { className: 'sa-combo-head' }, h('span', null, `本地已存在 Git 仓库（${remoteLocalFallback.length}）`)) : null,
+                      ...remoteLocalFallback.map((loc: any) => h('button', {
+                        key: `loc:${loc.localPath}`, type: 'button', className: 'sa-combo-item',
+                        onClick: () => {
+                          setNewRepoPath(loc.repo)
+                          setNewRepoLocal(loc.localPath)
+                          setSelectedCloneUrl('')
+                          setSelectedRemoteUncloned(false)
+                          setRemoteOpen(false)
+                        },
+                      },
+                        h('div', { className: 'sa-combo-item-top' },
+                          h('span', { className: 'sa-mono', style: { fontWeight: 600 } }, loc.repo),
+                          h('span', { className: 'sa-tag ok' }, '已匹配本地'),
+                        ),
+                        h('div', { className: 'sa-combo-meta sa-mono' }, `${loc.localPath}${loc.branch ? ` · ${loc.branch}` : ''}`),
+                      )),
+                      !remoteLoading && remoteResults.length === 0 && remoteLocalFallback.length === 0
+                        ? h('div', { className: 'sa-combo-empty' }, '未找到匹配项，可直接输入 group/repo 手动添加。')
+                        : null,
+                    ) : null,
+                  ),
+
+                  h('div', { className: 'sa-combo-wrap', onClick: (e: any) => e.stopPropagation() },
+                    h('input', {
+                      className: 'sa-input', style: { width: 255 },
+                      placeholder: '搜索本地 Git 仓库或输入 ~/ 路径补全',
+                      value: newRepoLocal,
+                      onFocus: () => { setLocalOpen(true); setRemoteOpen(false); scheduleLocalSearch(newRepoLocal, true) },
+                      onChange: (e: any) => {
+                        const v = e.target.value
+                        setNewRepoLocal(v)
+                        setLocalOpen(true)
+                        setRemoteOpen(false)
+                        scheduleLocalSearch(v, false)
+                      },
+                    }),
+                    localOpen ? h('div', { className: 'sa-combo-pop' },
+                      localLoading ? h('div', { className: 'sa-combo-empty' }, '正在扫描本地目录…') : null,
+                      localResults.length > 0 ? h('div', { className: 'sa-combo-head' }, h('span', null, `本地候选（${localResults.length}）`)) : null,
+                      ...localResults.map((item: any) => h('button', {
+                        key: item.localPath, type: 'button', className: 'sa-combo-item',
+                        onClick: () => {
+                          setNewRepoLocal(item.localPath)
+                          if (!newRepoPath.trim() && item.repo) {
+                            setNewRepoPath(item.repo)
+                            setSelectedCloneUrl('')
+                            setSelectedRemoteUncloned(false)
+                          }
+                          setLocalOpen(false)
+                        },
+                      },
+                        h('div', { className: 'sa-combo-item-top' },
+                          h('span', { className: 'sa-mono', style: { fontWeight: 600 } }, item.name),
+                          item.isGit
+                            ? h('span', { className: 'sa-tag accent' }, item.branch ? `git · ${item.branch}` : 'git')
+                            : h('span', { className: 'sa-tag' }, '目录'),
+                        ),
+                        h('div', { className: 'sa-combo-meta sa-mono' }, item.localPath),
+                        item.repo ? h('div', { className: 'sa-combo-meta' }, `origin: ${item.repo}${item.host ? ` (${item.host})` : ''}`) : null,
+                      )),
+                      !localLoading && localResults.length === 0
+                        ? h('div', { className: 'sa-combo-empty' }, '未找到匹配目录，可继续输入完整路径。')
+                        : null,
+                    ) : null,
+                  ),
+
                   h('input', { className: 'sa-input', style: { width: 130 }, placeholder: 'label 覆盖(可选)', value: newRepoLabels, onChange: (e: any) => setNewRepoLabels(e.target.value) }),
+                  selectedRemoteUncloned && newRepoPath.trim() ? h('button', {
+                    type: 'button', className: 'sa-btn sa-btn-sm', disabled: cloningRepo || busy,
+                    onClick: async () => {
+                      setCloningRepo(true)
+                      try {
+                        const res = await runRpc('gitlab/repo/clone', {
+                          repo: newRepoPath.trim(),
+                          targetDir: newRepoLocal.trim() || undefined,
+                          cloneUrl: selectedCloneUrl || undefined,
+                        })
+                        const r = res?.result
+                        if (r?.ok) {
+                          setNewRepoLocal(r.localPath)
+                          setSelectedRemoteUncloned(false)
+                          setSelectedCloneUrl('')
+                          showToast(r.skipped ? `本地已存在仓库：${r.localPath}` : `已克隆到本地：${r.localPath}`)
+                        } else if (r?.error) {
+                          showToast(`克隆失败：${r.error}`)
+                        }
+                      } finally {
+                        setCloningRepo(false)
+                      }
+                    },
+                  }, cloningRepo ? '克隆中…' : '克隆到本地') : null,
                   h('button', {
                     type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
                     onClick: async () => {
                       if (!newRepoPath.trim()) return
                       await runRpc('gitlab/repo/upsert', { repo: newRepoPath.trim(), localPath: newRepoLocal.trim(), labelOverride: newRepoLabels.trim() }, '已添加 GitLab 仓库')
-                      setNewRepoPath(''); setNewRepoLocal(''); setNewRepoLabels('')
+                      setNewRepoPath(''); setNewRepoLocal(''); setNewRepoLabels(''); setSelectedCloneUrl(''); setSelectedRemoteUncloned(false)
+                      setRemoteOpen(false); setLocalOpen(false)
                     },
                   }, '添加'),
                 ),
+
+                discoveredBatch.length > 0 ? h('div', { className: 'sa-sublist', style: { marginLeft: 0, paddingLeft: 10 } },
+                  h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' } },
+                    h('span', { className: 'sa-section-sub' }, `扫描到 ${discoveredBatch.length} 个未添加仓库：`),
+                    h('div', { className: 'sa-row-actions' },
+                      h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', disabled: busy,
+                        onClick: async () => {
+                          for (const item of discoveredBatch) {
+                            await runRpc('gitlab/repo/upsert', { repo: item.repo, localPath: item.localPath, branch: item.branch })
+                          }
+                          showToast(`已批量添加 ${discoveredBatch.length} 个仓库`)
+                          setDiscoveredBatch([])
+                        },
+                      }, '全部添加'),
+                      h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => setDiscoveredBatch([]) }, '收起'),
+                    ),
+                  ),
+                  ...discoveredBatch.slice(0, 20).map((item: any) => h('div', { key: `${item.host}/${item.repo}`, className: 'sa-row', style: { padding: '7px 10px' } },
+                    h('div', { className: 'sa-row-body' },
+                      h('div', { className: 'sa-row-title-line' },
+                        h('span', { className: 'sa-row-title sa-mono' }, item.repo),
+                        h('span', { className: 'sa-tag mono' }, item.branch || 'main'),
+                      ),
+                      h('div', { className: 'sa-row-meta sa-mono' }, `${item.localPath}${item.host ? ` · ${item.host}` : ''}`),
+                    ),
+                    h('button', {
+                      type: 'button', className: 'sa-btn sa-btn-sm', disabled: busy,
+                      onClick: async () => {
+                        await runRpc('gitlab/repo/upsert', { repo: item.repo, localPath: item.localPath, branch: item.branch }, `已添加 ${item.repo}`)
+                        setDiscoveredBatch((prev: any[]) => prev.filter(x => x.repo !== item.repo))
+                      },
+                    }, '+ 添加'),
+                  )),
+                ) : null,
+
+                gitlabRepos.length > 0 ? h('table', { className: 'sa-table', style: { marginTop: 6 } },
+                  h('thead', null, h('tr', null,
+                    h('th', null, '状态'),
+                    h('th', null, '仓库 (group/repo)'),
+                    h('th', null, '本地目录'),
+                    h('th', null, 'Label'),
+                    h('th', null, '操作'),
+                  )),
+                  h('tbody', null, ...gitlabRepos.map((r: any) => h('tr', { key: r.repo },
+                    h('td', null,
+                      h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
+                        h('span', { className: `sa-dot inline ${!r.enabled ? '' : (r.status === 'healthy' ? 'ok' : 'warn')}` }),
+                        h('span', { style: { fontSize: 11.5 } }, !r.enabled ? '暂停' : (r.status === 'healthy' ? '正常' : '异常')),
+                      ),
+                    ),
+                    h('td', { className: 'sa-mono' }, r.repo),
+                    h('td', { className: 'sa-mono', style: { fontSize: 11.5, color: 'var(--sa-fg-2)', wordBreak: 'break-all' } }, r.localPath || '—'),
+                    h('td', null, h('span', { className: 'sa-tag mono' }, r.labelOverride || settings.gitlabIssueLabels || 'superagent')),
+                    h('td', null, h('div', { className: 'sa-row-actions' },
+                      h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('gitlab/repo/toggle', { repo: r.repo }) }, r.enabled ? '暂停' : '恢复'),
+                      h('button', { type: 'button', className: 'sa-btn sa-btn-danger sa-btn-sm', onClick: () => void runRpc('gitlab/repo/remove', { repo: r.repo }, `已移除 ${r.repo}`) }, '移除'),
+                    )),
+                  ))),
+                ) : h('div', { className: 'sa-quiet', style: { paddingLeft: 0 } }, '尚未添加监控仓库。可使用上方搜索栏或点击“扫描本地 Git 仓库”一键发现。'),
               ),
             ) : null,
 
@@ -1703,7 +2018,7 @@ void (function dshSuperAgentClient() {
 
         const loadPct = Math.min(100, Math.round((activeSlots / Math.max(1, maxSlots)) * 100))
 
-        return h('div', { className: 'sa-root', onClick: () => { if (modelPicker) setModelPicker(''); if (repoPickerOpen) setRepoPickerOpen(false) } },
+        return h('div', { className: 'sa-root', onClick: () => { if (modelPicker) setModelPicker(''); if (repoPickerOpen) setRepoPickerOpen(false); if (remoteOpen) setRemoteOpen(false); if (localOpen) setLocalOpen(false) } },
           h('header', { className: 'sa-topbar' },
             h('div', { className: 'sa-topbar-left' },
               h('div', { className: 'sa-brand' }, SuperAgentIcon(), PANEL_LABEL),

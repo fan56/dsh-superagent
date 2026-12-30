@@ -37,6 +37,9 @@ export const API_ENDPOINTS = [
   'gitlab/repo/toggle',
   'gitlab/repo/remove',
   'gitlab/repo/discover',
+  'gitlab/projects/search',
+  'gitlab/local/search',
+  'gitlab/repo/clone',
   'gitlab/poll',
   'track/read',
   'metrics',
@@ -175,6 +178,26 @@ export async function dispatchRpc(
     case 'gitlab/repo/discover': {
       const discovered = await runtime.discoverGitLabRepos()
       return { discovered, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'gitlab/projects/search': {
+      const query = typeof body.query === 'string' ? body.query : ''
+      return await runtime.searchGitLabRemoteProjects(query)
+    }
+
+    case 'gitlab/local/search': {
+      const query = typeof body.query === 'string' ? body.query : ''
+      const dirs = await runtime.searchLocalRepoDirs(query)
+      return { dirs }
+    }
+
+    case 'gitlab/repo/clone': {
+      const repo = typeof body.repo === 'string' ? body.repo.trim() : ''
+      const targetDir = typeof body.targetDir === 'string' && body.targetDir.trim() ? body.targetDir.trim() : undefined
+      const cloneUrl = typeof body.cloneUrl === 'string' && body.cloneUrl.trim() ? body.cloneUrl.trim() : undefined
+      if (!repo) throw new Error('repo is required')
+      const result = await runtime.cloneGitLabRepoLocal({ repo, targetDir, cloneUrl })
+      return { result }
     }
 
     case 'gitlab/poll': {
