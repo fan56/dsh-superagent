@@ -1,6 +1,6 @@
 {
   "name": "@aiwayds/dsh-superagent",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Single-entry multi-workspace SuperAgent dashboard for DeepSeek Harness Desktop — card router, Orchestrator workers, durable ask_user queue, optional Decision layer, and telemetry.",
   "type": "module",
   "main": "lib/index.js",
@@ -54,6 +54,7 @@
     "lib",
     "!lib/test",
     "locale/*.json",
+    "skills/*.md",
     "detail",
     "cordis.patch.yml",
     "icon.svg",

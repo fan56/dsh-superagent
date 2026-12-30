@@ -1,0 +1,526 @@
+/**
+ * Full Markdown session reports, soft-gate Proof-It-Works discovery/parsing,
+ * safe artifact reading, and talk-like-human Track summary synthesis.
+ */
+
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type {
+  LocalTrackRecord,
+  ManagedSession,
+  ProofArtifactRef,
+  ProofReportSummary,
+  ProofVerdict,
+  SessionAcceptanceReport,
+} from './types.ts'
+
+const MAX_REPORT_CHARS = 200_000
+const MAX_PROOF_TEXT_BYTES = 120 * 1024
+const MAX_PROOF_IMAGE_BYTES = 4 * 1024 * 1024
+
+const FALLBACK_TALK_LIKE_HUMAN = [
+  '第一句说结论或结果。',
+  '删掉开场白、收尾话和空泛总结。',
+  '一句话只说一件事，用主动句。',
+  '空词换成具体事实和数字。',
+  '不加装饰性 emoji，不替原文编造原因或结论。',
+  '代码、命令、路径、日志和报错原文逐字保留。',
+  '保留风险提示、限制条件和未决问题。',
+].join('\n')
+
+const IMAGE_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+}
+
+function writeAtomic(filePath: string, content: string): void {
+  mkdirSync(path.dirname(filePath), { recursive: true })
+  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`
+  writeFileSync(tmp, content, 'utf8')
+  renameSync(tmp, filePath)
+}
+
+/** Redact obvious secret tokens while preserving newlines, tables, and code blocks. */
+export function redactMarkdownSecrets(markdown: string, maxChars = MAX_REPORT_CHARS): string {
+  const redacted = String(markdown ?? '')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]')
+    .replace(/\b(glpat|ghp|gho|ghs|npm|sk|xoxb|xoxp|AIza)[_-]?[A-Za-z0-9_-]{12,}\b/g, '$1-[REDACTED]')
+    .replace(/((?:token|api[_-]?key|password|secret)\s*[:=]\s*['"]?)[^\s'",;]{8,}/gi, '$1[REDACTED]')
+  return redacted.length > maxChars
+    ? `${redacted.slice(0, maxChars)}\n\n_(报告过长，已截取前 ${maxChars} 字符)_`
+    : redacted
+}
+
+/** Load the bundled `skills/talk-like-human.md` instructions with YAML frontmatter stripped. */
+export function loadTalkLikeHumanSkill(): string {
+  try {
+    const skillPath = fileURLToPath(new URL('../skills/talk-like-human.md', import.meta.url))
+    if (!existsSync(skillPath)) return FALLBACK_TALK_LIKE_HUMAN
+    const raw = readFileSync(skillPath, 'utf8')
+    const stripped = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim()
+    return stripped || FALLBACK_TALK_LIKE_HUMAN
+  } catch {
+    return FALLBACK_TALK_LIKE_HUMAN
+  }
+}
+
+export function getSessionReportPath(stateDir: string, ticketKey: string): string {
+  const safe = String(ticketKey || 'session')
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .replace(/-+/g, '-')
+    .slice(0, 48) || 'session'
+  return path.join(stateDir, 'reports', `${safe}.md`)
+}
+
+export function writeSessionReport(stateDir: string, ticketKey: string, markdown: string): string {
+  const filePath = getSessionReportPath(stateDir, ticketKey)
+  const content = redactMarkdownSecrets(markdown)
+  writeAtomic(filePath, content)
+  return filePath
+}
+
+export function readSessionReportFile(reportFile?: string): string | undefined {
+  if (!reportFile) return undefined
+  try {
+    if (!existsSync(reportFile)) return undefined
+    return readFileSync(reportFile, 'utf8')
+  } catch {
+    return undefined
+  }
+}
+
+function classifyArtifactKind(name: string): ProofArtifactRef['kind'] {
+  const lower = name.toLowerCase()
+  if (lower === 'report.md') return 'report'
+  const ext = path.extname(lower)
+  if (ext in IMAGE_MIME) return 'image'
+  if (ext === '.log' || ext === '.txt' || ext === '.json' || ext === '.md' || ext === '.csv' || ext === '.out') return 'log'
+  return 'other'
+}
+
+export function parseProofReportMarkdown(
+  content: string,
+  dir: string,
+  reportPath: string,
+  artifacts: ProofArtifactRef[],
+  updatedAt: number,
+): ProofReportSummary {
+  const taskName = path.basename(dir)
+  const gateMatch = content.match(/\bGate:\s*([A-Z][A-Z _-]*?)(?:\s*\||\r?\n|$)/i)
+  const resultMatch = content.match(/\bResult:\s*([A-Z][A-Z _-]*?)(?:\s*\||\r?\n|$)/i)
+  const profileMatch = content.match(/\bProfile:\s*([A-Z0-9+, /_-]+?)(?:\s*\||\r?\n|$)/i)
+  const refMatch = content.match(/\bChange ref:\s*([^\s|\r\n]+)/i)
+
+  const gate = gateMatch?.[1]?.trim().toUpperCase()
+  const result = resultMatch?.[1]?.trim().toUpperCase()
+  const profile = profileMatch?.[1]?.trim()
+  const changeRef = refMatch?.[1]?.trim()
+
+  let assertionsTotal: number | undefined
+  let assertionsPassed: number | undefined
+  let assertionsFailed: number | undefined
+  let assertionsPendingUser: number | undefined
+
+  const totalMatch = content.match(/Assertion total\s+N:\s*(\d+)/i)
+  if (totalMatch) assertionsTotal = Number(totalMatch[1])
+
+  const statusLineMatch = content.match(/Assertion status:\s*(.+)/i)
+  if (statusLineMatch) {
+    const parts = statusLineMatch[1].split('|').map(s => s.trim()).filter(Boolean)
+    let passed = 0
+    let failed = 0
+    let pending = 0
+    for (const part of parts) {
+      const m = part.match(/:\s*([A-Z _-]+)$/i)
+      if (!m) continue
+      const st = m[1].trim().toUpperCase()
+      if (st === 'PASS' || st === 'PASS-BY-USER') passed++
+      else if (st === 'USER-JUDGMENT') pending++
+      else if (st === 'FAIL' || st === 'NOT RUN' || st === 'BLOCKED' || st === 'UNAVAILABLE') failed++
+    }
+    if (passed + failed + pending > 0) {
+      assertionsPassed = passed
+      assertionsFailed = failed
+      assertionsPendingUser = pending
+      assertionsTotal ??= passed + failed + pending
+    }
+  }
+
+  return {
+    dir,
+    reportPath,
+    taskName,
+    ...(gate ? { gate } : {}),
+    ...(result ? { result } : {}),
+    ...(profile ? { profile } : {}),
+    ...(changeRef ? { changeRef } : {}),
+    ...(assertionsTotal !== undefined ? { assertionsTotal } : {}),
+    ...(assertionsPassed !== undefined ? { assertionsPassed } : {}),
+    ...(assertionsFailed !== undefined ? { assertionsFailed } : {}),
+    ...(assertionsPendingUser !== undefined ? { assertionsPendingUser } : {}),
+    artifacts,
+    updatedAt,
+  }
+}
+
+function collectCandidateProofDirs(session: ManagedSession, workspaceCwd?: string): string[] {
+  const out: string[] = []
+  const pushUnique = (p?: string) => {
+    if (!p) return
+    const resolved = path.resolve(p)
+    if (!out.includes(resolved) && existsSync(resolved)) out.push(resolved)
+  }
+  pushUnique(session.worktree?.path ? path.join(session.worktree.path, '.proof') : undefined)
+  pushUnique(workspaceCwd ? path.join(workspaceCwd, '.proof') : undefined)
+  return out
+}
+
+export function getAllowedProofDirsForSession(session: ManagedSession, workspaceCwd?: string): string[] {
+  const dirs = new Set<string>()
+  if (session.acceptance?.proof?.dir) dirs.add(path.resolve(session.acceptance.proof.dir))
+  for (const root of collectCandidateProofDirs(session, workspaceCwd)) {
+    dirs.add(root)
+  }
+  return [...dirs]
+}
+
+export function discoverProofForSession(session: ManagedSession, workspaceCwd?: string): ProofReportSummary | undefined {
+  const proofRoots = collectCandidateProofDirs(session, workspaceCwd)
+  if (proofRoots.length === 0) return undefined
+
+  const ticketLower = (session.ticketKey || '').toLowerCase()
+  const sinceTs = (session.startedAt ?? session.createdAt ?? 0) - 5_000
+  const candidates: Array<{ dir: string; reportPath: string; mtimeMs: number; score: number }> = []
+
+  for (const proofRoot of proofRoots) {
+    let entries: string[] = []
+    try {
+      entries = readdirSync(proofRoot)
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      const subDir = path.join(proofRoot, entry)
+      const reportPath = path.join(subDir, 'report.md')
+      try {
+        if (!statSync(subDir).isDirectory() || !existsSync(reportPath)) continue
+        const st = statSync(reportPath)
+        const nameLower = entry.toLowerCase()
+        const matchesTicket = Boolean(ticketLower && (nameLower.includes(ticketLower) || nameLower.includes(ticketLower.replace('-', ''))))
+        const matchesTime = sinceTs > 0 && st.mtimeMs >= sinceTs
+        if (!matchesTicket && !matchesTime) continue
+        const score = (matchesTicket ? 10 : 0) + (matchesTime ? 2 : 0)
+        candidates.push({ dir: path.resolve(subDir), reportPath: path.resolve(reportPath), mtimeMs: st.mtimeMs, score })
+      } catch {
+        continue
+      }
+    }
+  }
+
+  if (candidates.length === 0) return undefined
+  candidates.sort((a, b) => (b.score - a.score) || (b.mtimeMs - a.mtimeMs))
+  const best = candidates[0]
+
+  let content = ''
+  try {
+    content = readFileSync(best.reportPath, 'utf8')
+  } catch {
+    return undefined
+  }
+
+  const artifacts: ProofArtifactRef[] = []
+  try {
+    for (const name of readdirSync(best.dir).sort()) {
+      const fullPath = path.join(best.dir, name)
+      try {
+        const st = statSync(fullPath)
+        if (!st.isFile()) continue
+        artifacts.push({
+          name,
+          path: path.resolve(fullPath),
+          kind: classifyArtifactKind(name),
+          sizeBytes: st.size,
+        })
+      } catch {
+        continue
+      }
+    }
+  } catch {
+    // Non-fatal; report.md itself is still parsed.
+  }
+
+  return parseProofReportMarkdown(content, best.dir, best.reportPath, artifacts, Math.floor(best.mtimeMs))
+}
+
+export function evaluateSessionAcceptance(
+  session: ManagedSession,
+  markdown: string,
+  workspaceCwd?: string,
+): SessionAcceptanceReport {
+  const now = Date.now()
+  const hasCodeChanges = Boolean(
+    session.worktree
+    && ((session.worktree.unmergedCommits ?? 0) > 0 || (session.worktree.dirtyCount ?? 0) > 0),
+  )
+  const proof = discoverProofForSession(session, workspaceCwd)
+  if (proof) {
+    const verdictToken = (proof.result || proof.gate || '').trim().toUpperCase()
+    if (verdictToken === 'PASS' || verdictToken === 'PASS-BY-USER') {
+      const counts = proof.assertionsTotal !== undefined
+        ? `${proof.assertionsPassed ?? 0}/${proof.assertionsTotal} PASS`
+        : 'Gate PASS'
+      return {
+        verdict: 'pass',
+        verdictLabel: '已自证 PASS',
+        verdictReason: `已找到 Proof 报告（${counts}）`,
+        ...(session.reportFile ? { reportFile: session.reportFile } : {}),
+        hasCodeChanges,
+        proof,
+        evaluatedAt: now,
+      }
+    }
+    if (verdictToken === 'PENDING USER' || verdictToken === 'FAIL-WAIVED') {
+      return {
+        verdict: 'attention',
+        verdictLabel: verdictToken === 'FAIL-WAIVED' ? '已豁免风险' : '待人工拍板',
+        verdictReason: verdictToken === 'FAIL-WAIVED'
+          ? 'Proof 报告标记为 FAIL-WAIVED，请核对已豁免项'
+          : 'Proof 报告存在待你拍板的人工判断项',
+        ...(session.reportFile ? { reportFile: session.reportFile } : {}),
+        hasCodeChanges,
+        proof,
+        evaluatedAt: now,
+      }
+    }
+    if (verdictToken === 'FAIL' || verdictToken === 'BLOCKED' || verdictToken === 'UNAVAILABLE') {
+      return {
+        verdict: 'fail',
+        verdictLabel: '门禁未通过',
+        verdictReason: `Proof 门禁状态为 ${verdictToken}，建议打回补证`,
+        ...(session.reportFile ? { reportFile: session.reportFile } : {}),
+        hasCodeChanges,
+        proof,
+        evaluatedAt: now,
+      }
+    }
+    return {
+      verdict: 'attention',
+      verdictLabel: '含 Proof 报告',
+      verdictReason: '已发现 Proof 报告，未识别到标准 Gate/Result 结论',
+      ...(session.reportFile ? { reportFile: session.reportFile } : {}),
+      hasCodeChanges,
+      proof,
+      evaluatedAt: now,
+    }
+  }
+
+  if (hasCodeChanges) {
+    return {
+      verdict: 'missing',
+      verdictLabel: '缺少 Proof',
+      verdictReason: '检测到代码改动，但未找到 .proof/*/report.md（可打回补证或手动确认）',
+      ...(session.reportFile ? { reportFile: session.reportFile } : {}),
+      hasCodeChanges,
+      evaluatedAt: now,
+    }
+  }
+
+  const text = markdown.trim()
+  if (/🟡|⚠️|⚠|需要关注|存在风险|异常|失败|BLOCKED|FAIL/.test(text)) {
+    return {
+      verdict: 'attention',
+      verdictLabel: '有关注项',
+      verdictReason: '报告包含需关注或风险项，请查阅完整内容后确认',
+      ...(session.reportFile ? { reportFile: session.reportFile } : {}),
+      hasCodeChanges,
+      evaluatedAt: now,
+    }
+  }
+
+  if (text.length >= 120 && (/\|.+\|/.test(text) || /```/.test(text) || /\d+/.test(text))) {
+    return {
+      verdict: 'pass',
+      verdictLabel: '已完成 · 含实测记录',
+      verdictReason: '报告包含完整输出与实测数据',
+      ...(session.reportFile ? { reportFile: session.reportFile } : {}),
+      hasCodeChanges,
+      evaluatedAt: now,
+    }
+  }
+
+  return {
+    verdict: 'attention',
+    verdictLabel: '待核对',
+    verdictReason: '请查阅完整报告后确认是否完成',
+    ...(session.reportFile ? { reportFile: session.reportFile } : {}),
+    hasCodeChanges,
+    evaluatedAt: now,
+  }
+}
+
+export function readProofArtifactFile(
+  allowedProofDirs: string[],
+  targetPath: string,
+): { kind: ProofArtifactRef['kind']; name: string; content?: string; mimeType?: string; dataUrl?: string } {
+  const resolved = path.resolve(targetPath)
+  const allowed = allowedProofDirs.some((rawDir) => {
+    const dir = path.resolve(rawDir)
+    return resolved === dir || resolved.startsWith(dir + path.sep)
+  })
+  if (!allowed) {
+    throw new Error('Access denied: file is outside allowed .proof/ directories')
+  }
+  if (!existsSync(resolved)) {
+    throw new Error(`Artifact not found: ${path.basename(resolved)}`)
+  }
+  const st = statSync(resolved)
+  if (!st.isFile()) {
+    throw new Error('Artifact path is not a regular file')
+  }
+  const name = path.basename(resolved)
+  const ext = path.extname(name).toLowerCase()
+  const kind = classifyArtifactKind(name)
+
+  if (ext in IMAGE_MIME) {
+    if (st.size > MAX_PROOF_IMAGE_BYTES) {
+      throw new Error(`Image too large (${Math.round(st.size / 1024)} KB, limit 4 MB)`)
+    }
+    const buf = readFileSync(resolved)
+    const mimeType = IMAGE_MIME[ext]
+    return { kind: 'image', name, mimeType, dataUrl: `data:${mimeType};base64,${buf.toString('base64')}` }
+  }
+
+  const rawBuf = readFileSync(resolved)
+  const slice = rawBuf.length > MAX_PROOF_TEXT_BYTES ? rawBuf.subarray(0, MAX_PROOF_TEXT_BYTES) : rawBuf
+  let content = redactMarkdownSecrets(slice.toString('utf8'), MAX_PROOF_TEXT_BYTES)
+  if (rawBuf.length > MAX_PROOF_TEXT_BYTES) {
+    content += `\n\n_(文件共 ${Math.round(rawBuf.length / 1024)} KB，已截取前 120 KB)_`
+  }
+  return { kind, name, content }
+}
+
+export interface TrackSubReportInput {
+  session: ManagedSession
+  repo: string
+  markdown: string
+  acceptance: SessionAcceptanceReport
+}
+
+export function deriveOverallVerdict(items: TrackSubReportInput[]): ProofVerdict {
+  if (items.some(it => it.acceptance.verdict === 'fail')) return 'fail'
+  if (items.some(it => it.acceptance.verdict === 'missing')) return 'missing'
+  if (items.some(it => it.acceptance.verdict === 'attention')) return 'attention'
+  return 'pass'
+}
+
+export function buildDeterministicTrackSummary(
+  track: LocalTrackRecord,
+  items: TrackSubReportInput[],
+): { markdown: string; verdict: ProofVerdict } {
+  const verdict = deriveOverallVerdict(items)
+  const counts = {
+    pass: items.filter(it => it.acceptance.verdict === 'pass').length,
+    attention: items.filter(it => it.acceptance.verdict === 'attention').length,
+    missing: items.filter(it => it.acceptance.verdict === 'missing').length,
+    fail: items.filter(it => it.acceptance.verdict === 'fail').length,
+  }
+  const lead = `${track.id} 共 ${items.length} 个子任务：${counts.pass} 个通过，${counts.attention} 个需关注，${counts.missing} 个缺 Proof，${counts.fail} 个未通过。`
+  const lines: string[] = [
+    `## 结论`,
+    '',
+    lead,
+    '',
+    '## 各任务状态',
+    '',
+    '| 任务 | 仓库 | 验收状态 | Proof | 摘要 |',
+    '|---|---|---|---|---|',
+  ]
+
+  for (const it of items) {
+    const proofCell = it.acceptance.proof ? `[查看 Proof](proof://${it.session.id})` : '—'
+    const shortSum = (it.session.lastSummary || it.acceptance.verdictReason || '—')
+      .replace(/\|/g, '\\|')
+      .replace(/\s+/g, ' ')
+      .slice(0, 80)
+    lines.push(`| [${it.session.ticketKey}](session://${it.session.id}) | ${it.repo} | ${it.acceptance.verdictLabel} | ${proofCell} | ${shortSum} |`)
+  }
+
+  const flagged = items.filter(it => it.acceptance.verdict !== 'pass')
+  if (flagged.length > 0) {
+    lines.push('', '## 需要关注或补证', '')
+    for (const it of flagged) {
+      lines.push(`- ${it.session.ticketKey}（${it.repo}）：${it.acceptance.verdictReason}`)
+    }
+  }
+
+  return { markdown: lines.join('\n'), verdict }
+}
+
+export async function synthesizeTrackSummaryWithLlm(params: {
+  track: LocalTrackRecord
+  items: TrackSubReportInput[]
+  callLlm: (prompt: string) => Promise<{ text: string; model: string } | undefined>
+}): Promise<{ markdown: string; verdict: ProofVerdict; model: string; summaryFile: string }> {
+  const { track, items, callLlm } = params
+  const verdict = deriveOverallVerdict(items)
+  const fallback = buildDeterministicTrackSummary(track, items)
+  const skillRules = loadTalkLikeHumanSkill()
+
+  const subBlocks = items.map((it) => {
+    const proofLink = it.acceptance.proof
+      ? `[查看 Proof](proof://${it.session.id})`
+      : '无'
+    const reportBody = redactMarkdownSecrets(it.markdown || it.session.lastSummary || '（无内容）', 2800)
+    return [
+      `### ${it.session.ticketKey} — ${it.repo}`,
+      `- sessionLink: [${it.session.ticketKey}](session://${it.session.id})`,
+      `- 状态: ${it.acceptance.verdictLabel}（${it.acceptance.verdict}）`,
+      `- Proof 链接: ${proofLink}`,
+      `- 报告内容:`,
+      reportBody,
+    ].join('\n')
+  }).join('\n\n---\n\n')
+
+  const prompt = [
+    '你是 SuperAgent 的验收总结助手。请把下面跨仓 Track 的全部子任务报告汇总成一份给人看的中文验收报告。',
+    '',
+    '写作风格必须严格遵守以下 talk-like-human 规则：',
+    skillRules,
+    '',
+    '输出结构要求：',
+    '1. 第一句直接给结论：整体能不能算完成、几个正常、几个有问题或缺 Proof。',
+    '2. 输出一个 Markdown 表格「各任务状态」，列为：任务 | 仓库 | 验收状态 | Proof | 结论。',
+    '   - 任务列使用提供的 sessionLink（例如 `[T-12](session://...)`）。',
+    '   - 有 Proof 链接的子任务必须原样保留 `[查看 Proof](proof://<sessionId>)`；没有的写 `—`。',
+    '3. 如有异常、风险、关注项或待确认问题，单列「需要关注」小节写清事实与下一步建议。',
+    '4. 严禁编造子任务报告中没出现的数据、结论或原因；不确定就直说不确定。',
+    '5. 不加开场白、收尾客套话或装饰性 emoji。',
+    '',
+    `## 原始需求（${track.id}）`,
+    track.requirement || track.title,
+    '',
+    '## 各子任务报告',
+    subBlocks,
+  ].join('\n')
+
+  let markdown = fallback.markdown
+  let model = 'deterministic'
+  try {
+    const res = await callLlm(prompt)
+    const text = res?.text?.trim()
+    if (text && text.length >= 20) {
+      markdown = redactMarkdownSecrets(text)
+      model = res?.model || 'llm'
+    }
+  } catch {
+    // Fall back to deterministic summary if LLM call fails.
+  }
+
+  const summaryFile = path.join(track.trackDir, 'SUMMARY.md')
+  writeAtomic(summaryFile, markdown)
+  return { markdown, verdict, model, summaryFile }
+}

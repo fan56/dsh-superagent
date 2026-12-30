@@ -54,6 +54,21 @@ export {
   gcExpiredScratchDirs,
 } from './tracks.ts'
 export { dispatchRpc, API_PREFIX, API_ENDPOINTS } from './panel-rpc.ts'
+export {
+  redactMarkdownSecrets,
+  loadTalkLikeHumanSkill,
+  getSessionReportPath,
+  writeSessionReport,
+  readSessionReportFile,
+  parseProofReportMarkdown,
+  discoverProofForSession,
+  getAllowedProofDirsForSession,
+  evaluateSessionAcceptance,
+  readProofArtifactFile,
+  deriveOverallVerdict,
+  buildDeterministicTrackSummary,
+  synthesizeTrackSummaryWithLlm,
+} from './reports.ts'
 
 export function apply(ctx: Context, config?: Partial<SuperAgentSettings>): void {
   const runtime = new SuperAgentRuntime(ctx, config ?? {})

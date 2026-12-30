@@ -52,7 +52,9 @@ function renderTrackMarkdown(track: LocalTrackRecord, sessions: readonly Managed
       const check = s.state === 'done' || s.state === 'idle' ? 'x' : ' '
       const issue = s.issue ? ` · GitLab \`${s.issue.repo}#${s.issue.iid}\`` : ''
       const mrCount = s.deliverables ? ` · ${s.deliverables.mrs.length} MR / ${s.deliverables.commitCount} commits` : ''
-      lines.push(`- [${check}] **${s.ticketKey}** (${s.state}) — ${s.title}${issue}${mrCount}`)
+      const verdict = s.acceptance ? ` · [${s.acceptance.verdictLabel}]` : ''
+      const proof = s.acceptance?.proof ? ` · Proof: \`${s.acceptance.proof.reportPath}\`` : ''
+      lines.push(`- [${check}] **${s.ticketKey}** (${s.state}) — ${s.title}${verdict}${issue}${mrCount}${proof}`)
     }
   }
 

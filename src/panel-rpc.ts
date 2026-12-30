@@ -24,6 +24,9 @@ export const API_ENDPOINTS = [
   'session/stop',
   'session/finish',
   'session/approve',
+  'session/report',
+  'session/proof-file',
+  'session/request-proof',
   'worktree/inspect',
   'worktree/cleanup',
   'workspace/upsert',
@@ -45,6 +48,7 @@ export const API_ENDPOINTS = [
   'gitlab/repo/clone',
   'gitlab/poll',
   'track/read',
+  'track/report',
   'track/finish',
   'track/cancel',
   'metrics',
@@ -271,6 +275,15 @@ export async function dispatchRpc(
       return res
     }
 
+    case 'track/report': {
+      const trackId = typeof body.trackId === 'string' ? body.trackId.trim() : ''
+      const regenerate = body.regenerate === true
+      if (!trackId) throw new Error('trackId is required')
+      const res = await runtime.getTrackReport(trackId, regenerate)
+      if (!res) throw new Error(`Track ${trackId} not found`)
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
     case 'track/finish': {
       const trackId = typeof body.trackId === 'string' ? body.trackId.trim() : ''
       if (!trackId) throw new Error('trackId is required')
@@ -325,6 +338,30 @@ export async function dispatchRpc(
       if (!sessionId) throw new Error('sessionId is required')
       await runtime.stopSession(sessionId)
       return { ok: true, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'session/report': {
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+      if (!sessionId) throw new Error('sessionId is required')
+      const res = await runtime.getSessionReport(sessionId)
+      if (!res) throw new Error(`Session ${sessionId} not found`)
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'session/proof-file': {
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+      const filePath = typeof body.filePath === 'string' ? body.filePath : ''
+      if (!sessionId || !filePath) throw new Error('sessionId and filePath are required')
+      return await runtime.readSessionProofFile(sessionId, filePath)
+    }
+
+    case 'session/request-proof': {
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+      const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : undefined
+      if (!sessionId) throw new Error('sessionId is required')
+      const session = await runtime.requestSessionProof(sessionId, note)
+      if (!session) throw new Error(`Session ${sessionId} not found`)
+      return { session, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'worktree/inspect': {

@@ -46,6 +46,15 @@ import {
 import type { GitLabRemoteProject, LocalRepoDirCandidate } from './gitlab.ts'
 import { extractEntities, extractExplicitTicketKey, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
 import { QuestionQueue } from './question-queue.ts'
+import {
+  evaluateSessionAcceptance,
+  getAllowedProofDirsForSession,
+  readProofArtifactFile,
+  readSessionReportFile,
+  synthesizeTrackSummaryWithLlm,
+  writeSessionReport,
+} from './reports.ts'
+import type { TrackSubReportInput } from './reports.ts'
 import { isQuestionOpen, sortQuestions, SuperAgentStore } from './store.ts'
 import { redactText, TelemetryCollector } from './telemetry.ts'
 import {
@@ -87,6 +96,8 @@ const PARALLEL_WORKER_GUIDANCE = [
   '- Default to autonomous technical decisions: pick clean, idiomatic engineering defaults and verify with tests.',
   '- Do NOT call ask_user_question for routine technical choices or facts discoverable in the repository.',
   '- Only call ask_user_question for genuine requirement ambiguity or security/irreversible actions; batch into 1 concise question with concrete options.',
+  '- For code, UI, config, or deploy changes: verify on the real surface and write `.proof/<ticket-key>-<slug>/report.md` (with `Gate`, `Result`, `Assertion status`, and raw logs/screenshots) before finishing.',
+  '- For read-only checks or analysis: finish with a complete, self-contained Markdown report covering conclusion, tables/commands/outputs, and any risks or open issues.',
   '- Finish with a short, factual summary of changes, verification, and any risks.',
 ].join('\n')
 
@@ -244,6 +255,7 @@ export class SuperAgentRuntime {
           s.endedAt ??= now
           s.currentTool = undefined
           s.updatedAt = now
+          s.acceptance = this.evaluateSessionSync(s)
           this.store.upsertSession(s)
           void this.syncSessionTrackAndNotify(s).catch(() => {})
           if (s.worktree?.state === 'active' || s.worktree?.state === 'dirty_retained') {
@@ -345,6 +357,7 @@ export class SuperAgentRuntime {
           managed.awaitingReview = true
           managed.holdsSlot = false
           managed.endedAt = now
+          managed.acceptance = this.evaluateSessionSync(managed)
           slotFreed = true
           this.telemetry.emit({
             event: 'session.ended',
@@ -437,8 +450,15 @@ export class SuperAgentRuntime {
           managed.inputTokens += Number(usage.inputTokens ?? 0)
           managed.outputTokens += Number(usage.outputTokens ?? 0)
         }
-        const text = msg?.content?.filter(b => b.type === 'text').map(b => b.text ?? '').join(' ').trim()
-        if (text) managed.lastSummary = redactText(text.replace(/\s+/g, ' '), 180)
+        const rawText = msg?.content?.filter(b => b.type === 'text').map(b => b.text ?? '').join('\n\n').trim()
+        if (rawText) {
+          managed.lastSummary = redactText(rawText.replace(/\s+/g, ' '), 180)
+          try {
+            managed.reportFile = writeSessionReport(this.settings.stateDir, managed.ticketKey, rawText)
+          } catch {
+            // Non-fatal; lastSummary remains available.
+          }
+        }
         managed.updatedAt = now
         this.readOrchestratorPhase(session, managed)
         this.readTimelineProjection(session, managed)
@@ -456,6 +476,7 @@ export class SuperAgentRuntime {
           managed.state = 'failed'
           managed.holdsSlot = false
           managed.endedAt = now
+          managed.acceptance = this.evaluateSessionSync(managed)
           slotFreed = true
           this.store.pushInbox({
             id: newId('inbox'),
@@ -2217,6 +2238,205 @@ export class SuperAgentRuntime {
     })
   }
 
+  private evaluateSessionSync(managed: ManagedSession, markdownOverride?: string) {
+    const ws = this.store.getWorkspace(managed.workspaceId)
+    const markdown = markdownOverride ?? readSessionReportFile(managed.reportFile) ?? managed.lastSummary ?? ''
+    return evaluateSessionAcceptance(managed, markdown, ws?.cwd)
+  }
+
+  /** Fetch (or backfill from host session log) a session's full Markdown report & live Proof acceptance. */
+  async getSessionReport(sessionId: string): Promise<{ session: ManagedSession; markdown: string; acceptance: NonNullable<ManagedSession['acceptance']> } | undefined> {
+    const managed = this.store.getSession(sessionId)
+    if (!managed) return undefined
+    let markdown = readSessionReportFile(managed.reportFile) ?? ''
+    if (!markdown.trim()) {
+      const controller = this.ctx.get('sessionController')
+      if (controller?.resolveAgent) {
+        try {
+          const resolved = await controller.resolveAgent(sessionId as SessionId)
+          if (resolved && !('error' in resolved) && typeof resolved.agent.session?.readEvents === 'function') {
+            const events = await resolved.agent.session.readEvents()
+            for (let i = events.length - 1; i >= 0; i--) {
+              const ev = events[i] as unknown as { type?: string; data?: Record<string, unknown> }
+              if (ev?.type !== 'assistant/message') continue
+              const msg = ev.data?.message as { content?: Array<{ type: string; text?: string }> } | undefined
+              const rawText = msg?.content?.filter(b => b.type === 'text').map(b => b.text ?? '').join('\n\n').trim()
+              if (rawText) {
+                markdown = rawText
+                try {
+                  managed.reportFile = writeSessionReport(this.settings.stateDir, managed.ticketKey, rawText)
+                } catch { /* ignore */ }
+                break
+              }
+            }
+          }
+        } catch {
+          // Fall back to lastSummary below.
+        }
+      }
+    }
+    if (!markdown.trim()) {
+      markdown = managed.lastSummary || ''
+    }
+    const ws = this.store.getWorkspace(managed.workspaceId)
+    const acceptance = evaluateSessionAcceptance(managed, markdown, ws?.cwd)
+    managed.acceptance = acceptance
+    this.store.upsertSession(managed)
+    return { session: managed, markdown, acceptance }
+  }
+
+  async readSessionProofFile(sessionId: string, filePath: string) {
+    const managed = this.store.getSession(sessionId)
+    if (!managed) throw new Error(`Session ${sessionId} not found`)
+    const ws = this.store.getWorkspace(managed.workspaceId)
+    const allowedDirs = getAllowedProofDirsForSession(managed, ws?.cwd)
+    return readProofArtifactFile(allowedDirs, filePath)
+  }
+
+  /** Soft-gate action: send a worker back to collect proof-it-works evidence and report back. */
+  async requestSessionProof(sessionId: string, note?: string): Promise<ManagedSession | undefined> {
+    const managed = this.store.getSession(sessionId)
+    if (!managed) return undefined
+    const controller = this.ctx.get('sessionController')
+    if (!controller) throw new Error('sessionController unavailable')
+    const resolved = await controller.resolveAgent(sessionId as SessionId)
+    if ('error' in resolved) throw new Error(`Cannot resolve session ${sessionId}`)
+    const slug = `${managed.ticketKey.toLowerCase()}-verify`
+    const lines = [
+      `[SuperAgent Proof Request — ${managed.ticketKey}]`,
+      '请按 proof-it-works 流程补充实测验收证据，不要只做口头总结：',
+      `1. 在当前仓库/worktree 的 \`.proof/${slug}/report.md\` 写入验收报告（包含 Gate、Result、Profile、Change ref、Assertion status 与证据文件清单）。`,
+      '2. 保存真实命令原始输出日志或关键界面截图到同一目录。',
+      '3. 完成后输出完整的 Markdown 结论报告。',
+    ]
+    if (note?.trim()) lines.push('', `补充说明：${note.trim()}`)
+    const prompt = lines.join('\n')
+    const mode = managed.state === 'running' ? 'steer' : 'queue'
+    managed.awaitingReview = false
+    managed.acceptance = undefined
+    managed.state = mode === 'steer' ? 'running' : 'starting'
+    managed.holdsSlot = true
+    managed.updatedAt = Date.now()
+    this.store.upsertSession(managed)
+    await this.sendToAgent(resolved.agent, prompt, mode)
+    return managed
+  }
+
+  private async callSummaryLlm(prompt: string): Promise<{ text: string; model: string } | undefined> {
+    const llm = this.ctx.get('llm') as {
+      generate?(opts: Record<string, unknown>): Promise<{ text?: string }>
+      stream?(opts: Record<string, unknown>): AsyncIterable<{ type?: string; text?: string; delta?: string }>
+    } | undefined
+    if (!llm) return undefined
+
+    let provider = this.settings.routerProvider || this.settings.workerProvider || ''
+    let model = (this.settings.routerProvider ? this.settings.routerModel : this.settings.workerModel) || ''
+    if (!provider || !model) {
+      const catalog = await this.listLlmCatalog().catch(() => [])
+      const firstProv = catalog.find(p => Array.isArray(p.models) && p.models.length > 0)
+      if (firstProv) {
+        provider = firstProv.id
+        model = firstProv.models[0].id
+      }
+    }
+    if (!provider || !model) return undefined
+
+    const signal = AbortSignal.timeout(45_000)
+    if (typeof llm.stream === 'function') {
+      let out = ''
+      for await (const chunk of llm.stream({
+        provider,
+        model,
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+        signal,
+      })) {
+        if (chunk.type === 'text-delta') out += chunk.text ?? chunk.delta ?? ''
+      }
+      return out.trim() ? { text: out.trim(), model: `${provider}/${model}` } : undefined
+    }
+    if (typeof llm.generate === 'function') {
+      const res = await llm.generate({
+        provider,
+        model,
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+        signal,
+      })
+      const text = typeof res?.text === 'string' ? res.text.trim() : ''
+      return text ? { text, model: `${provider}/${model}` } : undefined
+    }
+    return undefined
+  }
+
+  async generateTrackSummary(trackId: string, force = false): Promise<{
+    track: LocalTrackRecord
+    summaryMarkdown: string
+    summaryModel: string
+    summaryUpdatedAt: number
+    subReports: Array<{ session: ManagedSession; repo: string; markdown: string; acceptance: NonNullable<ManagedSession['acceptance']> }>
+  } | undefined> {
+    const track = this.store.getTrack(trackId)
+    if (!track) return undefined
+    const linked = this.store.data.sessions.filter(
+      s => s.trackId === trackId || track.sessionIds.includes(s.id),
+    )
+    const subReports: TrackSubReportInput[] = []
+    for (const s of linked) {
+      const rep = await this.getSessionReport(s.id)
+      const ws = this.store.getWorkspace(s.workspaceId)
+      const repo = (s.issue?.repo ? String(s.issue.repo) : '') || ws?.name || s.title.slice(0, 28)
+      if (rep) {
+        subReports.push({ session: rep.session, repo, markdown: rep.markdown, acceptance: rep.acceptance })
+      } else {
+        const acceptance = this.evaluateSessionSync(s)
+        subReports.push({ session: s, repo, markdown: s.lastSummary || '', acceptance })
+      }
+    }
+
+    const latestSubTs = linked.reduce((max, s) => Math.max(max, s.updatedAt || 0), 0)
+    if (
+      !force
+      && track.summaryFile
+      && existsSync(track.summaryFile)
+      && (track.summaryUpdatedAt ?? 0) >= latestSubTs
+    ) {
+      const cached = readSessionReportFile(track.summaryFile)
+      if (cached) {
+        return {
+          track,
+          summaryMarkdown: cached,
+          summaryModel: track.summaryModel || 'cached',
+          summaryUpdatedAt: track.summaryUpdatedAt ?? Date.now(),
+          subReports,
+        }
+      }
+    }
+
+    const result = await synthesizeTrackSummaryWithLlm({
+      track,
+      items: subReports,
+      callLlm: (prompt) => this.callSummaryLlm(prompt),
+    })
+    const now = Date.now()
+    track.summaryFile = result.summaryFile
+    track.summaryUpdatedAt = now
+    track.summaryModel = result.model
+    track.summaryVerdict = result.verdict
+    syncLocalTrackFile(track, this.store.data.sessions)
+    this.store.upsertTrack(track)
+    this.store.save()
+    return {
+      track,
+      summaryMarkdown: result.markdown,
+      summaryModel: result.model,
+      summaryUpdatedAt: now,
+      subReports,
+    }
+  }
+
+  async getTrackReport(trackId: string, regenerate = false) {
+    return await this.generateTrackSummary(trackId, regenerate)
+  }
+
   private async syncSessionTrackAndNotify(managed: ManagedSession): Promise<void> {
     if (managed.trackId) {
       const tr = this.store.getTrack(managed.trackId)
@@ -2225,6 +2445,9 @@ export class SuperAgentRuntime {
         this.store.upsertTrack(tr)
         if (tr.mode === 'cross-repo' && tr.state === 'done') {
           this.pushCompletionIfAllowed(managed, `跨仓追踪 ${tr.id} 已全部完成（${tr.repos.length} 个仓库）`)
+          if (!tr.summaryFile) {
+            void this.generateTrackSummary(tr.id, false).catch(() => {})
+          }
         } else if (tr.mode !== 'cross-repo') {
           this.pushCompletionIfAllowed(managed, managed.lastSummary || `${managed.title} 已完成`)
         }

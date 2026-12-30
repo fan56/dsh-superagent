@@ -119,6 +119,41 @@ export interface GitLabDeliverableMr {
   url?: string
 }
 
+export type ProofVerdict = 'pass' | 'attention' | 'missing' | 'fail'
+
+export interface ProofArtifactRef {
+  name: string
+  path: string
+  kind: 'report' | 'log' | 'image' | 'other'
+  sizeBytes: number
+}
+
+export interface ProofReportSummary {
+  dir: string
+  reportPath: string
+  taskName: string
+  gate?: string
+  result?: string
+  profile?: string
+  changeRef?: string
+  assertionsTotal?: number
+  assertionsPassed?: number
+  assertionsFailed?: number
+  assertionsPendingUser?: number
+  artifacts: ProofArtifactRef[]
+  updatedAt: number
+}
+
+export interface SessionAcceptanceReport {
+  verdict: ProofVerdict
+  verdictLabel: string
+  verdictReason: string
+  reportFile?: string
+  hasCodeChanges?: boolean
+  proof?: ProofReportSummary
+  evaluatedAt: number
+}
+
 export interface LocalTrackRecord {
   id: string
   title: string
@@ -130,6 +165,10 @@ export interface LocalTrackRecord {
   sessionIds: string[]
   issues: GitLabIssueLink[]
   state: 'active' | 'done' | 'failed'
+  summaryFile?: string
+  summaryUpdatedAt?: number
+  summaryModel?: string
+  summaryVerdict?: ProofVerdict
   createdAt: number
   updatedAt: number
 }
@@ -297,6 +336,8 @@ export interface ManagedSession {
   modelLabel?: string
   currentTool?: string
   lastSummary?: string
+  reportFile?: string
+  acceptance?: SessionAcceptanceReport
   turns: number
   toolCalls?: number
   inputTokens: number

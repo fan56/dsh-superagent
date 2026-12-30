@@ -1,0 +1,235 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import {
+  evaluateSessionAcceptance,
+  loadTalkLikeHumanSkill,
+  readProofArtifactFile,
+  readSessionReportFile,
+  synthesizeTrackSummaryWithLlm,
+  writeSessionReport,
+} from '../lib/index.js'
+
+function makeSession(overrides = {}) {
+  return {
+    id: 'sess_t1',
+    ticketKey: 'T-1',
+    workspaceId: 'ws_1',
+    title: 'Sample task',
+    state: 'idle',
+    orchestratorEnabled: false,
+    turns: 3,
+    inputTokens: 100,
+    outputTokens: 50,
+    pendingQuestionCount: 0,
+    holdsSlot: false,
+    createdAt: Date.now() - 60_000,
+    startedAt: Date.now() - 50_000,
+    updatedAt: Date.now(),
+    ...overrides,
+  }
+}
+
+test('loadTalkLikeHumanSkill loads bundled markdown skill without frontmatter', () => {
+  const rules = loadTalkLikeHumanSkill()
+  assert.ok(rules.includes('说人话'))
+  assert.ok(rules.includes('第一句说结论或结果'))
+  assert.equal(rules.startsWith('---'), false)
+  assert.equal(/volvo/i.test(rules), false)
+})
+
+test('writeSessionReport preserves full multiline Markdown while redacting secrets', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-rep-'))
+  try {
+    const md = [
+      '## 检查结论',
+      '',
+      '| 服务 | 状态 | 备注 |',
+      '|---|---|---|',
+      '| svc-a | Running | ok |',
+      '',
+      '```bash',
+      'curl -H "Authorization: Bearer super_secret_token_value_12345" https://example.com',
+      'echo glpat-abcdef1234567890',
+      '```',
+      '',
+      'x'.repeat(250),
+    ].join('\n')
+
+    const reportPath = writeSessionReport(dir, 'T-18', md)
+    const saved = readSessionReportFile(reportPath)
+    assert.ok(saved.includes('\n| svc-a | Running | ok |\n'))
+    assert.ok(saved.includes('x'.repeat(250)))
+    assert.equal(saved.includes('super_secret_token_value_12345'), false)
+    assert.equal(saved.includes('glpat-abcdef1234567890'), false)
+    assert.ok(saved.includes('Bearer [REDACTED]'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('evaluateSessionAcceptance parses PASS/FAIL proof, flags missing proof on code changes, and spots attention markers', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-proof-'))
+  try {
+    // 1. PASS proof
+    const passDir = path.join(dir, '.proof', 't-1-ok')
+    mkdirSync(passDir, { recursive: true })
+    writeFileSync(path.join(passDir, 'report.md'), [
+      'Gate: PASS | Profile: FEATURE | Change ref: abc1234',
+      'Result: PASS',
+      'Assertion total N: 2',
+      'Assertion status: A1: PASS | A2: PASS',
+    ].join('\n'), 'utf8')
+    writeFileSync(path.join(passDir, '02-run.log'), 'HTTP 200 OK\n', 'utf8')
+
+    const passAcc = evaluateSessionAcceptance(makeSession({ ticketKey: 'T-1' }), 'done', dir)
+    assert.equal(passAcc.verdict, 'pass')
+    assert.equal(passAcc.proof.gate, 'PASS')
+    assert.equal(passAcc.proof.profile, 'FEATURE')
+    assert.equal(passAcc.proof.changeRef, 'abc1234')
+    assert.equal(passAcc.proof.assertionsPassed, 2)
+    assert.equal(passAcc.proof.assertionsTotal, 2)
+    assert.ok(passAcc.proof.artifacts.some(a => a.name === '02-run.log'))
+
+    // 2. FAIL proof
+    const failDir = path.join(dir, '.proof', 't-2-bad')
+    mkdirSync(failDir, { recursive: true })
+    writeFileSync(path.join(failDir, 'report.md'), [
+      'Gate: FAIL | Profile: FEATURE | Change ref: def5678',
+      'Result: FAIL',
+      'Assertion status: A1: PASS | A2: FAIL',
+    ].join('\n'), 'utf8')
+    const failAcc = evaluateSessionAcceptance(makeSession({ ticketKey: 'T-2' }), 'failed', dir)
+    assert.equal(failAcc.verdict, 'fail')
+    assert.equal(failAcc.proof.assertionsFailed, 1)
+
+    // 3. Code changes without proof -> missing (soft gate)
+    const emptyRepo = path.join(dir, 'empty-repo')
+    mkdirSync(emptyRepo, { recursive: true })
+    const missAcc = evaluateSessionAcceptance(
+      makeSession({
+        ticketKey: 'T-3',
+        worktree: { path: emptyRepo, branch: 'sa/t-3', baseRepo: emptyRepo, state: 'dirty_retained', unmergedCommits: 1, dirtyCount: 0 },
+      }),
+      'modified files',
+      emptyRepo,
+    )
+    assert.equal(missAcc.verdict, 'missing')
+    assert.equal(missAcc.hasCodeChanges, true)
+
+    // 4. Read-only check with warning marker -> attention
+    const attAcc = evaluateSessionAcceptance(
+      makeSession({ ticketKey: 'T-4' }),
+      '## 检查结论\n🟡 6 个服务正常，有 2 个关注项需要确认。',
+      emptyRepo,
+    )
+    assert.equal(attAcc.verdict, 'attention')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('readProofArtifactFile reads valid text/image artifacts and rejects path traversal', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-art-'))
+  try {
+    const proofDir = path.join(dir, '.proof', 't-9-check')
+    mkdirSync(proofDir, { recursive: true })
+    const logPath = path.join(proofDir, '02-run.log')
+    writeFileSync(logPath, 'ok line 1\ntoken=mysecretvalue999\n', 'utf8')
+    const imgPath = path.join(proofDir, 'shot.png')
+    writeFileSync(imgPath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    const outsidePath = path.join(dir, 'secret.txt')
+    writeFileSync(outsidePath, 'nope', 'utf8')
+
+    const logRes = readProofArtifactFile([proofDir], logPath)
+    assert.equal(logRes.kind, 'log')
+    assert.ok(logRes.content.includes('ok line 1'))
+    assert.equal(logRes.content.includes('mysecretvalue999'), false)
+
+    const imgRes = readProofArtifactFile([proofDir], imgPath)
+    assert.equal(imgRes.kind, 'image')
+    assert.ok(imgRes.dataUrl.startsWith('data:image/png;base64,'))
+
+    assert.throws(() => readProofArtifactFile([proofDir], outsidePath), /Access denied/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('synthesizeTrackSummaryWithLlm injects talk-like-human skill, preserves proof links, and falls back deterministically', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-trk-sum-'))
+  try {
+    const track = {
+      id: 'TRK-2',
+      title: 'Check QA services',
+      requirement: 'Check QA services after refactor',
+      mode: 'cross-repo',
+      trackDir: dir,
+      trackFile: path.join(dir, 'TRACK.md'),
+      repos: ['svc-a', 'svc-b'],
+      sessionIds: ['s1', 's2'],
+      issues: [],
+      state: 'done',
+      createdAt: 1,
+      updatedAt: 2,
+    }
+    const items = [
+      {
+        session: makeSession({ id: 's1', ticketKey: 'T-12', lastSummary: 'svc-a running' }),
+        repo: 'svc-a',
+        markdown: 'svc-a all pods healthy',
+        acceptance: {
+          verdict: 'pass',
+          verdictLabel: '已自证 PASS',
+          verdictReason: 'Gate PASS',
+          proof: { dir, reportPath: path.join(dir, 'report.md'), taskName: 't-12', artifacts: [], updatedAt: 1 },
+          evaluatedAt: 1,
+        },
+      },
+      {
+        session: makeSession({ id: 's2', ticketKey: 'T-13', lastSummary: 'svc-b warning' }),
+        repo: 'svc-b',
+        markdown: '🟡 svc-b high memory',
+        acceptance: {
+          verdict: 'attention',
+          verdictLabel: '有关注项',
+          verdictReason: '报告包含需关注或风险项',
+          evaluatedAt: 1,
+        },
+      },
+    ]
+
+    let capturedPrompt = ''
+    const okRes = await synthesizeTrackSummaryWithLlm({
+      track,
+      items,
+      callLlm: async (prompt) => {
+        capturedPrompt = prompt
+        return {
+          text: '1 个通过，1 个有关注项。\n\n| 任务 | 仓库 | 验收状态 | Proof | 结论 |\n|---|---|---|---|---|\n| [T-12](session://s1) | svc-a | 已自证 PASS | [查看 Proof](proof://s1) | Pod 全部正常 |\n| [T-13](session://s2) | svc-b | 有关注项 | — | 内存偏高 |',
+          model: 'test/model',
+        }
+      },
+    })
+    assert.ok(capturedPrompt.includes('talk-like-human'))
+    assert.ok(capturedPrompt.includes('第一句说结论或结果'))
+    assert.ok(capturedPrompt.includes('proof://s1'))
+    assert.equal(okRes.model, 'test/model')
+    assert.equal(okRes.verdict, 'attention')
+    assert.ok(readFileSync(okRes.summaryFile, 'utf8').includes('[查看 Proof](proof://s1)'))
+
+    // Fallback when LLM fails
+    const fbRes = await synthesizeTrackSummaryWithLlm({
+      track,
+      items,
+      callLlm: async () => { throw new Error('llm offline') },
+    })
+    assert.equal(fbRes.model, 'deterministic')
+    assert.ok(fbRes.markdown.includes('[查看 Proof](proof://s1)'))
+    assert.ok(fbRes.markdown.includes('T-13'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

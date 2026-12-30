@@ -688,7 +688,306 @@ void (function dshSuperAgentClient() {
         animation: none !important; transition: none !important;
       }
     }
+    /* Acceptance Workbench, Proof-It-Works soft gate & Safe Markdown */
+    .sa-verdict {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      border: 1px solid transparent; white-space: nowrap;
+    }
+    .sa-verdict.pass { background: var(--sa-ok-bg); color: var(--sa-ok-fg); border-color: var(--sa-ok-border); }
+    .sa-verdict.attention { background: var(--sa-warn-bg); color: var(--sa-warn-fg); border-color: var(--sa-warn-border); }
+    .sa-verdict.missing, .sa-verdict.fail { background: var(--sa-err-bg); color: var(--sa-err-fg); border-color: var(--sa-err-border); }
+    .sa-proof-box {
+      border: 1px solid var(--sa-border-l4); border-radius: 12px;
+      background: var(--sa-surface); padding: 12px 14px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .sa-proof-box.warn { border-color: var(--sa-warn-border); background: color-mix(in srgb, var(--sa-warn-bg) 42%, var(--sa-surface)); }
+    .sa-proof-box.danger { border-color: var(--sa-err-border); background: color-mix(in srgb, var(--sa-err-bg) 42%, var(--sa-surface)); }
+    .sa-proof-box.ok { border-color: var(--sa-ok-border); background: color-mix(in srgb, var(--sa-ok-bg) 32%, var(--sa-surface)); }
+    .sa-proof-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 12px; color: var(--sa-fg-2); }
+    .sa-proof-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .sa-proof-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 10px; border-radius: 8px; font-size: 11.5px;
+      font-family: var(--sa-mono); cursor: pointer;
+      border: 1px solid var(--sa-border); background: var(--sa-surface-2); color: var(--sa-fg);
+      transition: border-color 0.14s, background 0.14s;
+    }
+    .sa-proof-chip:hover, .sa-proof-chip.active {
+      border-color: var(--sa-accent); background: var(--sa-accent-soft); color: var(--sa-accent);
+    }
+    .sa-proof-viewer {
+      border: 1px solid var(--sa-border); border-radius: 10px;
+      background: var(--sa-surface-2); padding: 12px; max-height: 460px; overflow: auto;
+    }
+    .sa-proof-img { max-width: 100%; border-radius: 8px; border: 1px solid var(--sa-border); display: block; }
+    .sa-report-card {
+      border: 1px solid var(--sa-border-l4); border-radius: 12px;
+      background: var(--sa-surface); overflow: hidden;
+    }
+    .sa-report-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 10px 14px; border-bottom: 1px solid var(--sa-border-l4);
+      background: var(--sa-surface-2);
+    }
+    .sa-report-body { padding: 14px 16px; }
+    .sa-md { font-size: 13.5px; line-height: 1.65; color: var(--sa-fg); word-break: break-word; }
+    .sa-md > :first-child { margin-top: 0; }
+    .sa-md > :last-child { margin-bottom: 0; }
+    .sa-md h1 { font-size: 18px; font-weight: 700; margin: 16px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--sa-border-l4); }
+    .sa-md h2 { font-size: 15.5px; font-weight: 650; margin: 14px 0 6px; }
+    .sa-md h3 { font-size: 14px; font-weight: 650; margin: 12px 0 5px; }
+    .sa-md h4 { font-size: 13px; font-weight: 600; margin: 10px 0 4px; color: var(--sa-fg-2); }
+    .sa-md p { margin: 6px 0; }
+    .sa-md ul, .sa-md ol { margin: 6px 0; padding-left: 20px; }
+    .sa-md li { margin: 3px 0; }
+    .sa-md blockquote {
+      margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--sa-accent);
+      background: var(--sa-surface-2); color: var(--sa-fg-2); border-radius: 0 6px 6px 0;
+    }
+    .sa-md hr { border: 0; border-top: 1px solid var(--sa-border-l4); margin: 12px 0; }
+    .sa-md code {
+      font-family: var(--sa-mono); font-size: 12px; padding: 1px 5px; border-radius: 5px;
+      background: var(--sa-surface-2); border: 1px solid var(--sa-border-l4); color: var(--sa-fg);
+    }
+    .sa-md-pre {
+      margin: 8px 0; padding: 10px 12px; border-radius: 8px; overflow-x: auto;
+      background: var(--sa-surface-2); border: 1px solid var(--sa-border-l4);
+      font-family: var(--sa-mono); font-size: 12px; line-height: 1.5; white-space: pre;
+    }
+    .sa-md-pre code { padding: 0; border: 0; background: transparent; font-size: inherit; }
+    .sa-md-table-wrap { width: 100%; overflow-x: auto; margin: 8px 0; border: 1px solid var(--sa-border-l4); border-radius: 8px; }
+    .sa-md-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .sa-md-table th, .sa-md-table td { padding: 7px 10px; border-bottom: 1px solid var(--sa-border-l4); text-align: left; vertical-align: top; }
+    .sa-md-table th { background: var(--sa-surface-2); font-weight: 600; color: var(--sa-fg); white-space: nowrap; }
+    .sa-md-table tr:last-child td { border-bottom: 0; }
+    .sa-md-link { color: var(--sa-accent); text-decoration: none; font-weight: 500; cursor: pointer; }
+    .sa-md-link:hover { text-decoration: underline; }
+    .sa-md-link-btn {
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 1px 7px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
+      border: 1px solid var(--sa-accent-border, var(--sa-border));
+      background: var(--sa-accent-soft); color: var(--sa-accent); cursor: pointer;
+    }
+    .sa-md-link-btn:hover { background: var(--sa-accent); color: #FFFFFF; }
+    .sa-subreport-card {
+      border: 1px solid var(--sa-border-l4); border-radius: 10px;
+      background: var(--sa-surface); overflow: hidden;
+    }
+    .sa-subreport-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 9px 12px; cursor: pointer;
+    }
+    .sa-subreport-head:hover { background: var(--sa-surface-2); }
+    .sa-subreport-body { border-top: 1px solid var(--sa-border-l4); padding: 12px 14px; background: var(--sa-surface); }
   `
+
+  function verdictClass(verdict?: string): string {
+    if (verdict === 'pass') return 'pass'
+    if (verdict === 'fail') return 'fail'
+    if (verdict === 'missing') return 'missing'
+    return 'attention'
+  }
+
+  function renderInlineMd(
+    h: any,
+    text: string,
+    opts: { onOpenProof?: (sid: string) => void; onOpenSession?: (sid: string) => void },
+    keyPrefix: string,
+  ): any[] {
+    const out: any[] = []
+    const regex = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\((?:https?:\/\/|proof:\/\/|session:\/\/)[^)\s]+\))/g
+    let last = 0
+    let idx = 0
+    let m: RegExpExecArray | null
+    while ((m = regex.exec(text)) !== null) {
+      if (m.index > last) out.push(text.slice(last, m.index))
+      const tok = m[0]
+      const k = `${keyPrefix}_${idx++}`
+      if (tok.startsWith('`') && tok.endsWith('`')) {
+        out.push(h('code', { key: k }, tok.slice(1, -1)))
+      } else if (tok.startsWith('**') && tok.endsWith('**')) {
+        out.push(h('strong', { key: k }, tok.slice(2, -2)))
+      } else if (tok.startsWith('*') && tok.endsWith('*')) {
+        out.push(h('em', { key: k }, tok.slice(1, -1)))
+      } else if (tok.startsWith('[')) {
+        const lm = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/)
+        if (lm) {
+          const label = lm[1]
+          const href = lm[2]
+          if (href.startsWith('proof://')) {
+            const sid = href.slice('proof://'.length)
+            out.push(h('button', {
+              key: k, type: 'button', className: 'sa-md-link-btn',
+              onClick: (e: any) => { e.stopPropagation(); opts.onOpenProof?.(sid) },
+            }, label))
+          } else if (href.startsWith('session://')) {
+            const sid = href.slice('session://'.length)
+            out.push(h('button', {
+              key: k, type: 'button', className: 'sa-md-link-btn',
+              onClick: (e: any) => { e.stopPropagation(); opts.onOpenSession?.(sid) },
+            }, label))
+          } else {
+            out.push(h('a', {
+              key: k, href, target: '_blank', rel: 'noopener noreferrer', className: 'sa-md-link',
+            }, label))
+          }
+        } else {
+          out.push(tok)
+        }
+      }
+      last = regex.lastIndex
+    }
+    if (last < text.length) out.push(text.slice(last))
+    return out
+  }
+
+  function renderMarkdown(
+    h: any,
+    md: string,
+    opts: { onOpenProof?: (sid: string) => void; onOpenSession?: (sid: string) => void } = {},
+  ): any {
+    const lines = String(md ?? '').replace(/\r\n/g, '\n').split('\n')
+    const blocks: any[] = []
+    let i = 0
+    let bKey = 0
+
+    const splitTableRow = (line: string): string[] => {
+      const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '')
+      const cells: string[] = []
+      let cur = ''
+      for (let c = 0; c < trimmed.length; c++) {
+        if (trimmed[c] === '\\' && trimmed[c + 1] === '|') {
+          cur += '|'
+          c++
+        } else if (trimmed[c] === '|') {
+          cells.push(cur.trim())
+          cur = ''
+        } else {
+          cur += trimmed[c]
+        }
+      }
+      cells.push(cur.trim())
+      return cells
+    }
+
+    while (i < lines.length) {
+      const line = lines[i]
+      if (!line.trim()) { i++; continue }
+
+      if (/^```/.test(line.trim())) {
+        const codeLines: string[] = []
+        i++
+        while (i < lines.length && !/^```/.test(lines[i].trim())) {
+          codeLines.push(lines[i])
+          i++
+        }
+        i++
+        blocks.push(h('pre', { key: `b${bKey++}`, className: 'sa-md-pre' }, h('code', null, codeLines.join('\n'))))
+        continue
+      }
+
+      const hm = line.match(/^(#{1,4})\s+(.+)$/)
+      if (hm) {
+        const tag = `h${hm[1].length}`
+        blocks.push(h(tag, { key: `b${bKey++}` }, ...renderInlineMd(h, hm[2], opts, `h${bKey}`)))
+        i++
+        continue
+      }
+
+      if (/^---+$/.test(line.trim()) || /^\*\*\*+$/.test(line.trim())) {
+        blocks.push(h('hr', { key: `b${bKey++}` }))
+        i++
+        continue
+      }
+
+      if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+        const headers = splitTableRow(line)
+        i += 2
+        const rows: string[][] = []
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+          rows.push(splitTableRow(lines[i]))
+          i++
+        }
+        const tk = bKey++
+        blocks.push(h('div', { key: `b${tk}`, className: 'sa-md-table-wrap' },
+          h('table', { className: 'sa-md-table' },
+            h('thead', null, h('tr', null, ...headers.map((hd, ci) => h('th', { key: ci }, ...renderInlineMd(h, hd, opts, `th${tk}_${ci}`))))),
+            h('tbody', null, ...rows.map((row, ri) => h('tr', { key: ri },
+              ...headers.map((_, ci) => h('td', { key: ci }, ...renderInlineMd(h, row[ci] ?? '', opts, `td${tk}_${ri}_${ci}`))),
+            ))),
+          ),
+        ))
+        continue
+      }
+
+      if (/^>\s?/.test(line)) {
+        const qLines: string[] = []
+        while (i < lines.length && /^>\s?/.test(lines[i])) {
+          qLines.push(lines[i].replace(/^>\s?/, ''))
+          i++
+        }
+        blocks.push(h('blockquote', { key: `b${bKey++}` }, ...renderInlineMd(h, qLines.join(' '), opts, `bq${bKey}`)))
+        continue
+      }
+
+      if (/^\s*[-*]\s+/.test(line)) {
+        const items: any[] = []
+        const lk = bKey++
+        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+          const itemRaw = lines[i].replace(/^\s*[-*]\s+/, '')
+          const tm = itemRaw.match(/^\[( |x|X)\]\s+(.+)$/)
+          if (tm) {
+            const checked = tm[1].toLowerCase() === 'x'
+            items.push(h('li', { key: items.length, style: { listStyle: 'none', marginLeft: -14 } },
+              h('span', { style: { marginRight: 6, color: checked ? 'var(--sa-ok-fg)' : 'var(--sa-muted)' } }, checked ? '☑' : '☐'),
+              ...renderInlineMd(h, tm[2], opts, `ul${lk}_${items.length}`),
+            ))
+          } else {
+            items.push(h('li', { key: items.length }, ...renderInlineMd(h, itemRaw, opts, `ul${lk}_${items.length}`)))
+          }
+          i++
+        }
+        blocks.push(h('ul', { key: `b${lk}` }, ...items))
+        continue
+      }
+
+      if (/^\s*\d+\.\s+/.test(line)) {
+        const items: any[] = []
+        const lk = bKey++
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          const itemRaw = lines[i].replace(/^\s*\d+\.\s+/, '')
+          items.push(h('li', { key: items.length }, ...renderInlineMd(h, itemRaw, opts, `ol${lk}_${items.length}`)))
+          i++
+        }
+        blocks.push(h('ol', { key: `b${lk}` }, ...items))
+        continue
+      }
+
+      const pLines: string[] = []
+      while (
+        i < lines.length
+        && lines[i].trim()
+        && !/^```/.test(lines[i].trim())
+        && !/^#{1,4}\s+/.test(lines[i])
+        && !/^>\s?/.test(lines[i])
+        && !/^\s*[-*]\s+/.test(lines[i])
+        && !/^\s*\d+\.\s+/.test(lines[i])
+        && !(lines[i].includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1]))
+      ) {
+        pLines.push(lines[i])
+        i++
+      }
+      if (pLines.length === 0) {
+        pLines.push(lines[i])
+        i++
+      }
+      blocks.push(h('p', { key: `b${bKey++}` }, ...renderInlineMd(h, pLines.join('\n'), opts, `p${bKey}`)))
+    }
+
+    return h('div', { className: 'sa-md' }, ...blocks)
+  }
 
   function injectStyles(): void {
     const doc = (globalThis as any).document
@@ -1249,6 +1548,12 @@ void (function dshSuperAgentClient() {
         const [scanningBatch, setScanningBatch] = useState(false)
         const [draftSettings, setDraftSettings] = useState(null as any)
         const [filteredOpen, setFilteredOpen] = useState(false)
+        const [selectedTrackId, setSelectedTrackId] = useState('')
+        const [sessionReportState, setSessionReportState] = useState(null as any)
+        const [trackReportState, setTrackReportState] = useState(null as any)
+        const [reportViewMode, setReportViewMode] = useState('rendered') // rendered | raw
+        const [proofViewer, setProofViewer] = useState(null as any)
+        const [expandedSubIds, setExpandedSubIds] = useState({} as Record<string, boolean>)
         const [liveCollapsed, setLiveCollapsed] = useState(() => {
           try {
             return (globalThis as any).localStorage?.getItem?.('dsh-superagent-orbit-collapsed') === '1'
@@ -1390,6 +1695,113 @@ void (function dshSuperAgentClient() {
             if (localTimerRef.current) clearTimeout(localTimerRef.current)
           }
         }, [refresh])
+
+        const loadSessionReport = useCallback(async (sessionId: string) => {
+          if (!sessionId) return
+          setSessionReportState({ sessionId, loading: true, markdown: '', acceptance: null, error: '' })
+          try {
+            const res = await callRpc(connection, 'session/report', { sessionId })
+            setSessionReportState({
+              sessionId,
+              loading: false,
+              markdown: res?.markdown ?? '',
+              acceptance: res?.acceptance ?? null,
+              error: '',
+            })
+            if (res?.snapshot) applySnapshot(res.snapshot)
+          } catch (err) {
+            setSessionReportState({
+              sessionId,
+              loading: false,
+              markdown: '',
+              acceptance: null,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          }
+        }, [connection, applySnapshot])
+
+        const loadTrackReport = useCallback(async (trackId: string, regenerate = false) => {
+          if (!trackId) return
+          setTrackReportState((prev: any) => ({
+            trackId,
+            loading: true,
+            summaryMarkdown: prev?.trackId === trackId ? prev.summaryMarkdown : '',
+            summaryModel: prev?.trackId === trackId ? prev.summaryModel : '',
+            subReports: prev?.trackId === trackId ? (prev.subReports ?? []) : [],
+            error: '',
+          }))
+          try {
+            const res = await callRpc(connection, 'track/report', { trackId, regenerate })
+            setTrackReportState({
+              trackId,
+              loading: false,
+              summaryMarkdown: res?.summaryMarkdown ?? '',
+              summaryModel: res?.summaryModel ?? '',
+              summaryUpdatedAt: res?.summaryUpdatedAt,
+              subReports: Array.isArray(res?.subReports) ? res.subReports : [],
+              error: '',
+            })
+            if (res?.snapshot) applySnapshot(res.snapshot)
+          } catch (err) {
+            setTrackReportState({
+              trackId,
+              loading: false,
+              summaryMarkdown: '',
+              summaryModel: '',
+              subReports: [],
+              error: err instanceof Error ? err.message : String(err),
+            })
+          }
+        }, [connection, applySnapshot])
+
+        const openProofArtifact = useCallback(async (sessionId: string, filePath: string) => {
+          setProofViewer({ sessionId, filePath, loading: true, name: filePath.split('/').pop() || 'artifact', kind: 'log', error: '' })
+          try {
+            const res = await callRpc(connection, 'session/proof-file', { sessionId, filePath })
+            setProofViewer({
+              sessionId,
+              filePath,
+              loading: false,
+              kind: res?.kind ?? 'log',
+              name: res?.name ?? filePath.split('/').pop(),
+              content: res?.content,
+              dataUrl: res?.dataUrl,
+              error: '',
+            })
+          } catch (err) {
+            setProofViewer({
+              sessionId,
+              filePath,
+              loading: false,
+              kind: 'log',
+              name: filePath.split('/').pop() || 'artifact',
+              error: err instanceof Error ? err.message : String(err),
+            })
+          }
+        }, [connection])
+
+        const copyText = useCallback(async (text: string, label = '已复制 Markdown') => {
+          try {
+            await (globalThis as any).navigator?.clipboard?.writeText?.(text)
+            showToast(label)
+          } catch {
+            showToast('复制失败，请手动选中复制')
+          }
+        }, [showToast])
+
+        useEffect(() => {
+          if (selectedSessionId) {
+            setProofViewer(null)
+            void loadSessionReport(selectedSessionId)
+          }
+        }, [selectedSessionId, loadSessionReport])
+
+        useEffect(() => {
+          if (selectedTrackId) {
+            setProofViewer(null)
+            void loadTrackReport(selectedTrackId, false)
+          }
+        }, [selectedTrackId, loadTrackReport])
 
         const runRemoteSearch = useCallback(async (query: string) => {
           const seq = ++remoteSeqRef.current
@@ -1982,23 +2394,37 @@ void (function dshSuperAgentClient() {
             if (rc.track && rc.linked) {
               const firstSid = rc.linked[0]?.id
               const doneCount = rc.linked.filter((x: any) => x.state === 'idle' || x.state === 'done').length
+              const tVerdict = rc.track.summaryVerdict
+              const tBadge = tVerdict === 'pass'
+                ? '已自证 PASS'
+                : (tVerdict === 'fail' ? '门禁未通过' : (tVerdict === 'missing' ? '缺少 Proof' : (tVerdict === 'attention' ? '有关注项' : '待验收')))
+              const tDot = tVerdict === 'fail' || tVerdict === 'missing' ? 'err' : (tVerdict === 'attention' ? 'warn' : 'ok')
               cards.push({
-                key: `trk:${rc.track.id}`, tone: 'tone-review', dot: 'ok', badge: '任务已完成 · 待确认',
+                key: `trk:${rc.track.id}`,
+                tone: tDot === 'err' ? 'tone-error' : (tDot === 'warn' ? 'tone-warn' : 'tone-review'),
+                dot: tDot,
+                badge: tBadge,
                 ticketKey: rc.track.id, title: rc.track.title,
-                desc: `共 ${doneCount}/${rc.linked.length} 个子任务已执行完毕，请确认完成或取消`,
+                desc: `共 ${doneCount}/${rc.linked.length} 个子任务已执行完毕，点击查看综合报告与各仓 Proof`,
                 meta: [fmtTime(rc.track.updatedAt)].filter(Boolean),
-                onDock: () => { if (firstSid) { setSelectedSessionId(firstSid); setTab('execution') } },
+                onDock: () => { setSelectedTrackId(rc.track.id); setSelectedSessionId(''); setTab('execution') },
                 trackId: rc.track.id,
                 detailSessionId: firstSid,
                 isTrackReview: true,
               })
             } else if (rc.session) {
               const s = rc.session
+              const acc = s.acceptance
+              const sDot = acc?.verdict === 'fail' || acc?.verdict === 'missing' ? 'err' : (acc?.verdict === 'attention' ? 'warn' : 'ok')
               cards.push({
-                key: `s:${s.id}`, tone: 'tone-review', dot: 'ok', badge: '任务已完成 · 待确认',
-                ticketKey: s.ticketKey, title: s.title, desc: s.lastSummary || '等待你确认完成或取消',
+                key: `s:${s.id}`,
+                tone: sDot === 'err' ? 'tone-error' : (sDot === 'warn' ? 'tone-warn' : 'tone-review'),
+                dot: sDot,
+                badge: acc?.verdictLabel || '任务已完成 · 待确认',
+                ticketKey: s.ticketKey, title: s.title, desc: acc?.verdictReason || s.lastSummary || '点击查看完整报告或确认完成',
                 meta: [s.issue ? `${s.issue.repo}#${s.issue.iid}` : '', fmtTime(s.updatedAt)].filter(Boolean),
-                onDock: () => { setDockedKey(`s:${s.id}`); setTimeout(() => textareaRef.current?.focus?.(), 30) },
+                onDock: () => { setSelectedSessionId(s.id); setSelectedTrackId(''); setTab('execution') },
+                onReplyDock: () => { setDockedKey(`s:${s.id}`); setTimeout(() => textareaRef.current?.focus?.(), 30) },
                 sessionId: s.id,
                 isReview: true,
               })
@@ -2116,10 +2542,10 @@ void (function dshSuperAgentClient() {
                         type: 'button', className: 'sa-btn sa-btn-danger sa-btn-sm',
                         onClick: () => void runRpc('track/cancel', { trackId: c.trackId }, `已取消 ${c.ticketKey}`),
                       }, '取消') : null,
-                      c.isTrackReview && c.detailSessionId ? h('button', {
+                      c.isTrackReview ? h('button', {
                         type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
                         onClick: c.onDock,
-                      }, '查看详情') : null,
+                      }, '查看总报告') : null,
                       !c.isTrackReview && c.disambiguateReq
                         ? h('div', { className: 'sa-row-actions' },
                           ...(c.disambiguateReq.disambiguationOptions ?? []).map((opt: any) => h('button', {
@@ -2143,6 +2569,14 @@ void (function dshSuperAgentClient() {
                           if (res && dockedKey === c.key) setDockedKey('')
                         },
                       }, '结束') : null,
+                      c.isReview ? h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-sm',
+                        onClick: c.onDock,
+                      }, '查看报告') : null,
+                      c.isReview && c.onReplyDock ? h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                        onClick: c.onReplyDock,
+                      }, '追问 / 回复') : null,
                       c.isReview ? h('button', {
                         type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
                         onClick: async () => {
@@ -2382,18 +2816,223 @@ void (function dshSuperAgentClient() {
           )
         }
 
+        const renderProofBox = (sessionId: string, acceptance: any, onRequestProof?: () => void) => {
+          const proof = acceptance?.proof
+          if (!proof && (!acceptance || acceptance.verdict === 'pass')) return null
+          if (!proof) {
+            const isMiss = acceptance?.verdict === 'missing' || acceptance?.verdict === 'fail'
+            return h('div', { className: `sa-proof-box ${isMiss ? 'danger' : 'warn'}` },
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+                h('div', { className: 'sa-row-title-line' },
+                  h('span', { className: `sa-verdict ${verdictClass(acceptance?.verdict)}` }, acceptance?.verdictLabel || '待核对'),
+                  h('span', { style: { fontSize: 12.5, color: 'var(--sa-fg-2)' } }, acceptance?.verdictReason || ''),
+                ),
+                onRequestProof ? h('button', {
+                  type: 'button', className: 'sa-btn sa-btn-sm',
+                  onClick: onRequestProof,
+                }, '一键打回补证') : null,
+              ),
+            )
+          }
+          const activeProofFile = proofViewer?.sessionId === sessionId ? proofViewer : null
+          const tone = acceptance?.verdict === 'pass' ? 'ok' : (acceptance?.verdict === 'fail' ? 'danger' : 'warn')
+          return h('div', { className: `sa-proof-box ${tone}` },
+            h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+              h('div', { className: 'sa-row-title-line' },
+                h('strong', { style: { fontSize: 13 } }, 'Proof-It-Works 验收门禁'),
+                h('span', { className: `sa-verdict ${verdictClass(acceptance?.verdict)}` }, acceptance?.verdictLabel || '含 Proof'),
+              ),
+              onRequestProof && acceptance?.verdict !== 'pass' ? h('button', {
+                type: 'button', className: 'sa-btn sa-btn-sm',
+                onClick: onRequestProof,
+              }, '打回补证') : null,
+            ),
+            h('div', { className: 'sa-proof-meta' },
+              proof.gate ? h('span', null, 'Gate: ', h('strong', { className: 'sa-mono' }, proof.gate)) : null,
+              proof.result ? h('span', null, 'Result: ', h('strong', { className: 'sa-mono' }, proof.result)) : null,
+              proof.profile ? h('span', null, 'Profile: ', h('strong', { className: 'sa-mono' }, proof.profile)) : null,
+              proof.changeRef ? h('span', null, 'Ref: ', h('strong', { className: 'sa-mono' }, proof.changeRef)) : null,
+              proof.assertionsTotal !== undefined
+                ? h('span', null, '断言: ', h('strong', { className: 'sa-mono' }, `${proof.assertionsPassed ?? 0}/${proof.assertionsTotal} PASS`))
+                : null,
+            ),
+            h('div', { className: 'sa-proof-chips' },
+              ...(proof.artifacts ?? []).map((art: any) => h('button', {
+                key: art.path,
+                type: 'button',
+                className: `sa-proof-chip ${activeProofFile?.filePath === art.path ? 'active' : ''}`,
+                onClick: () => {
+                  if (activeProofFile?.filePath === art.path) setProofViewer(null)
+                  else void openProofArtifact(sessionId, art.path)
+                },
+              }, `${art.kind === 'image' ? '🖼' : '📄'} ${art.name}`)),
+            ),
+            activeProofFile ? h('div', { className: 'sa-proof-viewer' },
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
+                h('span', { className: 'sa-mono', style: { fontSize: 12, fontWeight: 600 } }, activeProofFile.name),
+                h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => setProofViewer(null) }, '收起'),
+              ),
+              activeProofFile.loading
+                ? h('div', { className: 'sa-section-sub' }, '加载证据文件...')
+                : (activeProofFile.error
+                  ? h('div', { className: 'sa-tag err' }, activeProofFile.error)
+                  : (activeProofFile.kind === 'image' && activeProofFile.dataUrl
+                    ? h('img', { src: activeProofFile.dataUrl, alt: activeProofFile.name, className: 'sa-proof-img' })
+                    : (activeProofFile.name?.endsWith?.('.md')
+                      ? renderMarkdown(h, activeProofFile.content || '')
+                      : h('pre', { className: 'sa-md-pre' }, h('code', null, activeProofFile.content || ''))))),
+            ) : null,
+          )
+        }
+
         const renderExecution = () => {
+          if (selectedTrackId) {
+            const track = tracks.find((t: any) => t.id === selectedTrackId)
+            if (track) {
+              const rep = trackReportState?.trackId === selectedTrackId ? trackReportState : null
+              const subReports = rep?.subReports ?? []
+              const tVerdict = track.summaryVerdict
+              const tLabel = tVerdict === 'pass'
+                ? '已自证 PASS'
+                : (tVerdict === 'fail' ? '门禁未通过' : (tVerdict === 'missing' ? '缺少 Proof' : (tVerdict === 'attention' ? '有关注项' : '待验收')))
+              return h('div', { className: 'sa-section', style: { gap: 16 } },
+                h('button', {
+                  type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', style: { width: 'fit-content' },
+                  onClick: () => { setSelectedTrackId(''); setSelectedTrackContent(null); setProofViewer(null) },
+                }, '← 返回执行列表'),
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' } },
+                  h('div', { className: 'sa-row-body' },
+                    h('div', { className: 'sa-row-title-line' },
+                      h('span', { className: 'sa-row-key' }, `#${track.id}`),
+                      h('span', { className: `sa-tag ${track.state === 'done' ? 'ok' : (track.state === 'failed' ? 'err' : 'accent')}` }, track.state),
+                      h('span', { className: `sa-verdict ${verdictClass(tVerdict)}` }, tLabel),
+                      rep?.summaryModel ? h('span', { className: 'sa-tag mono' }, rep.summaryModel) : null,
+                    ),
+                    h('h2', { style: { margin: '4px 0 0', fontSize: 17 } }, track.title),
+                  ),
+                  h('div', { className: 'sa-row-actions' },
+                    h('button', {
+                      type: 'button', className: 'sa-btn sa-btn-sm',
+                      disabled: rep?.loading,
+                      onClick: () => void loadTrackReport(track.id, true),
+                    }, rep?.loading ? '总结中...' : '重新总结 (说人话)'),
+                    h('button', {
+                      type: 'button', className: 'sa-btn sa-btn-sm',
+                      onClick: async () => {
+                        const res = await runRpc('track/read', { trackId: track.id })
+                        if (res?.content !== undefined) setSelectedTrackContent(res)
+                      },
+                    }, '查看 TRACK.md'),
+                    h('button', {
+                      type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
+                      onClick: () => void runRpc('track/finish', { trackId: track.id }, `已完成 ${track.id}`),
+                    }, '确认完成'),
+                    h('button', {
+                      type: 'button', className: 'sa-btn sa-btn-danger sa-btn-sm',
+                      onClick: () => void runRpc('track/cancel', { trackId: track.id }, `已取消 ${track.id}`),
+                    }, '取消任务'),
+                  ),
+                ),
+                h('div', { className: 'sa-report-card' },
+                  h('div', { className: 'sa-report-head' },
+                    h('strong', { style: { fontSize: 13 } }, '综合验收总结（talk-like-human）'),
+                    h('div', { className: 'sa-row-actions' },
+                      h('button', { type: 'button', className: `sa-btn sa-btn-sm ${reportViewMode === 'rendered' ? 'sa-btn-primary' : ''}`, onClick: () => setReportViewMode('rendered') }, '渲染视图'),
+                      h('button', { type: 'button', className: `sa-btn sa-btn-sm ${reportViewMode === 'raw' ? 'sa-btn-primary' : ''}`, onClick: () => setReportViewMode('raw') }, 'Markdown 原文'),
+                      rep?.summaryMarkdown ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void copyText(rep.summaryMarkdown, '已复制总报告') }, '复制') : null,
+                    ),
+                  ),
+                  h('div', { className: 'sa-report-body' },
+                    rep?.loading && !rep?.summaryMarkdown
+                      ? h('div', { className: 'sa-section-sub' }, '正在汇总各子任务报告并生成说人话总结...')
+                      : (rep?.error
+                        ? h('div', { className: 'sa-tag err' }, rep.error)
+                        : (reportViewMode === 'raw'
+                          ? h('pre', { className: 'sa-md-pre' }, h('code', null, rep?.summaryMarkdown || '（暂无总结）'))
+                          : renderMarkdown(h, rep?.summaryMarkdown || '（暂无总结）', {
+                            onOpenProof: (sid) => {
+                              const hit = subReports.find((x: any) => x.session?.id === sid)
+                              if (hit?.acceptance?.proof?.reportPath) {
+                                setExpandedSubIds((prev: Record<string, boolean>) => ({ ...prev, [sid]: true }))
+                                void openProofArtifact(sid, hit.acceptance.proof.reportPath)
+                              } else {
+                                setSelectedTrackId('')
+                                setSelectedSessionId(sid)
+                              }
+                            },
+                            onOpenSession: (sid) => { setSelectedTrackId(''); setSelectedSessionId(sid) },
+                          }))),
+                  ),
+                ),
+                selectedTrackContent?.track?.id === track.id ? h('pre', { className: 'sa-pre' }, selectedTrackContent.content) : null,
+                h('div', { className: 'sa-section', style: { gap: 8 } },
+                  h('div', { className: 'sa-section-head' },
+                    h('h3', { className: 'sa-section-title' }, `各子任务完整报告（${subReports.length}）`),
+                  ),
+                  ...subReports.map((sub: any) => {
+                    const sid = sub.session.id
+                    const expanded = Boolean(expandedSubIds[sid])
+                    return h('div', { key: sid, className: 'sa-subreport-card' },
+                      h('div', {
+                        className: 'sa-subreport-head',
+                        onClick: () => setExpandedSubIds((prev: Record<string, boolean>) => ({ ...prev, [sid]: !prev[sid] })),
+                      },
+                        h('div', { className: 'sa-row-title-line' },
+                          h('span', { className: 'sa-row-key' }, `#${sub.session.ticketKey}`),
+                          h('strong', { style: { fontSize: 13 } }, sub.repo),
+                          h('span', { className: `sa-verdict ${verdictClass(sub.acceptance?.verdict)}` }, sub.acceptance?.verdictLabel || '待核对'),
+                          sub.acceptance?.proof ? h('span', { className: 'sa-tag ok' }, '含 Proof') : null,
+                        ),
+                        h('div', { className: 'sa-row-actions', onClick: (e: any) => e.stopPropagation() },
+                          sub.acceptance?.proof ? h('button', {
+                            type: 'button', className: 'sa-btn sa-btn-sm',
+                            onClick: () => {
+                              setExpandedSubIds((prev: Record<string, boolean>) => ({ ...prev, [sid]: true }))
+                              void openProofArtifact(sid, sub.acceptance.proof.reportPath)
+                            },
+                          }, '查看 Proof') : null,
+                          sub.acceptance?.verdict !== 'pass' ? h('button', {
+                            type: 'button', className: 'sa-btn sa-btn-sm',
+                            onClick: () => void runRpc('session/request-proof', { sessionId: sid }, `已向 #${sub.session.ticketKey} 发送补证要求`),
+                          }, '打回补证') : null,
+                          h('button', {
+                            type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                            onClick: () => { setSelectedTrackId(''); setSelectedSessionId(sid) },
+                          }, '打开详情'),
+                          h('span', { style: { fontSize: 11, color: 'var(--sa-muted)' } }, expanded ? '▴ 收起' : '▾ 展开'),
+                        ),
+                      ),
+                      expanded ? h('div', { className: 'sa-subreport-body', style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+                        renderProofBox(sid, sub.acceptance, () => void runRpc('session/request-proof', { sessionId: sid }, `已向 #${sub.session.ticketKey} 发送补证要求`)),
+                        reportViewMode === 'raw'
+                          ? h('pre', { className: 'sa-md-pre' }, h('code', null, sub.markdown || sub.session.lastSummary || '（无内容）'))
+                          : renderMarkdown(h, sub.markdown || sub.session.lastSummary || '（无内容）'),
+                      ) : null,
+                    )
+                  }),
+                ),
+              )
+            }
+          }
+
           if (selectedSessionId) {
             const s = sessions.find((x: any) => x.id === selectedSessionId)
             if (s) {
               const track = s.trackId ? tracks.find((t: any) => t.id === s.trackId) : null
+              const sRep = sessionReportState?.sessionId === s.id ? sessionReportState : null
+              const activeAcc = sRep?.acceptance ?? s.acceptance
+              const activeMd = sRep?.markdown || s.lastSummary || ''
               return h('div', { className: 'sa-section', style: { gap: 16 } },
-                h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', style: { width: 'fit-content' }, onClick: () => { setSelectedSessionId(''); setSelectedTrackContent(null) } }, '← 返回执行列表'),
+                h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => { setSelectedSessionId(''); setSelectedTrackContent(null); setProofViewer(null) } }, '← 返回执行列表'),
+                  track ? h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => { setSelectedTrackId(track.id); setSelectedSessionId(''); setProofViewer(null) } }, `← 查看 ${track.id} 总报告`) : null,
+                ),
                 h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' } },
                   h('div', { className: 'sa-row-body' },
                     h('div', { className: 'sa-row-title-line' },
                       h('span', { className: 'sa-row-key' }, `#${s.ticketKey}`),
                       h('span', { className: `sa-tag ${s.state === 'failed' ? 'err' : (s.state === 'running' ? 'accent' : (s.state === 'done' ? 'ok' : ''))}` }, s.state),
+                      activeAcc ? h('span', { className: `sa-verdict ${verdictClass(activeAcc.verdict)}` }, activeAcc.verdictLabel) : null,
                       s.targetMode ? h('span', { className: `sa-tag ${s.targetMode === 'new-project' ? 'purple' : (s.targetMode === 'scratch' ? 'teal' : 'accent')}` }, s.targetMode) : null,
                       s.trackId ? h('span', { className: 'sa-tag mono purple' }, s.trackId) : null,
                       s.issue ? h('span', { className: 'sa-tag mono accent' }, `${s.issue.repo}#${s.issue.iid}`) : null,
@@ -2402,6 +3041,7 @@ void (function dshSuperAgentClient() {
                   ),
                   h('div', { className: 'sa-row-actions' },
                     h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', onClick: () => openNativeSession(s.id) }, '打开会话'),
+                    h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('session/request-proof', { sessionId: s.id }, `已向 #${s.ticketKey} 发送补证要求`) }, '打回补证'),
                     s.awaitingReview ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('session/approve', { sessionId: s.id }, `已验收 ${s.ticketKey}`) }, '确认通过') : null,
                     s.state !== 'done' && s.state !== 'aborted'
                       ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('session/finish', { sessionId: s.id }, `已结束 ${s.ticketKey}`) }, '结束任务')
@@ -2417,6 +3057,7 @@ void (function dshSuperAgentClient() {
                   h('div', null, h('span', { className: 'sa-kv-k' }, 'Worktree'), h('span', { className: 'sa-kv-v sa-mono' }, s.worktree?.branch ? `${s.worktree.branch} (${s.worktree.state})` : '—')),
                   h('div', null, h('span', { className: 'sa-kv-k' }, '更新时间'), h('span', { className: 'sa-kv-v' }, fmtTime(s.updatedAt))),
                 ),
+                renderProofBox(s.id, activeAcc, () => void runRpc('session/request-proof', { sessionId: s.id }, `已向 #${s.ticketKey} 发送补证要求`)),
                 s.worktree ? h('div', { className: 'sa-row-actions' },
                   h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('worktree/inspect', { sessionId: s.id }, '已刷新 worktree 状态') }, '检查 Worktree'),
                   h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('worktree/cleanup', { sessionId: s.id, force: false }, '已执行安全清理') }, '清理干净 Worktree'),
@@ -2425,23 +3066,47 @@ void (function dshSuperAgentClient() {
                 track ? h('div', { className: 'sa-section' },
                   h('div', { className: 'sa-section-head' },
                     h('h3', { className: 'sa-section-title' }, `本地 Track · ${track.id}`),
-                    h('button', {
-                      type: 'button', className: 'sa-btn sa-btn-sm',
-                      onClick: async () => {
-                        const res = await runRpc('track/read', { trackId: track.id })
-                        if (res?.content !== undefined) setSelectedTrackContent(res)
-                      },
-                    }, '查看 TRACK.md'),
+                    h('div', { className: 'sa-row-actions' },
+                      h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-sm',
+                        onClick: () => { setSelectedTrackId(track.id); setSelectedSessionId('') },
+                      }, '打开 Track 总报告'),
+                      h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-sm',
+                        onClick: async () => {
+                          const res = await runRpc('track/read', { trackId: track.id })
+                          if (res?.content !== undefined) setSelectedTrackContent(res)
+                        },
+                      }, '查看 TRACK.md'),
+                    ),
                   ),
                   h('div', { className: 'sa-section-sub sa-mono' }, track.trackFile),
                   selectedTrackContent?.track?.id === track.id ? h('pre', { className: 'sa-pre' }, selectedTrackContent.content) : null,
                 ) : null,
-                s.lastSummary ? h('div', { className: 'sa-row' },
-                  h('div', { className: 'sa-row-body' },
-                    h('div', { className: 'sa-kv-k' }, '最新摘要'),
-                    h('div', { className: 'sa-row-desc' }, s.lastSummary),
+                h('div', { className: 'sa-report-card' },
+                  h('div', { className: 'sa-report-head' },
+                    h('strong', { style: { fontSize: 13 } }, '完整报告'),
+                    h('div', { className: 'sa-row-actions' },
+                      h('button', { type: 'button', className: `sa-btn sa-btn-sm ${reportViewMode === 'rendered' ? 'sa-btn-primary' : ''}`, onClick: () => setReportViewMode('rendered') }, '渲染视图'),
+                      h('button', { type: 'button', className: `sa-btn sa-btn-sm ${reportViewMode === 'raw' ? 'sa-btn-primary' : ''}`, onClick: () => setReportViewMode('raw') }, 'Markdown 原文'),
+                      activeMd ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void copyText(activeMd, '已复制全文') }, '复制全文') : null,
+                      h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', disabled: sRep?.loading, onClick: () => void loadSessionReport(s.id) }, sRep?.loading ? '读取中...' : '刷新'),
+                    ),
                   ),
-                ) : null,
+                  h('div', { className: 'sa-report-body' },
+                    sRep?.loading && !activeMd
+                      ? h('div', { className: 'sa-section-sub' }, '正在读取完整报告...')
+                      : (activeMd
+                        ? (reportViewMode === 'raw'
+                          ? h('pre', { className: 'sa-md-pre' }, h('code', null, activeMd))
+                          : renderMarkdown(h, activeMd, {
+                            onOpenProof: () => {
+                              if (activeAcc?.proof?.reportPath) void openProofArtifact(s.id, activeAcc.proof.reportPath)
+                            },
+                          }))
+                        : h('div', { className: 'sa-section-sub' }, '暂无完整报告输出。')),
+                  ),
+                ),
               )
             }
           }
