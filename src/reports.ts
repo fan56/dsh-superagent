@@ -4,6 +4,7 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type {
@@ -189,20 +190,28 @@ export function getAllowedProofDirsForSession(session: ManagedSession, workspace
   return [...dirs]
 }
 
-export function discoverProofForSession(session: ManagedSession, workspaceCwd?: string): ProofReportSummary | undefined {
-  const proofRoots = collectCandidateProofDirs(session, workspaceCwd)
-  if (proofRoots.length === 0) return undefined
+export function discoverProofForSession(
+  session: ManagedSession,
+  workspaceCwd?: string,
+  extraProofRoots?: string[],
+): ProofReportSummary | undefined {
+  const localRoots = collectCandidateProofDirs(session, workspaceCwd)
+  const globalRoots = (extraProofRoots ?? [path.join(homedir(), '.dsh', 'proof')])
+    .map(p => path.resolve(p))
+    .filter(p => existsSync(p) && !localRoots.includes(p))
+  if (localRoots.length === 0 && globalRoots.length === 0) return undefined
 
   const ticketLower = (session.ticketKey || '').toLowerCase()
+  const ticketCompact = ticketLower.replace('-', '')
   const sinceTs = (session.startedAt ?? session.createdAt ?? 0) - 5_000
   const candidates: Array<{ dir: string; reportPath: string; mtimeMs: number; score: number }> = []
 
-  for (const proofRoot of proofRoots) {
+  const scanRoot = (proofRoot: string, requireTicketMatch: boolean) => {
     let entries: string[] = []
     try {
       entries = readdirSync(proofRoot)
     } catch {
-      continue
+      return
     }
     for (const entry of entries) {
       const subDir = path.join(proofRoot, entry)
@@ -211,16 +220,21 @@ export function discoverProofForSession(session: ManagedSession, workspaceCwd?: 
         if (!statSync(subDir).isDirectory() || !existsSync(reportPath)) continue
         const st = statSync(reportPath)
         const nameLower = entry.toLowerCase()
-        const matchesTicket = Boolean(ticketLower && (nameLower.includes(ticketLower) || nameLower.includes(ticketLower.replace('-', ''))))
+        const matchesTicket = Boolean(
+          ticketLower && (nameLower.includes(ticketLower) || (ticketCompact && nameLower.includes(ticketCompact))),
+        )
         const matchesTime = sinceTs > 0 && st.mtimeMs >= sinceTs
-        if (!matchesTicket && !matchesTime) continue
-        const score = (matchesTicket ? 10 : 0) + (matchesTime ? 2 : 0)
+        if (requireTicketMatch ? !matchesTicket : (!matchesTicket && !matchesTime)) continue
+        const score = (matchesTicket ? (requireTicketMatch ? 9 : 10) : 0) + (matchesTime ? 2 : 0)
         candidates.push({ dir: path.resolve(subDir), reportPath: path.resolve(reportPath), mtimeMs: st.mtimeMs, score })
       } catch {
         continue
       }
     }
   }
+
+  for (const r of localRoots) scanRoot(r, false)
+  for (const r of globalRoots) scanRoot(r, true)
 
   if (candidates.length === 0) return undefined
   candidates.sort((a, b) => (b.score - a.score) || (b.mtimeMs - a.mtimeMs))

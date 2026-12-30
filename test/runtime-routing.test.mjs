@@ -593,3 +593,61 @@ test('submitRequest with targetTrackId attaches to matching repo session inside 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('generateTrackSummary deduplicates concurrent calls for the same track', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-sum-dedup-'))
+  try {
+    let llmCalls = 0
+    const fakeCtx = {
+      get: (name) => {
+        if (name === 'llm') {
+          return {
+            listProviders: () => [{ id: 'mock', name: 'Mock' }],
+            listModels: async () => [{ id: 'm1', name: 'M1' }],
+            stream: async function* () {
+              llmCalls++
+              await new Promise(r => setTimeout(r, 40))
+              yield { type: 'text-delta', text: '## 总结\n\n一切正常，可以关闭。\n\n## 各仓结论速览\n\n| 任务 | 仓库 | 验收状态 | Proof | 真实结论 |\n|---|---|---|---|---|\n| T-30 | svc | 通过 | — | 正常 |' }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            },
+          }
+        }
+        return undefined
+      },
+      on: () => () => {},
+      logger: { info: () => {} },
+    }
+    const runtime = new SuperAgentRuntime(fakeCtx, { stateDir: dir, routerProvider: 'mock', routerModel: 'm1' })
+    runtime.store.upsertTrack({
+      id: 'TRK-5',
+      title: 'Dedup test',
+      requirement: 'Check dedup',
+      mode: 'cross-repo',
+      trackDir: path.join(dir, 'tracks', 'TRK-5'),
+      trackFile: path.join(dir, 'tracks', 'TRK-5', 'TRACK.md'),
+      repos: ['svc'],
+      sessionIds: ['s_30'],
+      issues: [],
+      state: 'done',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    runtime.store.upsertSession({
+      id: 's_30', ticketKey: 'T-30', workspaceId: 'ws_1', trackId: 'TRK-5',
+      title: 'svc check', state: 'idle', orchestratorEnabled: false,
+      lastSummary: 'svc healthy', turns: 1, inputTokens: 0, outputTokens: 0,
+      pendingQuestionCount: 0, holdsSlot: false, createdAt: 1, updatedAt: 1,
+    })
+
+    const [r1, r2] = await Promise.all([
+      runtime.generateTrackSummary('TRK-5', false),
+      runtime.generateTrackSummary('TRK-5', false),
+    ])
+    assert.equal(llmCalls, 1)
+    assert.equal(r1.summaryModel, 'mock/m1')
+    assert.equal(r2.summaryModel, 'mock/m1')
+    assert.equal(r1.summaryMarkdown, r2.summaryMarkdown)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

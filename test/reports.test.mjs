@@ -6,6 +6,7 @@ import path from 'node:path'
 import {
   answerIssueQuestionWithLlm,
   appendQaTurns,
+  discoverProofForSession,
   evaluateSessionAcceptance,
   getTrackQaPath,
   loadTalkLikeHumanSkill,
@@ -315,6 +316,31 @@ test('answerIssueQuestionWithLlm injects talk-like-human rules, persists QA hist
     assert.equal(fb.model, 'deterministic')
     assert.ok(fb.answer.includes('暂不建议直接关闭'))
     assert.ok(fb.answer.includes('[查看 Proof](proof://s1)'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('discoverProofForSession discovers ticket-matched proofs under extra global proof roots and ignores unrelated dirs', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-global-proof-'))
+  try {
+    const repoDir = path.join(dir, 'repo')
+    const globalRoot = path.join(dir, 'dsh-proof')
+    const matchDir = path.join(globalRoot, 'TRK-2-T13-k8s-health')
+    const otherDir = path.join(globalRoot, 'TRK-9-T99-other')
+    mkdirSync(repoDir, { recursive: true })
+    mkdirSync(matchDir, { recursive: true })
+    mkdirSync(otherDir, { recursive: true })
+    writeFileSync(path.join(matchDir, 'report.md'), 'Gate: PASS | Profile: FEATURE\nAssertion status: A1: PASS', 'utf8')
+    writeFileSync(path.join(otherDir, 'report.md'), 'Gate: FAIL', 'utf8')
+
+    const hit = discoverProofForSession(makeSession({ ticketKey: 'T-13' }), repoDir, [globalRoot])
+    assert.ok(hit)
+    assert.equal(hit.taskName, 'TRK-2-T13-k8s-health')
+    assert.equal(hit.gate, 'PASS')
+
+    const miss = discoverProofForSession(makeSession({ ticketKey: 'T-77' }), repoDir, [globalRoot])
+    assert.equal(miss, undefined)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

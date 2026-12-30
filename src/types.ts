@@ -177,6 +177,7 @@ export interface LocalTrackRecord {
   summaryUpdatedAt?: number
   summaryModel?: string
   summaryVerdict?: ProofVerdict
+  summaryGenerating?: boolean
   createdAt: number
   updatedAt: number
 }

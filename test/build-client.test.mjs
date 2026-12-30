@@ -161,6 +161,8 @@ test('lib/client.js loads as classic script and registers sidebar + main slots',
   assert.equal(code.includes('派回执行'), true)
   assert.equal(code.includes('关闭 Issue'), true)
   assert.equal(code.includes('sa-qa-thread'), true)
+  assert.equal(code.includes('summaryGenerating'), true)
+  assert.equal(code.includes('总结已就绪'), true)
   assert.equal(code.includes('dangerouslySetInnerHTML'), false)
   assert.equal(code.includes('（ms'), false)
   assert.equal(code.includes('超时阈值（ms）'), false)

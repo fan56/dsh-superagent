@@ -2666,6 +2666,9 @@ void (function dshSuperAgentClient() {
                 ? '已自证 PASS'
                 : (tVerdict === 'fail' ? '门禁未通过' : (tVerdict === 'missing' ? '缺少 Proof' : (tVerdict === 'attention' ? '有关注项' : '待验收')))
               const tDot = tVerdict === 'fail' || tVerdict === 'missing' ? 'err' : (tVerdict === 'attention' ? 'warn' : 'ok')
+              const summaryStatus = rc.track.summaryGenerating
+                ? '总结生成中…'
+                : (rc.track.summaryModel && rc.track.summaryModel !== 'deterministic' && rc.track.summaryModel !== 'cached' ? '总结已就绪' : '')
               cards.push({
                 key: `trk:${rc.track.id}`,
                 tone: tDot === 'err' ? 'tone-error' : (tDot === 'warn' ? 'tone-warn' : 'tone-review'),
@@ -2673,7 +2676,7 @@ void (function dshSuperAgentClient() {
                 badge: tBadge,
                 ticketKey: rc.track.id, title: rc.track.title,
                 desc: `共 ${doneCount}/${rc.linked.length} 个子任务已执行完毕，点击查看综合报告与各仓 Proof`,
-                meta: [fmtTime(rc.track.updatedAt)].filter(Boolean),
+                meta: [summaryStatus, fmtTime(rc.track.updatedAt)].filter(Boolean),
                 onDock: () => { setSelectedTrackId(rc.track.id); setSelectedSessionId(''); setTab('execution') },
                 trackId: rc.track.id,
                 detailSessionId: firstSid,

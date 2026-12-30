@@ -149,6 +149,14 @@ export class SuperAgentRuntime {
   private reconcilingSessions = false
   private cachedGlabStatus?: GlabStatus
   private scopedLlm?: ScopedLlmLike
+  private summaryInFlight = new Map<string, Promise<{
+    track: LocalTrackRecord
+    summaryMarkdown: string
+    summaryModel: string
+    summaryUpdatedAt: number
+    subReports: Array<{ session: ManagedSession; repo: string; markdown: string; acceptance: NonNullable<ManagedSession['acceptance']> }>
+    qaHistory: IssueQaTurn[]
+  } | undefined>>()
 
   constructor(ctx: Context, initialConfig: Partial<SuperAgentSettings>) {
     this.ctx = ctx
@@ -252,7 +260,9 @@ export class SuperAgentRuntime {
     ]
     void gcOrphanWorktrees(this.settings.stateDir, this.store.data.sessions, repoDirs).catch(() => {})
     try { gcExpiredScratchDirs(this.settings.scratchRoot, this.settings.scratchRetentionDays, this.store.data.sessions) } catch { /* ignore */ }
-    void this.reconcileRunningSessions({ includeStarting: true }).catch(() => {})
+    void this.reconcileRunningSessions({ includeStarting: true })
+      .then(() => this.prewarmPendingTrackSummaries())
+      .catch(() => {})
     void this.getGlabStatus().catch(() => {})
   }
 
@@ -2559,6 +2569,33 @@ export class SuperAgentRuntime {
     throw new Error(errors[0] || 'all LLM candidates failed')
   }
 
+  private async prewarmPendingTrackSummaries(): Promise<void> {
+    for (const tr of this.store.data.tracks) {
+      const linked = this.store.data.sessions.filter(
+        s => s.trackId === tr.id || tr.sessionIds.includes(s.id),
+      )
+      if (linked.length < 2 && tr.mode !== 'cross-repo') continue
+      const stillActive = linked.some(s => s.state === 'running' || s.state === 'starting' || s.state === 'queued')
+      const needsReview = linked.some(s => s.state === 'idle' && s.awaitingReview !== false)
+      if (stillActive || !needsReview) continue
+      const latestSubTs = linked.reduce((max, s) => Math.max(max, s.updatedAt || 0), 0)
+      const hasFreshRealSummary = Boolean(
+        tr.summaryFile
+        && existsSync(tr.summaryFile)
+        && tr.summaryModel
+        && tr.summaryModel !== 'deterministic'
+        && tr.summaryModel !== 'cached'
+        && (tr.summaryUpdatedAt ?? 0) >= latestSubTs,
+      )
+      if (hasFreshRealSummary) continue
+      try {
+        await this.generateTrackSummary(tr.id, false)
+      } catch {
+        // Best-effort background pre-warm.
+      }
+    }
+  }
+
   async generateTrackSummary(trackId: string, force = false): Promise<{
     track: LocalTrackRecord
     summaryMarkdown: string
@@ -2567,71 +2604,84 @@ export class SuperAgentRuntime {
     subReports: Array<{ session: ManagedSession; repo: string; markdown: string; acceptance: NonNullable<ManagedSession['acceptance']> }>
     qaHistory: IssueQaTurn[]
   } | undefined> {
-    const track = this.store.getTrack(trackId)
-    if (!track) return undefined
-    const linked = this.store.data.sessions.filter(
-      s => s.trackId === trackId || track.sessionIds.includes(s.id),
-    )
-    const subReports: TrackSubReportInput[] = []
-    for (const s of linked) {
-      const rep = await this.getSessionReport(s.id)
-      const ws = this.store.getWorkspace(s.workspaceId)
-      const repo = (s.issue?.repo ? String(s.issue.repo) : '') || ws?.name || s.title.slice(0, 28)
-      if (rep) {
-        subReports.push({ session: rep.session, repo, markdown: rep.markdown, acceptance: rep.acceptance })
-      } else {
-        const acceptance = this.evaluateSessionSync(s)
-        subReports.push({ session: s, repo, markdown: s.lastSummary || '', acceptance })
-      }
+    if (!force && this.summaryInFlight.has(trackId)) {
+      return await this.summaryInFlight.get(trackId)!
     }
 
-    const qaHistory = readQaHistory(getTrackQaPath(track.trackDir))
-    const latestSubTs = linked.reduce((max, s) => Math.max(max, s.updatedAt || 0), 0)
-    const hasRealLlmCache = Boolean(
-      track.summaryModel
-      && track.summaryModel !== 'deterministic'
-      && track.summaryModel !== 'cached',
-    )
-    if (
-      !force
-      && hasRealLlmCache
-      && track.summaryFile
-      && existsSync(track.summaryFile)
-      && (track.summaryUpdatedAt ?? 0) >= latestSubTs
-    ) {
-      const cached = readSessionReportFile(track.summaryFile)
-      if (cached) {
-        return {
-          track,
-          summaryMarkdown: cached,
-          summaryModel: track.summaryModel || 'cached',
-          summaryUpdatedAt: track.summaryUpdatedAt ?? Date.now(),
-          subReports,
-          qaHistory,
+    const work = (async () => {
+      const track = this.store.getTrack(trackId)
+      if (!track) return undefined
+      const linked = this.store.data.sessions.filter(
+        s => s.trackId === trackId || track.sessionIds.includes(s.id),
+      )
+      const subReports: TrackSubReportInput[] = []
+      for (const s of linked) {
+        const rep = await this.getSessionReport(s.id)
+        const ws = this.store.getWorkspace(s.workspaceId)
+        const repo = (s.issue?.repo ? String(s.issue.repo) : '') || ws?.name || s.title.slice(0, 28)
+        if (rep) {
+          subReports.push({ session: rep.session, repo, markdown: rep.markdown, acceptance: rep.acceptance })
+        } else {
+          const acceptance = this.evaluateSessionSync(s)
+          subReports.push({ session: s, repo, markdown: s.lastSummary || '', acceptance })
         }
       }
-    }
 
-    const result = await synthesizeTrackSummaryWithLlm({
-      track,
-      items: subReports,
-      callLlm: (prompt, systemPrompt) => this.callSummaryLlm(prompt, systemPrompt),
-    })
-    const now = Date.now()
-    track.summaryFile = result.summaryFile
-    track.summaryUpdatedAt = now
-    track.summaryModel = result.model
-    track.summaryVerdict = result.verdict
-    syncLocalTrackFile(track, this.store.data.sessions)
-    this.store.upsertTrack(track)
-    this.store.save()
-    return {
-      track,
-      summaryMarkdown: result.markdown,
-      summaryModel: result.model,
-      summaryUpdatedAt: now,
-      subReports,
-      qaHistory,
+      const qaHistory = readQaHistory(getTrackQaPath(track.trackDir))
+      const latestSubTs = linked.reduce((max, s) => Math.max(max, s.updatedAt || 0), 0)
+      const hasRealLlmCache = Boolean(
+        track.summaryModel
+        && track.summaryModel !== 'deterministic'
+        && track.summaryModel !== 'cached',
+      )
+      if (
+        !force
+        && hasRealLlmCache
+        && track.summaryFile
+        && existsSync(track.summaryFile)
+        && (track.summaryUpdatedAt ?? 0) >= latestSubTs
+      ) {
+        const cached = readSessionReportFile(track.summaryFile)
+        if (cached) {
+          return {
+            track,
+            summaryMarkdown: cached,
+            summaryModel: track.summaryModel || 'cached',
+            summaryUpdatedAt: track.summaryUpdatedAt ?? Date.now(),
+            subReports,
+            qaHistory,
+          }
+        }
+      }
+
+      const result = await synthesizeTrackSummaryWithLlm({
+        track,
+        items: subReports,
+        callLlm: (prompt, systemPrompt) => this.callSummaryLlm(prompt, systemPrompt),
+      })
+      const now = Date.now()
+      track.summaryFile = result.summaryFile
+      track.summaryUpdatedAt = now
+      track.summaryModel = result.model
+      track.summaryVerdict = result.verdict
+      syncLocalTrackFile(track, this.store.data.sessions)
+      this.store.upsertTrack(track)
+      this.store.save()
+      return {
+        track,
+        summaryMarkdown: result.markdown,
+        summaryModel: result.model,
+        summaryUpdatedAt: now,
+        subReports,
+        qaHistory,
+      }
+    })()
+
+    this.summaryInFlight.set(trackId, work)
+    try {
+      return await work
+    } finally {
+      this.summaryInFlight.delete(trackId)
     }
   }
 
@@ -2696,9 +2746,17 @@ export class SuperAgentRuntime {
       if (tr) {
         syncLocalTrackFile(tr, this.store.data.sessions)
         this.store.upsertTrack(tr)
-        if (tr.mode === 'cross-repo' && tr.state === 'done') {
-          this.pushCompletionIfAllowed(managed, `跨仓追踪 ${tr.id} 已全部完成（${tr.repos.length} 个仓库）`)
-          if (!tr.summaryFile) {
+        if (tr.state === 'done') {
+          if (tr.mode === 'cross-repo') {
+            this.pushCompletionIfAllowed(managed, `跨仓追踪 ${tr.id} 已全部完成（${tr.repos.length} 个仓库）`)
+          } else {
+            this.pushCompletionIfAllowed(managed, managed.lastSummary || `${managed.title} 已完成`)
+          }
+          const needsSummary = !tr.summaryFile
+            || !tr.summaryModel
+            || tr.summaryModel === 'deterministic'
+            || (tr.summaryUpdatedAt ?? 0) < managed.updatedAt
+          if (needsSummary) {
             void this.generateTrackSummary(tr.id, false).catch(() => {})
           }
         } else if (tr.mode !== 'cross-repo') {
@@ -2974,7 +3032,7 @@ export class SuperAgentRuntime {
       routerInbox: [...this.store.data.routerInbox].reverse(),
       gitlabRepos: [...this.store.data.gitlabRepos],
       gitlabFiltered: [...this.store.data.gitlabFiltered].reverse(),
-      tracks: [...this.store.data.tracks].reverse(),
+      tracks: [...this.store.data.tracks].reverse().map(t => ({ ...t, summaryGenerating: this.summaryInFlight.has(t.id) })),
       evals: [...this.store.data.evals].reverse(),
       completions: [...this.store.data.completions].reverse(),
       gitlabTokenConfigured: Boolean(token),
