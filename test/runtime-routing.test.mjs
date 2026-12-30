@@ -810,3 +810,77 @@ test('askSession with mode dispatch wakes idle standalone session via submitRequ
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('dispatchTask tracks worktrees, cleans up on create failure, and approveSession cleans up clean worktree', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-wt-track-'))
+  try {
+    const repoDir = path.join(dir, 'repo')
+    const customRoot = path.join(dir, 'wt-root')
+    execFileSync('mkdir', ['-p', repoDir])
+    execFileSync('git', ['init'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir })
+    writeFileSync(path.join(repoDir, 'README.md'), 'hi\n', 'utf8')
+    execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+
+    let failCreate = true
+    let seq = 0
+    const fakeCtx = {
+      get: (name) => {
+        if (name === 'sessionController') {
+          return {
+            create: async () => {
+              if (failCreate) throw new Error('host create failed')
+              return { sessionId: `sess_ok_${++seq}` }
+            },
+            rename: async () => ({}),
+            selectModel: async () => ({}),
+            resolveAgent: async (id) => ({ agent: { id: String(id), steer: async () => {}, followup: async () => {} } }),
+          }
+        }
+        return undefined
+      },
+      on: () => () => {},
+      logger: { info: () => {} },
+    }
+
+    const runtime = new SuperAgentRuntime(fakeCtx, {
+      stateDir: path.join(dir, 'state'),
+      defaultWorktreeIsolation: true,
+      worktreeRoot: customRoot,
+    })
+    const ws = runtime.store.upsertWorkspace({
+      id: 'ws_g', name: 'g', cwd: repoDir, description: '', tags: [],
+      defaultOrchestrator: false, maxConcurrency: 2, worktreeIsolation: true, createdAt: 1, updatedAt: 1,
+    })
+    const req1 = runtime.store.addRequest({
+      id: 'req_fail', text: 'fail task', mode: 'fast', state: 'routing', createdAt: 1, updatedAt: 1, dispatchIds: [],
+    })
+    await assert.rejects(
+      () => runtime.dispatchTask({ requestId: req1.id, workspaceId: ws.id, title: 'will fail', mandate: 'm', mode: 'new' }),
+      /host create failed/,
+    )
+    assert.equal(runtime.store.data.worktrees.length, 1)
+    assert.equal(runtime.store.data.worktrees[0].state, 'cleaned')
+
+    failCreate = false
+    const req2 = runtime.store.addRequest({
+      id: 'req_ok', text: 'ok task', mode: 'fast', state: 'routing', createdAt: 2, updatedAt: 2, dispatchIds: [],
+    })
+    const d2 = await runtime.dispatchTask({ requestId: req2.id, workspaceId: ws.id, title: 'succeed', mandate: 'm', mode: 'new' })
+    const tracked2 = runtime.store.getWorktreeBySession(d2.sessionId)
+    assert.ok(tracked2)
+    assert.equal(tracked2.state, 'active')
+    assert.ok(tracked2.path.startsWith(realpathSync(customRoot) + path.sep))
+
+    runtime.approveSession(d2.sessionId)
+    const deadline = Date.now() + 3000
+    while (Date.now() < deadline && runtime.store.getWorktreeBySession(d2.sessionId)?.state !== 'cleaned') {
+      await new Promise(r => setTimeout(r, 50))
+    }
+    assert.equal(runtime.store.getWorktreeBySession(d2.sessionId).state, 'cleaned')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

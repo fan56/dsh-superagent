@@ -11,10 +11,11 @@
 
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import type { ManagedSession, WorktreeInfo } from './types.ts'
+import { expandHome } from './config.ts'
+import type { ManagedSession, TrackedWorktreeRecord, WorktreeInfo } from './types.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -77,24 +78,39 @@ function pruneEmptyDir(dir: string): void {
   }
 }
 
-/** Create an isolated git worktree + branch under `<baseRepo>/.superagent-worktrees/`. */
+/**
+ * Create an isolated git worktree + branch.
+ * When `worktreeRoot` is set, places it exclusively under that unified root
+ * without touching `<baseRepo>/.superagent-worktrees/` or `.git/info/exclude`.
+ */
 export async function createTicketWorktree(params: {
   repoCwd: string
   stateDir?: string
+  worktreeRoot?: string
   workspaceName: string
   ticketKey: string
   title: string
 }): Promise<WorktreeInfo> {
   const baseRepo = await git(['rev-parse', '--show-toplevel'], params.repoCwd)
   const baseRef = await git(['rev-parse', 'HEAD'], baseRepo)
-  await ensureLocalGitExclude(baseRepo)
   const keySlug = params.ticketKey.toLowerCase().replace(/[^a-z0-9-]/g, '-')
   const titleSlug = slugify(params.title, 24)
   const suffix = randomUUID().slice(0, 4)
 
-  const wtRoot = path.join(baseRepo, WORKTREE_DIR_NAME)
-  mkdirSync(wtRoot, { recursive: true })
-  const wtPath = path.join(wtRoot, `${keySlug}-${titleSlug}-${suffix}`)
+  const customRoot = params.worktreeRoot?.trim() ? path.resolve(expandHome(params.worktreeRoot.trim())) : ''
+  let wtPath: string
+  if (customRoot) {
+    mkdirSync(customRoot, { recursive: true })
+    let realCustomRoot = customRoot
+    try { realCustomRoot = realpathSync(customRoot) } catch { /* keep resolved path */ }
+    const repoSlug = slugify(path.basename(baseRepo) || params.workspaceName, 24)
+    wtPath = path.join(realCustomRoot, `${repoSlug}--${keySlug}-${titleSlug}-${suffix}`)
+  } else {
+    await ensureLocalGitExclude(baseRepo)
+    const wtRoot = path.join(baseRepo, WORKTREE_DIR_NAME)
+    mkdirSync(wtRoot, { recursive: true })
+    wtPath = path.join(wtRoot, `${keySlug}-${titleSlug}-${suffix}`)
+  }
   const branch = `sa/${keySlug}-${titleSlug}-${suffix}`
 
   await git(['worktree', 'add', '-b', branch, wtPath, 'HEAD'], baseRepo)
@@ -203,90 +219,260 @@ export async function cleanupWorktree(
   }
 }
 
-async function gcWorktreeCandidate(wtPathRaw: string, protectedPaths: Set<string>): Promise<number> {
-  const wtPath = path.resolve(wtPathRaw)
-  if (protectedPaths.has(wtPath)) return 0
+function canonicalPath(p: string): string {
+  const resolved = path.resolve(p)
+  try { return realpathSync(resolved) } catch { return resolved }
+}
+
+export interface WorktreeGcResult {
+  cleanedClean: number
+  cleanedExpired: number
+  cleanedOverflow: number
+  cleanedOrphans: number
+  remainingActive: number
+  remainingRetained: number
+  totalCleaned: number
+}
+
+async function resolveWorktreeGitMeta(wtPath: string): Promise<{ baseRepo: string; branch: string } | undefined> {
   try {
     const commonDirRaw = await git(['rev-parse', '--git-common-dir'], wtPath)
     const commonDir = path.resolve(wtPath, commonDirRaw)
     const baseRepo = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : path.dirname(commonDir)
     const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'], wtPath).catch(() => '')
+    return { baseRepo, branch: branch && branch !== 'HEAD' ? branch : '' }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 3-pass Worktree garbage collector:
+ * 1) Sweep tracked registry: clean unused safe worktrees and force-clean expired dirty ones.
+ * 2) Scan filesystem roots (`worktreeRoot`, `<repo>/.superagent-worktrees/`, legacy `<stateDir>/worktrees/`):
+ *    remove clean orphans, force-clean expired dirty orphans, and register remaining ones for tracking.
+ * 3) Enforce `maxCount` cap by evicting oldest unused non-active worktrees first.
+ */
+export async function gcWorktrees(params: {
+  stateDir: string
+  sessions: readonly ManagedSession[]
+  tracked: TrackedWorktreeRecord[]
+  repoDirs?: readonly string[]
+  worktreeRoot?: string
+  retentionDays?: number
+  maxCount?: number
+  now?: number
+}): Promise<WorktreeGcResult> {
+  const now = params.now ?? Date.now()
+  const retentionMs = Math.max(1, params.retentionDays ?? 14) * 86_400_000
+  const maxCount = Math.max(1, params.maxCount ?? 200)
+
+  const activePaths = new Set<string>()
+  for (const s of params.sessions) {
+    const wtPath = s.worktree?.path
+    if (!wtPath) continue
+    const isActiveSession = s.state === 'running' || s.state === 'starting' || s.state === 'queued' || s.state === 'pending'
+    if (isActiveSession) activePaths.add(canonicalPath(wtPath))
+  }
+
+  let cleanedClean = 0
+  let cleanedExpired = 0
+  let cleanedOverflow = 0
+  let cleanedOrphans = 0
+
+  const liveTrackedPaths = new Set<string>()
+
+  // Pass 1: Tracked registry sweep.
+  for (const rec of params.tracked) {
+    if (rec.state !== 'active' && rec.state !== 'dirty_retained') continue
+    const resolved = canonicalPath(rec.path)
+    if (activePaths.has(resolved)) {
+      rec.state = 'active'
+      liveTrackedPaths.add(resolved)
+      continue
+    }
+    const status = await inspectWorktree(rec)
+    if (!status.exists) {
+      await git(['-C', rec.baseRepo, 'worktree', 'prune'], rec.baseRepo).catch(() => '')
+      if (rec.branch) {
+        await git(['-C', rec.baseRepo, 'branch', '-d', rec.branch], rec.baseRepo).catch(() => '')
+      }
+      rec.state = 'cleaned'
+      rec.dirtyCount = 0
+      rec.unmergedCommits = 0
+      rec.cleanedAt = now
+      cleanedClean++
+      continue
+    }
+    if (status.cleanAndSafe) {
+      const cleaned = await cleanupWorktree(rec, { force: false })
+      Object.assign(rec, cleaned, { cleanedAt: cleaned.cleanedAt ?? now })
+      if (cleaned.state === 'cleaned') cleanedClean++
+      else liveTrackedPaths.add(resolved)
+      continue
+    }
+    rec.dirtyCount = status.dirtyCount
+    rec.unmergedCommits = status.unmergedCommits
+    rec.state = 'dirty_retained'
+    const ageMs = now - (rec.lastUsedAt || rec.createdAt || now)
+    if (ageMs >= retentionMs) {
+      const cleaned = await cleanupWorktree(rec, { force: true })
+      Object.assign(rec, cleaned, { cleanedAt: cleaned.cleanedAt ?? now })
+      if (cleaned.state === 'cleaned') cleanedExpired++
+      else liveTrackedPaths.add(resolved)
+    } else {
+      liveTrackedPaths.add(resolved)
+    }
+  }
+
+  // Pass 2: Filesystem orphan scan across custom root, repo-local roots, and legacy root.
+  const scanDirEntries: string[] = []
+  const seenScanRoots = new Set<string>()
+  const pushWorktreeChildren = (rootDir: string, pruneRootIfEmpty: boolean) => {
+    const resolvedRoot = canonicalPath(rootDir)
+    if (seenScanRoots.has(resolvedRoot) || !existsSync(resolvedRoot)) return
+    seenScanRoots.add(resolvedRoot)
+    try {
+      for (const entry of readdirSync(resolvedRoot, { withFileTypes: true })) {
+        if (entry.isDirectory()) scanDirEntries.push(path.join(resolvedRoot, entry.name))
+      }
+      if (pruneRootIfEmpty) pruneEmptyDir(resolvedRoot)
+    } catch {
+      // Skip unreadable directory.
+    }
+  }
+
+  const customRoot = params.worktreeRoot?.trim() ? canonicalPath(expandHome(params.worktreeRoot.trim())) : ''
+  if (customRoot) pushWorktreeChildren(customRoot, false)
+
+  const seenRepos = new Set<string>()
+  const candidateRepos = [
+    ...(params.repoDirs ?? []),
+    ...params.sessions.map(s => s.worktree?.baseRepo).filter((d): d is string => Boolean(d)),
+    ...params.tracked.map(t => t.baseRepo).filter(Boolean),
+  ]
+  for (const dir of candidateRepos) {
+    if (!dir) continue
+    const resolved = canonicalPath(dir)
+    if (seenRepos.has(resolved)) continue
+    seenRepos.add(resolved)
+    pushWorktreeChildren(path.join(resolved, WORKTREE_DIR_NAME), true)
+  }
+
+  const legacyRoot = path.join(params.stateDir, 'worktrees')
+  if (existsSync(legacyRoot)) {
+    try {
+      for (const wsEntry of readdirSync(legacyRoot, { withFileTypes: true })) {
+        if (!wsEntry.isDirectory()) continue
+        pushWorktreeChildren(path.join(legacyRoot, wsEntry.name), true)
+      }
+    } catch {
+      // Skip unreadable directory.
+    }
+  }
+
+  const seenCandidates = new Set<string>()
+  for (const wtPathRaw of scanDirEntries) {
+    const wtPath = canonicalPath(wtPathRaw)
+    if (seenCandidates.has(wtPath) || activePaths.has(wtPath) || liveTrackedPaths.has(wtPath)) continue
+    seenCandidates.add(wtPath)
+    const meta = await resolveWorktreeGitMeta(wtPath)
+    if (!meta) continue
+
     const res = await cleanupWorktree({
       path: wtPath,
-      branch: branch && branch !== 'HEAD' ? branch : '',
-      baseRepo,
+      branch: meta.branch,
+      baseRepo: meta.baseRepo,
       state: 'active',
     }, { force: false })
-    return res.state === 'cleaned' ? 1 : 0
-  } catch {
-    // Not a valid git worktree or inaccessible; skip safely.
-    return 0
+    if (res.state === 'cleaned') {
+      cleanedOrphans++
+      continue
+    }
+
+    let mtimeMs = now
+    try { mtimeMs = statSync(wtPath).mtimeMs } catch { /* ignore */ }
+    if (now - mtimeMs >= retentionMs) {
+      const forced = await cleanupWorktree({
+        path: wtPath,
+        branch: meta.branch,
+        baseRepo: meta.baseRepo,
+        state: 'dirty_retained',
+      }, { force: true })
+      if (forced.state === 'cleaned') {
+        cleanedExpired++
+        continue
+      }
+    }
+
+    // Track remaining dirty orphan so future TTL & maxCount sweeps govern it.
+    params.tracked.push({
+      id: `wt_orphan_${randomUUID().slice(0, 6)}`,
+      path: wtPath,
+      branch: meta.branch,
+      baseRepo: meta.baseRepo,
+      state: 'dirty_retained',
+      dirtyCount: res.dirtyCount ?? 0,
+      unmergedCommits: res.unmergedCommits ?? 0,
+      createdAt: Math.floor(mtimeMs),
+      lastUsedAt: Math.floor(mtimeMs),
+    })
+    liveTrackedPaths.add(wtPath)
+  }
+
+  // Prune any emptied repo-local / legacy roots after orphan removal.
+  for (const root of seenScanRoots) {
+    if (path.basename(root) === WORKTREE_DIR_NAME || root.startsWith(legacyRoot + path.sep)) {
+      pruneEmptyDir(root)
+    }
+  }
+  if (existsSync(legacyRoot)) pruneEmptyDir(legacyRoot)
+
+  // Pass 3: Enforce maxCount cap by evicting oldest unused non-active worktrees.
+  const liveRecords = params.tracked.filter(r => r.state === 'active' || r.state === 'dirty_retained')
+  const liveActive = liveRecords.filter(r => activePaths.has(canonicalPath(r.path)))
+  const evictable = liveRecords
+    .filter(r => !activePaths.has(canonicalPath(r.path)))
+    .sort((a, b) => (a.lastUsedAt || a.createdAt || 0) - (b.lastUsedAt || b.createdAt || 0))
+
+  while (liveActive.length + evictable.length > maxCount && evictable.length > 0) {
+    const oldest = evictable.shift()!
+    const forced = await cleanupWorktree(oldest, { force: true })
+    Object.assign(oldest, forced, { cleanedAt: forced.cleanedAt ?? now })
+    if (oldest.state === 'cleaned') cleanedOverflow++
+  }
+
+  const remainingActive = params.tracked.filter(r => r.state === 'active').length
+  const remainingRetained = params.tracked.filter(r => r.state === 'dirty_retained').length
+  const totalCleaned = cleanedClean + cleanedExpired + cleanedOverflow + cleanedOrphans
+
+  return {
+    cleanedClean,
+    cleanedExpired,
+    cleanedOverflow,
+    cleanedOrphans,
+    remainingActive,
+    remainingRetained,
+    totalCleaned,
   }
 }
 
 /**
  * Remove only clean orphaned worktrees inside `<repo>/.superagent-worktrees/`
- * and legacy `<stateDir>/worktrees/`.
+ * and legacy `<stateDir>/worktrees/`. Backward-compatible wrapper around `gcWorktrees`.
  */
 export async function gcOrphanWorktrees(
   stateDir: string,
   sessions: readonly ManagedSession[],
   repoDirs: readonly string[] = [],
 ): Promise<number> {
-  const protectedPaths = new Set<string>()
-  for (const s of sessions) {
-    const wtPath = s.worktree?.path
-    if (!wtPath) continue
-    const isActiveSession = s.state === 'running' || s.state === 'starting' || s.state === 'queued' || s.state === 'pending'
-    if (isActiveSession || s.worktree?.state === 'dirty_retained') {
-      protectedPaths.add(path.resolve(wtPath))
-    }
-  }
-
-  let cleaned = 0
-
-  // 1. Clean repo-local `<baseRepo>/.superagent-worktrees/` directories.
-  const seenRepos = new Set<string>()
-  const candidateRepos = [
-    ...repoDirs,
-    ...sessions.map(s => s.worktree?.baseRepo).filter((d): d is string => Boolean(d)),
-  ]
-  for (const dir of candidateRepos) {
-    if (!dir) continue
-    const resolved = path.resolve(dir)
-    if (seenRepos.has(resolved)) continue
-    seenRepos.add(resolved)
-    const wtRoot = path.join(resolved, WORKTREE_DIR_NAME)
-    if (!existsSync(wtRoot)) continue
-    try {
-      for (const wtEntry of readdirSync(wtRoot, { withFileTypes: true })) {
-        if (!wtEntry.isDirectory()) continue
-        cleaned += await gcWorktreeCandidate(path.join(wtRoot, wtEntry.name), protectedPaths)
-      }
-      pruneEmptyDir(wtRoot)
-    } catch {
-      // Skip unreadable directory.
-    }
-  }
-
-  // 2. Clean legacy `<stateDir>/worktrees/<ws>/` directories if present.
-  const legacyRoot = path.join(stateDir, 'worktrees')
-  if (existsSync(legacyRoot)) {
-    try {
-      for (const wsEntry of readdirSync(legacyRoot, { withFileTypes: true })) {
-        if (!wsEntry.isDirectory()) continue
-        const wsDir = path.join(legacyRoot, wsEntry.name)
-        for (const wtEntry of readdirSync(wsDir, { withFileTypes: true })) {
-          if (!wtEntry.isDirectory()) continue
-          cleaned += await gcWorktreeCandidate(path.join(wsDir, wtEntry.name), protectedPaths)
-        }
-        pruneEmptyDir(wsDir)
-      }
-      pruneEmptyDir(legacyRoot)
-    } catch {
-      // Skip unreadable directory.
-    }
-  }
-
-  return cleaned
+  const res = await gcWorktrees({
+    stateDir,
+    sessions,
+    tracked: [],
+    repoDirs,
+    retentionDays: 3650,
+    maxCount: 100000,
+  })
+  return res.totalCleaned
 }

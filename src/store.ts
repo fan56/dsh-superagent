@@ -25,6 +25,7 @@ import type {
   RequestState,
   RouterInboxItem,
   SuperAgentStateData,
+  TrackedWorktreeRecord,
   UserRequestCard,
   WorkerSnapshot,
   WorkerState,
@@ -41,6 +42,7 @@ const MAX_SEEN_NOTES = 1000
 const MAX_EVALS = 300
 const MAX_COMPLETIONS = 100
 const MAX_TRACKS = 200
+const MAX_WORKTREES = 2500
 
 export function createEmptyState(): SuperAgentStateData {
   return {
@@ -57,6 +59,7 @@ export function createEmptyState(): SuperAgentStateData {
     gitlabFiltered: [],
     gitlabSeenNoteIds: [],
     tracks: [],
+    worktrees: [],
     evals: [],
     completions: [],
     runtime: {
@@ -160,6 +163,33 @@ export class SuperAgentStore {
         ? Math.floor(raw.nextTicketSeq)
         : Math.max(1, maxSeq + 1)
       const tracks = Array.isArray(raw.tracks) ? raw.tracks : []
+      const rawWorktrees: TrackedWorktreeRecord[] = Array.isArray(raw.worktrees) ? raw.worktrees : []
+      const wtByPath = new Set(rawWorktrees.filter(w => w && w.path).map(w => path.resolve(w.path)))
+      const worktrees: TrackedWorktreeRecord[] = [...rawWorktrees]
+      for (const s of sessions) {
+        if (!s.worktree?.path) continue
+        const resolved = path.resolve(s.worktree.path)
+        if (wtByPath.has(resolved)) continue
+        wtByPath.add(resolved)
+        worktrees.push({
+          id: `wt_${s.ticketKey.toLowerCase()}`,
+          path: s.worktree.path,
+          branch: s.worktree.branch,
+          baseRepo: s.worktree.baseRepo,
+          ...(s.worktree.baseRef ? { baseRef: s.worktree.baseRef } : {}),
+          sessionId: s.id,
+          ticketKey: s.ticketKey,
+          ...(s.trackId ? { trackId: s.trackId } : {}),
+          workspaceId: s.workspaceId,
+          state: s.worktree.state,
+          ...(typeof s.worktree.dirtyCount === 'number' ? { dirtyCount: s.worktree.dirtyCount } : {}),
+          ...(typeof s.worktree.unmergedCommits === 'number' ? { unmergedCommits: s.worktree.unmergedCommits } : {}),
+          createdAt: s.createdAt || Date.now(),
+          lastUsedAt: s.updatedAt || s.createdAt || Date.now(),
+          ...(s.worktree.cleanedAt ? { cleanedAt: s.worktree.cleanedAt } : {}),
+          ...(s.worktree.error ? { error: s.worktree.error } : {}),
+        })
+      }
       let maxTrackSeq = 0
       for (const tr of tracks) {
         const m = typeof tr.id === 'string' ? /^TRK-(\d+)$/i.exec(tr.id.trim()) : null
@@ -182,6 +212,7 @@ export class SuperAgentStore {
         gitlabFiltered: Array.isArray(raw.gitlabFiltered) ? raw.gitlabFiltered : [],
         gitlabSeenNoteIds: Array.isArray(raw.gitlabSeenNoteIds) ? raw.gitlabSeenNoteIds : [],
         tracks,
+        worktrees,
         evals: Array.isArray(raw.evals) ? raw.evals : [],
         completions: Array.isArray(raw.completions) ? raw.completions : [],
         runtime: {
@@ -244,6 +275,14 @@ export class SuperAgentStore {
       const keepActive = this.data.tracks.filter(t => t.state === 'active')
       const rest = this.data.tracks.filter(t => t.state !== 'active').slice(-(MAX_TRACKS - keepActive.length))
       this.data.tracks = [...rest, ...keepActive]
+    }
+    if (this.data.worktrees.length > MAX_WORKTREES) {
+      const keepLive = this.data.worktrees.filter(w => w.state === 'active' || w.state === 'dirty_retained')
+      const rest = this.data.worktrees
+        .filter(w => w.state !== 'active' && w.state !== 'dirty_retained')
+        .sort((a, b) => (a.cleanedAt || a.lastUsedAt || a.createdAt) - (b.cleanedAt || b.lastUsedAt || b.createdAt))
+        .slice(-Math.max(0, MAX_WORKTREES - keepLive.length))
+      this.data.worktrees = [...rest, ...keepLive]
     }
   }
 
@@ -391,6 +430,29 @@ export class SuperAgentStore {
     this.data.evals.push(record)
     this.save()
     return record
+  }
+
+  getWorktreeByPath(wtPath: string): TrackedWorktreeRecord | undefined {
+    const resolved = path.resolve(wtPath)
+    return this.data.worktrees.find(w => path.resolve(w.path) === resolved)
+  }
+
+  getWorktreeBySession(sessionId: string): TrackedWorktreeRecord | undefined {
+    return this.data.worktrees.find(w => w.sessionId === sessionId)
+  }
+
+  upsertWorktree(rec: TrackedWorktreeRecord): TrackedWorktreeRecord {
+    const resolved = path.resolve(rec.path)
+    const idx = this.data.worktrees.findIndex(w => path.resolve(w.path) === resolved)
+    if (idx >= 0) {
+      const merged: TrackedWorktreeRecord = { ...this.data.worktrees[idx], ...rec, path: rec.path }
+      this.data.worktrees[idx] = merged
+      this.save()
+      return merged
+    }
+    this.data.worktrees.push(rec)
+    this.save()
+    return rec
   }
 
   addCompletion(notice: CompletionNotice): CompletionNotice {

@@ -241,6 +241,25 @@ export interface WorktreeInfo {
   error?: string
 }
 
+export interface TrackedWorktreeRecord {
+  id: string
+  path: string
+  branch: string
+  baseRepo: string
+  baseRef?: string
+  sessionId?: string
+  ticketKey?: string
+  trackId?: string
+  workspaceId?: string
+  state: 'active' | 'dirty_retained' | 'cleaned' | 'failed'
+  dirtyCount?: number
+  unmergedCommits?: number
+  createdAt: number
+  lastUsedAt: number
+  cleanedAt?: number
+  error?: string
+}
+
 export interface CandidateMatchSnapshot {
   sessionId: string
   ticketKey: string
@@ -461,6 +480,9 @@ export interface SuperAgentSettings {
   defaultWorkerOrchestrator: boolean
   defaultOrchestratorCombo: string
   defaultWorktreeIsolation: boolean
+  worktreeRoot: string
+  worktreeRetentionDays: number
+  worktreeMaxCount: number
   routerProvider: string
   routerModel: string
   routerEffort: string
@@ -520,6 +542,7 @@ export interface SuperAgentStateData {
   gitlabFiltered: GitLabFilteredItem[]
   gitlabSeenNoteIds: string[]
   tracks: LocalTrackRecord[]
+  worktrees: TrackedWorktreeRecord[]
   evals: EvalRecord[]
   completions: CompletionNotice[]
   runtime: RuntimeMeta
@@ -572,6 +595,7 @@ export interface DashboardSnapshot {
   gitlabRepos: GitLabRepoMonitor[]
   gitlabFiltered: GitLabFilteredItem[]
   tracks: LocalTrackRecord[]
+  worktrees: TrackedWorktreeRecord[]
   evals: EvalRecord[]
   completions: CompletionNotice[]
   gitlabTokenConfigured: boolean

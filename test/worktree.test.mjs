@@ -9,6 +9,7 @@ import {
   createTicketWorktree,
   inspectWorktree,
   cleanupWorktree,
+  gcWorktrees,
   gcOrphanWorktrees,
 } from '../lib/index.js'
 
@@ -109,6 +110,94 @@ test('worktree lifecycle: clean auto-clean, dirty retention, unmerged retention,
 
     await cleanupWorktree(keptUnmerged, { force: true })
     assert.equal(existsSync(path.join(repoDir, '.superagent-worktrees')), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('createTicketWorktree honors unified worktreeRoot without modifying base repo', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-wt-root-'))
+  try {
+    const repoDir = initTempRepo(dir)
+    const customRoot = path.join(dir, 'all-worktrees')
+    const wt = await createTicketWorktree({
+      repoCwd: repoDir,
+      worktreeRoot: customRoot,
+      workspaceName: 'demo-repo',
+      ticketKey: 'T-10',
+      title: 'unified root',
+    })
+    const realRoot = realpathSync(customRoot)
+    assert.equal(wt.path.startsWith(realRoot + path.sep), true)
+    assert.equal(existsSync(path.join(repoDir, '.superagent-worktrees')), false)
+    assert.equal(existsSync(path.join(repoDir, '.git', 'info', 'exclude')) && /superagent-worktrees/.test(execFileSync('cat', [path.join(repoDir, '.git', 'info', 'exclude')], { encoding: 'utf8' })), false)
+
+    await cleanupWorktree(wt, { force: true })
+    assert.equal(existsSync(wt.path), false)
+    assert.equal(existsSync(customRoot), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('gcWorktrees cleans unused worktrees, protects active ones, enforces TTL, and enforces maxCount cap', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-wt-gc-'))
+  try {
+    const repoDir = initTempRepo(dir)
+    const stateDir = path.join(dir, 'state')
+    const customRoot = path.join(dir, 'wt-root')
+    const now = Date.now()
+    const dayMs = 86_400_000
+
+    // 1. Active running session worktree (must survive TTL and maxCount).
+    const wtActive = await createTicketWorktree({ repoCwd: repoDir, worktreeRoot: customRoot, workspaceName: 'repo', ticketKey: 'T-1', title: 'active' })
+    writeFileSync(path.join(wtActive.path, 'wip.txt'), 'wip\n', 'utf8')
+
+    // 2. Clean unused finished worktree (must be cleaned immediately).
+    const wtClean = await createTicketWorktree({ repoCwd: repoDir, worktreeRoot: customRoot, workspaceName: 'repo', ticketKey: 'T-2', title: 'clean' })
+
+    // 3. Expired dirty retained worktree (16 days old, retention 14 days -> force cleaned).
+    const wtExpired = await createTicketWorktree({ repoCwd: repoDir, worktreeRoot: customRoot, workspaceName: 'repo', ticketKey: 'T-3', title: 'expired' })
+    writeFileSync(path.join(wtExpired.path, 'old.txt'), 'old\n', 'utf8')
+
+    // 4. Two fresh dirty retained worktrees (1 day old, 2 days old).
+    const wtFreshOld = await createTicketWorktree({ repoCwd: repoDir, worktreeRoot: customRoot, workspaceName: 'repo', ticketKey: 'T-4', title: 'fresh-old' })
+    writeFileSync(path.join(wtFreshOld.path, 'f1.txt'), 'f1\n', 'utf8')
+    const wtFreshNew = await createTicketWorktree({ repoCwd: repoDir, worktreeRoot: customRoot, workspaceName: 'repo', ticketKey: 'T-5', title: 'fresh-new' })
+    writeFileSync(path.join(wtFreshNew.path, 'f2.txt'), 'f2\n', 'utf8')
+
+    const tracked = [
+      { id: 'w1', ...wtActive, sessionId: 's_active', createdAt: now - 30 * dayMs, lastUsedAt: now - 30 * dayMs },
+      { id: 'w2', ...wtClean, sessionId: 's_clean', createdAt: now - dayMs, lastUsedAt: now - dayMs },
+      { id: 'w3', ...wtExpired, sessionId: 's_exp', state: 'dirty_retained', createdAt: now - 16 * dayMs, lastUsedAt: now - 16 * dayMs },
+      { id: 'w4', ...wtFreshOld, sessionId: 's_f1', state: 'dirty_retained', createdAt: now - 3 * dayMs, lastUsedAt: now - 3 * dayMs },
+      { id: 'w5', ...wtFreshNew, sessionId: 's_f2', state: 'dirty_retained', createdAt: now - 1 * dayMs, lastUsedAt: now - 1 * dayMs },
+    ]
+    const sessions = [
+      { id: 's_active', ticketKey: 'T-1', workspaceId: 'ws', title: 'active', state: 'running', worktree: wtActive, turns: 1, inputTokens: 0, outputTokens: 0, pendingQuestionCount: 0, holdsSlot: true, orchestratorEnabled: false, createdAt: now, updatedAt: now },
+    ]
+
+    // With maxCount=2, active (1) + newest fresh (1) survive; clean, expired, and oldest fresh are cleaned!
+    const res = await gcWorktrees({
+      stateDir,
+      sessions,
+      tracked,
+      repoDirs: [repoDir],
+      worktreeRoot: customRoot,
+      retentionDays: 14,
+      maxCount: 2,
+      now,
+    })
+    assert.equal(res.cleanedClean, 1)
+    assert.equal(res.cleanedExpired, 1)
+    assert.equal(res.cleanedOverflow, 1)
+    assert.equal(res.remainingActive, 1)
+    assert.equal(res.remainingRetained, 1)
+    assert.equal(existsSync(wtActive.path), true)
+    assert.equal(existsSync(wtClean.path), false)
+    assert.equal(existsSync(wtExpired.path), false)
+    assert.equal(existsSync(wtFreshOld.path), false)
+    assert.equal(existsSync(wtFreshNew.path), true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

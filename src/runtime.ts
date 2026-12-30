@@ -72,7 +72,8 @@ import {
   slugifyProjectName,
   syncLocalTrackFile,
 } from './tracks.ts'
-import { cleanupWorktree, createTicketWorktree, gcOrphanWorktrees, inspectWorktree, isGitRepo } from './worktree.ts'
+import { cleanupWorktree, createTicketWorktree, gcWorktrees, inspectWorktree, isGitRepo } from './worktree.ts'
+import type { WorktreeGcResult } from './worktree.ts'
 import type {
   DashboardSnapshot,
   DisambiguationOption,
@@ -147,6 +148,7 @@ export class SuperAgentRuntime {
   private disposers: Array<() => void> = []
   private gitlabPollTimer?: ReturnType<typeof setInterval>
   private gitlabPolling = false
+  private worktreeGcTimer?: ReturnType<typeof setInterval>
   private reconcilingSessions = false
   private cachedGlabStatus?: GlabStatus
   private scopedLlm?: ScopedLlmLike
@@ -230,6 +232,9 @@ export class SuperAgentRuntime {
     ) {
       this.restartGitLabPoller()
     }
+    if (patch.worktreeRetentionDays !== undefined || patch.worktreeMaxCount !== undefined) {
+      void this.runWorktreeGc().catch(() => {})
+    }
     return this.settings
   }
 
@@ -255,12 +260,14 @@ export class SuperAgentRuntime {
     this.disposers.push(this.questions.install(this.ctx))
     this.installHostListeners()
     this.restartGitLabPoller()
-    const repoDirs = [
-      ...this.store.data.workspaces.map(w => w.cwd),
-      ...this.store.data.gitlabRepos.map(r => r.localPath).filter(Boolean),
-    ]
-    void gcOrphanWorktrees(this.settings.stateDir, this.store.data.sessions, repoDirs).catch(() => {})
+    void this.runWorktreeGc().catch(() => {})
     try { gcExpiredScratchDirs(this.settings.scratchRoot, this.settings.scratchRetentionDays, this.store.data.sessions) } catch { /* ignore */ }
+    if (this.worktreeGcTimer) clearInterval(this.worktreeGcTimer)
+    this.worktreeGcTimer = setInterval(() => {
+      void this.runWorktreeGc().catch(() => {})
+      try { gcExpiredScratchDirs(this.settings.scratchRoot, this.settings.scratchRetentionDays, this.store.data.sessions) } catch { /* ignore */ }
+    }, 6 * 3600 * 1000)
+    this.worktreeGcTimer.unref?.()
     void this.reconcileRunningSessions({ includeStarting: true })
       .then(() => this.prewarmPendingTrackSummaries())
       .catch(() => {})
@@ -317,6 +324,10 @@ export class SuperAgentRuntime {
     if (this.gitlabPollTimer) {
       clearInterval(this.gitlabPollTimer)
       this.gitlabPollTimer = undefined
+    }
+    if (this.worktreeGcTimer) {
+      clearInterval(this.worktreeGcTimer)
+      this.worktreeGcTimer = undefined
     }
     for (const d of this.disposers) {
       try { d() } catch { /* ignore */ }
@@ -1678,6 +1689,15 @@ export class SuperAgentRuntime {
         this.store.upsertTrack(tr)
       }
     }
+    if (session.worktree?.path) {
+      this.syncTrackedWorktree(session.worktree, {
+        sessionId: session.id,
+        ticketKey: session.ticketKey,
+        trackId: session.trackId,
+        workspaceId: session.workspaceId,
+        now,
+      })
+    }
 
     this.store.pushInbox({
       id: newId('inbox'),
@@ -1795,11 +1815,17 @@ export class SuperAgentRuntime {
         worktree = await createTicketWorktree({
           repoCwd: ws.cwd,
           stateDir: this.settings.stateDir,
+          worktreeRoot: this.settings.worktreeRoot,
           workspaceName: ws.name,
           ticketKey,
           title: params.title,
         })
         targetCwd = worktree.path
+        this.syncTrackedWorktree(worktree, {
+          ticketKey,
+          trackId: params.trackId,
+          workspaceId: ws.id,
+        })
       } catch (err) {
         worktree = {
           path: ws.cwd,
@@ -1816,31 +1842,51 @@ export class SuperAgentRuntime {
       sessionId = params.sessionId
     } else {
       let created: { sessionId: SessionId }
-      if (worktree && worktree.state === 'active') {
-        // Option A: create isolated worktree session directly by cwd so DSH sidebar
-        // Workspaces are never polluted with temporary worktree entries.
-        created = await controller.create({
-          cwd: worktree.path,
-          agentPreset: WORKER_PRESET,
-        })
-      } else if (wsRegistry) {
-        const resolvedBase = path.resolve(ws.cwd)
-        const existingHostWs = wsRegistry.list?.().find(w => {
-          const wPath = w.path ?? (w.defaultEnvironmentId ? wsRegistry.environments?.mainDirectory?.(w.defaultEnvironmentId) : undefined)
-          return Boolean(wPath && path.resolve(wPath) === resolvedBase)
-        })
-        const hostWs = existingHostWs ?? await wsRegistry.create(ws.cwd, ws.name)
-        created = await controller.create({
-          workspaceId: hostWs.id as WorkspaceId,
-          agentPreset: WORKER_PRESET,
-        })
-      } else {
-        created = await controller.create({
-          cwd: targetCwd,
-          agentPreset: WORKER_PRESET,
-        })
+      try {
+        if (worktree && worktree.state === 'active') {
+          // Option A: create isolated worktree session directly by cwd so DSH sidebar
+          // Workspaces are never polluted with temporary worktree entries.
+          created = await controller.create({
+            cwd: worktree.path,
+            agentPreset: WORKER_PRESET,
+          })
+        } else if (wsRegistry) {
+          const resolvedBase = path.resolve(ws.cwd)
+          const existingHostWs = wsRegistry.list?.().find(w => {
+            const wPath = w.path ?? (w.defaultEnvironmentId ? wsRegistry.environments?.mainDirectory?.(w.defaultEnvironmentId) : undefined)
+            return Boolean(wPath && path.resolve(wPath) === resolvedBase)
+          })
+          const hostWs = existingHostWs ?? await wsRegistry.create(ws.cwd, ws.name)
+          created = await controller.create({
+            workspaceId: hostWs.id as WorkspaceId,
+            agentPreset: WORKER_PRESET,
+          })
+        } else {
+          created = await controller.create({
+            cwd: targetCwd,
+            agentPreset: WORKER_PRESET,
+          })
+        }
+      } catch (err) {
+        if (worktree && worktree.state === 'active') {
+          const cleaned = await cleanupWorktree(worktree, { force: true }).catch(() => worktree)
+          this.syncTrackedWorktree(cleaned, {
+            ticketKey,
+            trackId: params.trackId,
+            workspaceId: ws.id,
+          })
+        }
+        throw err
       }
       sessionId = String(created.sessionId)
+      if (worktree && worktree.state === 'active') {
+        this.syncTrackedWorktree(worktree, {
+          sessionId,
+          ticketKey,
+          trackId: params.trackId,
+          workspaceId: ws.id,
+        })
+      }
       await controller.rename({ sessionId: created.sessionId, title: `${ticketKey} ${params.title}`.slice(0, 64) })
       if (useOrchestrator) {
         try {
@@ -2203,6 +2249,8 @@ export class SuperAgentRuntime {
     for (const s of linked) {
       if (s.state !== 'done' && s.state !== 'aborted') {
         await this.finishSession(s.id)
+      } else if (s.worktree?.state === 'active' || s.worktree?.state === 'dirty_retained') {
+        void this.cleanupSessionWorktree(s.id, false).catch(() => {})
       }
     }
     const now = Date.now()
@@ -2230,6 +2278,8 @@ export class SuperAgentRuntime {
     for (const s of linked) {
       if (s.state !== 'done' && s.state !== 'aborted') {
         await this.stopSession(s.id)
+      } else if (s.worktree?.state === 'active' || s.worktree?.state === 'dirty_retained') {
+        void this.cleanupSessionWorktree(s.id, false).catch(() => {})
       }
     }
     const now = Date.now()
@@ -2248,12 +2298,85 @@ export class SuperAgentRuntime {
     return track
   }
 
+  /** Keep the persistent Worktree registry synced with every created/updated/cleaned worktree. */
+  private syncTrackedWorktree(
+    wt: WorktreeInfo,
+    meta: { sessionId?: string; ticketKey?: string; trackId?: string; workspaceId?: string; now?: number },
+  ): void {
+    if (!wt.path) return
+    const now = meta.now ?? Date.now()
+    const existing = this.store.getWorktreeByPath(wt.path)
+    this.store.upsertWorktree({
+      id: existing?.id ?? newId('wt'),
+      path: wt.path,
+      branch: wt.branch || existing?.branch || '',
+      baseRepo: wt.baseRepo || existing?.baseRepo || '',
+      ...(wt.baseRef || existing?.baseRef ? { baseRef: wt.baseRef ?? existing?.baseRef } : {}),
+      ...(meta.sessionId || existing?.sessionId ? { sessionId: meta.sessionId ?? existing?.sessionId } : {}),
+      ...(meta.ticketKey || existing?.ticketKey ? { ticketKey: meta.ticketKey ?? existing?.ticketKey } : {}),
+      ...(meta.trackId || existing?.trackId ? { trackId: meta.trackId ?? existing?.trackId } : {}),
+      ...(meta.workspaceId || existing?.workspaceId ? { workspaceId: meta.workspaceId ?? existing?.workspaceId } : {}),
+      state: wt.state,
+      ...(typeof wt.dirtyCount === 'number' ? { dirtyCount: wt.dirtyCount } : {}),
+      ...(typeof wt.unmergedCommits === 'number' ? { unmergedCommits: wt.unmergedCommits } : {}),
+      createdAt: existing?.createdAt ?? now,
+      lastUsedAt: now,
+      ...(wt.cleanedAt ? { cleanedAt: wt.cleanedAt } : {}),
+      ...(wt.error ? { error: wt.error } : {}),
+    })
+  }
+
+  /** Run the 3-pass Worktree garbage collector (clean unused, TTL expired, orphan scan, maxCount cap). */
+  async runWorktreeGc(): Promise<WorktreeGcResult> {
+    const repoDirs = [
+      ...this.store.data.workspaces.map(w => w.cwd),
+      ...this.store.data.gitlabRepos.map(r => r.localPath).filter(Boolean),
+      ...this.store.data.worktrees.map(w => w.baseRepo).filter(Boolean),
+    ]
+    const result = await gcWorktrees({
+      stateDir: this.settings.stateDir,
+      sessions: this.store.data.sessions,
+      tracked: this.store.data.worktrees,
+      repoDirs,
+      worktreeRoot: this.settings.worktreeRoot,
+      retentionDays: this.settings.worktreeRetentionDays,
+      maxCount: this.settings.worktreeMaxCount,
+    })
+    // Sync cleaned state back onto matching session snapshots.
+    const cleanedByPath = new Map(
+      this.store.data.worktrees
+        .filter(w => w.state === 'cleaned' || w.state === 'dirty_retained')
+        .map(w => [path.resolve(w.path), w]),
+    )
+    for (const s of this.store.data.sessions) {
+      if (!s.worktree?.path) continue
+      const rec = cleanedByPath.get(path.resolve(s.worktree.path))
+      if (!rec) continue
+      s.worktree = {
+        ...s.worktree,
+        state: rec.state,
+        dirtyCount: rec.dirtyCount ?? 0,
+        unmergedCommits: rec.unmergedCommits ?? 0,
+        ...(rec.cleanedAt ? { cleanedAt: rec.cleanedAt } : {}),
+      }
+    }
+    this.store.save()
+    if (result.totalCleaned > 0) {
+      this.telemetry.emit({
+        event: 'worktree.gc',
+        data: { ...result },
+      })
+    }
+    return result
+  }
+
   /** Inspect a session's git worktree status (dirty files / unmerged commits). */
   async inspectSessionWorktree(sessionId: string): Promise<WorktreeInfo | undefined> {
     const managed = this.store.getSession(sessionId)
     if (!managed?.worktree || managed.worktree.state === 'failed' || managed.worktree.state === 'cleaned') {
       return managed?.worktree
     }
+    const now = Date.now()
     const status = await inspectWorktree(managed.worktree)
     managed.worktree = {
       ...managed.worktree,
@@ -2261,8 +2384,15 @@ export class SuperAgentRuntime {
       unmergedCommits: status.unmergedCommits,
       state: status.cleanAndSafe ? managed.worktree.state : 'dirty_retained',
     }
-    managed.updatedAt = Date.now()
+    managed.updatedAt = now
     this.store.upsertSession(managed)
+    this.syncTrackedWorktree(managed.worktree, {
+      sessionId: managed.id,
+      ticketKey: managed.ticketKey,
+      trackId: managed.trackId,
+      workspaceId: managed.workspaceId,
+      now,
+    })
     return managed.worktree
   }
 
@@ -2270,10 +2400,18 @@ export class SuperAgentRuntime {
   async cleanupSessionWorktree(sessionId: string, force = false): Promise<WorktreeInfo | undefined> {
     const managed = this.store.getSession(sessionId)
     if (!managed?.worktree || managed.worktree.state === 'failed') return managed?.worktree
+    const now = Date.now()
     const next = await cleanupWorktree(managed.worktree, { force })
     managed.worktree = next
-    managed.updatedAt = Date.now()
+    managed.updatedAt = now
     this.store.upsertSession(managed)
+    this.syncTrackedWorktree(next, {
+      sessionId: managed.id,
+      ticketKey: managed.ticketKey,
+      trackId: managed.trackId,
+      workspaceId: managed.workspaceId,
+      now,
+    })
     this.telemetry.emit({
       event: next.state === 'cleaned' ? 'worktree.cleaned' : 'worktree.retained',
       requestId: managed.requestId,
@@ -2367,6 +2505,9 @@ export class SuperAgentRuntime {
         syncLocalTrackFile(tr, this.store.data.sessions)
         this.store.upsertTrack(tr)
       }
+    }
+    if (managed.worktree?.state === 'active' || managed.worktree?.state === 'dirty_retained') {
+      void this.cleanupSessionWorktree(managed.id, false).catch(() => {})
     }
     this.pushCompletionIfAllowed(managed, `验收通过：${managed.lastSummary || managed.title}`)
     return managed
@@ -3238,6 +3379,7 @@ export class SuperAgentRuntime {
       gitlabRepos: [...this.store.data.gitlabRepos],
       gitlabFiltered: [...this.store.data.gitlabFiltered].reverse(),
       tracks: [...this.store.data.tracks].reverse().map(t => ({ ...t, summaryGenerating: this.summaryInFlight.has(t.id) })),
+      worktrees: [...this.store.data.worktrees].reverse(),
       evals: [...this.store.data.evals].reverse(),
       completions: [...this.store.data.completions].reverse(),
       gitlabTokenConfigured: Boolean(token),

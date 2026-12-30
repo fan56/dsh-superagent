@@ -689,10 +689,6 @@ void (function dshSuperAgentClient() {
     .sa-state-bracket.done { background: var(--sa-ok-bg); color: var(--sa-ok-fg); }
     .sa-roster-repo { font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .sa-roster-right { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; font-size: 11px; color: var(--sa-muted); }
-    .sa-wave-svg { width: 38px; height: 14px; display: block; flex-shrink: 0; }
-    .sa-wave-path { fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-dasharray: 40; animation: saWaveFlow 2.1s linear infinite; }
-    .sa-wave-path.paused { animation: none; opacity: 0.48; stroke-dasharray: none; }
-    @keyframes saWaveFlow { from { stroke-dashoffset: 80; } to { stroke-dashoffset: 0; } }
     .sa-meta-step { font-family: var(--sa-mono); font-size: 10.5px; color: var(--sa-fg-2); white-space: nowrap; }
     .sa-meta-time { font-family: var(--sa-mono); font-size: 10.5px; color: var(--sa-muted); min-width: 24px; text-align: right; white-space: nowrap; }
     .sa-idle-serene {
@@ -712,7 +708,7 @@ void (function dshSuperAgentClient() {
       .sa-orbit-layout { grid-template-columns: 1fr; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .sa-live-beacon::after, .sa-mini-pip, .sa-orbit-core-glow, .sa-roster-row, .sa-wave-path, .sa-serene-ring::after, .sa-issue-progress-bar, .sa-spin-dot {
+      .sa-live-beacon::after, .sa-mini-pip, .sa-orbit-core-glow, .sa-roster-row, .sa-serene-ring::after, .sa-issue-progress-bar, .sa-spin-dot {
         animation: none !important; transition: none !important;
       }
     }
@@ -1820,7 +1816,6 @@ void (function dshSuperAgentClient() {
                       ...groups.map((g: any) => {
                         const isExpanded = isFlatMode || focusedGroup?.id === g.id
                         const meta = ORBIT_STAGE_META[g.primaryStage] ?? ORBIT_STAGE_META.executing
-                        const pausedWave = g.activeCount === 0 || g.primaryStage === 'ask' || g.primaryStage === 'error'
                         const anyFlash = (g.tasks ?? []).some((t: any) => flashingIds[t.id])
                         const rowCls = [
                           'sa-roster-row',
@@ -1867,13 +1862,6 @@ void (function dshSuperAgentClient() {
                                   },
                                 }, g.trackId ? '总报告' : '报告')
                                 : null,
-                              h('svg', { className: 'sa-wave-svg', viewBox: '0 0 38 14' },
-                                h('path', {
-                                  className: `sa-wave-path ${pausedWave ? 'paused' : ''}`,
-                                  stroke: meta.color,
-                                  d: 'M0,7 Q4.5,1 9,7 T18,7 T27,7 T38,7',
-                                }),
-                              ),
                               h('span', { className: 'sa-meta-step' }, `${g.totalSteps} 步 · ${g.totalTools} tools`),
                               h('span', { className: 'sa-meta-time' }, g.elapsed),
                               h('span', { style: { fontSize: 12, color: 'var(--sa-muted)', marginLeft: -2 } }, isExpanded ? '▾' : '›'),
@@ -1882,7 +1870,6 @@ void (function dshSuperAgentClient() {
                           isExpanded ? h('div', { className: 'sa-roster-children' },
                             ...(g.tasks ?? []).map((t: any) => {
                               const tMeta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
-                              const tPaused = t.stage === 'ask' || t.stage === 'error' || t.stage === 'done'
                               const tCls = [
                                 'sa-roster-row',
                                 t.stage,
@@ -1904,13 +1891,6 @@ void (function dshSuperAgentClient() {
                                   t.ticketKey ? h('span', { className: 'sa-mono', style: { fontSize: 10.5, color: 'var(--sa-muted)', flexShrink: 0 } }, `#${t.ticketKey}`) : null,
                                 ),
                                 h('div', { className: 'sa-roster-right' },
-                                  h('svg', { className: 'sa-wave-svg', viewBox: '0 0 38 14' },
-                                    h('path', {
-                                      className: `sa-wave-path ${tPaused ? 'paused' : ''}`,
-                                      stroke: tMeta.color,
-                                      d: 'M0,7 Q4.5,1 9,7 T18,7 T27,7 T38,7',
-                                    }),
-                                  ),
                                   h('span', { className: 'sa-meta-step' }, `${t.steps} 步 · ${t.toolCalls} tools`),
                                   h('span', { className: 'sa-meta-time' }, t.elapsed),
                                 ),
@@ -2340,6 +2320,7 @@ void (function dshSuperAgentClient() {
         const gitlabRepos = snap?.gitlabRepos ?? []
         const gitlabFiltered = snap?.gitlabFiltered ?? []
         const tracks = snap?.tracks ?? []
+        const worktrees = snap?.worktrees ?? []
         const evals = snap?.evals ?? []
         const completions = snap?.completions ?? []
         const unreadCompletions = completions.filter((c: any) => !c.read)
@@ -3062,6 +3043,17 @@ void (function dshSuperAgentClient() {
           }
           const allOrbitGroups = [...groupMap.values()].map((g: any) => ({
             ...g,
+            tasks: [...(g.tasks ?? [])].sort((a: any, b: any) => {
+              const aDone = a.stage === 'done' ? 1 : 0
+              const bDone = b.stage === 'done' ? 1 : 0
+              if (aDone !== bDone) return aDone - bDone
+              if (!aDone) {
+                const pr = stagePriority(b.stage) - stagePriority(a.stage)
+                if (pr !== 0) return pr
+                return (b.updatedAt || 0) - (a.updatedAt || 0)
+              }
+              return (b.endTs || b.updatedAt || 0) - (a.endTs || a.updatedAt || 0)
+            }),
             isMulti: g.tasks.length > 1 || Boolean(g.trackId),
             elapsed: fmtElapsed(g.minStartTs || undefined, g.activeCount === 0 ? (g.maxEndTs || undefined) : undefined),
           })).sort((a: any, b: any) => {
@@ -4642,6 +4634,53 @@ void (function dshSuperAgentClient() {
               h('div', { className: 'sa-field' },
                 h('div', { className: 'sa-field-info' }, h('div', { className: 'sa-field-label' }, '新 Worker 默认启用 Git Worktree 隔离')),
                 h('button', { type: 'button', className: `sa-switch ${d.defaultWorktreeIsolation !== false ? 'on' : ''}`, onClick: () => setField('defaultWorktreeIsolation', d.defaultWorktreeIsolation === false) }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, 'Worktree 统一放置目录'),
+                  h('div', { className: 'sa-field-hint' }, '指定目录后，所有新建 Worktree 将只放在该目录下（支持 ~）'),
+                ),
+                h('input', {
+                  className: 'sa-input', style: { width: 280 },
+                  placeholder: '留空则放在各仓库的 .superagent-worktrees/',
+                  value: d.worktreeRoot || '',
+                  onChange: (e: any) => setField('worktreeRoot', e.target.value),
+                }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, 'Worktree 定时清理（天）'),
+                  h('div', { className: 'sa-field-hint' }, '任务结束后不再使用的保留 Worktree 超过该天数自动清理（默认 14 天）'),
+                ),
+                h('input', {
+                  type: 'number', min: 1, max: 365, className: 'sa-input sa-inline-num',
+                  value: d.worktreeRetentionDays ?? 14,
+                  onChange: (e: any) => setField('worktreeRetentionDays', Math.max(1, Number(e.target.value) || 14)),
+                }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, 'Worktree 最大保留数量'),
+                  h('div', { className: 'sa-field-hint' }, '超出数量上限时，按最久未使用顺序自动清理已结束任务的 Worktree（默认 200 个）'),
+                ),
+                h('input', {
+                  type: 'number', min: 1, max: 2000, className: 'sa-input sa-inline-num',
+                  value: d.worktreeMaxCount ?? 200,
+                  onChange: (e: any) => setField('worktreeMaxCount', Math.max(1, Number(e.target.value) || 200)),
+                }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, 'Worktree 追踪与清理'),
+                  h('div', { className: 'sa-field-hint' }, `活跃 ${worktrees.filter((w: any) => w.state === 'active').length} · 保留 ${worktrees.filter((w: any) => w.state === 'dirty_retained').length} · 已清理 ${worktrees.filter((w: any) => w.state === 'cleaned').length}`),
+                ),
+                h('button', {
+                  type: 'button', className: 'sa-btn sa-btn-sm',
+                  onClick: async () => {
+                    const res = await runRpc('worktree/gc', {})
+                    if (res?.result) showToast(`已清理 ${res.result.totalCleaned} 个 Worktree（剩余活跃 ${res.result.remainingActive} / 保留 ${res.result.remainingRetained}）`)
+                  },
+                }, '立即清理 Worktree'),
               ),
               h('div', { className: 'sa-field' },
                 h('div', { className: 'sa-field-info' }, h('div', { className: 'sa-field-label' }, '本地 Track 根目录')),

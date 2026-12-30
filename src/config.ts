@@ -36,6 +36,9 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   defaultWorkerOrchestrator: true,
   defaultOrchestratorCombo: DEFAULT_ORCHESTRATOR_COMBO,
   defaultWorktreeIsolation: true,
+  worktreeRoot: '',
+  worktreeRetentionDays: 14,
+  worktreeMaxCount: 200,
   routerProvider: '',
   routerModel: '',
   routerEffort: '',
@@ -87,6 +90,9 @@ export const Config = z.object({
   defaultWorkerOrchestrator: z.boolean().default(true),
   defaultOrchestratorCombo: z.string().default(DEFAULT_ORCHESTRATOR_COMBO),
   defaultWorktreeIsolation: z.boolean().default(true),
+  worktreeRoot: z.string().default(''),
+  worktreeRetentionDays: z.number().default(14),
+  worktreeMaxCount: z.number().default(200),
   routerProvider: z.string().default(''),
   routerModel: z.string().default(''),
   routerEffort: z.string().default(''),
@@ -155,6 +161,10 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.gitlabIssueLabels = String(merged.gitlabIssueLabels ?? 'superagent').trim()
   merged.gitlabPollIntervalSec = Math.max(10, Math.min(600, Math.floor(merged.gitlabPollIntervalSec || 30)))
   merged.scratchRetentionDays = Math.max(1, Math.min(90, Math.floor(merged.scratchRetentionDays || 7)))
+  const rawWtRoot = String(merged.worktreeRoot ?? '').trim()
+  merged.worktreeRoot = rawWtRoot ? path.resolve(expandHome(rawWtRoot)) : ''
+  merged.worktreeRetentionDays = Math.max(1, Math.min(365, Math.floor(merged.worktreeRetentionDays || 14)))
+  merged.worktreeMaxCount = Math.max(1, Math.min(2000, Math.floor(merged.worktreeMaxCount || 200)))
   merged.newProjectRoot = path.resolve(expandHome(merged.newProjectRoot || DEFAULT_NEW_PROJECT_ROOT))
   merged.scratchRoot = path.resolve(expandHome(merged.scratchRoot || DEFAULT_SCRATCH_ROOT))
   merged.tracksDir = path.resolve(expandHome(merged.tracksDir || DEFAULT_TRACKS_DIR))

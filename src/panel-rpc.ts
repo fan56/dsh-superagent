@@ -30,6 +30,7 @@ export const API_ENDPOINTS = [
   'session/request-proof',
   'worktree/inspect',
   'worktree/cleanup',
+  'worktree/gc',
   'workspace/upsert',
   'workspace/remove',
   'workspace/import',
@@ -402,6 +403,11 @@ export async function dispatchRpc(
       return { worktree, snapshot: await runtime.snapshotAsync() }
     }
 
+    case 'worktree/gc': {
+      const result = await runtime.runWorktreeGc()
+      return { result, snapshot: await runtime.snapshotAsync() }
+    }
+
     case 'workspace/upsert': {
       const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : ''
       if (!cwd) throw new Error('cwd is required')
@@ -458,6 +464,9 @@ export async function dispatchRpc(
         'defaultWorkerOrchestrator',
         'defaultOrchestratorCombo',
         'defaultWorktreeIsolation',
+        'worktreeRoot',
+        'worktreeRetentionDays',
+        'worktreeMaxCount',
         'routerProvider',
         'routerModel',
         'routerEffort',
