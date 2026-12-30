@@ -47,9 +47,14 @@ import type { GitLabRemoteProject, LocalRepoDirCandidate } from './gitlab.ts'
 import { extractEntities, extractExplicitTicketKey, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
 import { QuestionQueue } from './question-queue.ts'
 import {
+  answerIssueQuestionWithLlm,
+  appendQaTurns,
   evaluateSessionAcceptance,
   getAllowedProofDirsForSession,
+  getSessionQaPath,
+  getTrackQaPath,
   readProofArtifactFile,
+  readQaHistory,
   readSessionReportFile,
   synthesizeTrackSummaryWithLlm,
   writeSessionReport,
@@ -75,6 +80,7 @@ import type {
   GitLabRepoMonitor,
   GlabStatus,
   IssuePolicy,
+  IssueQaTurn,
   LlmCatalogProvider,
   LocalTrackRecord,
   ManagedSession,
@@ -843,6 +849,7 @@ export class SuperAgentRuntime {
     text: string
     workspaceId?: string
     targetSessionId?: string
+    targetTrackId?: string
     targetSpec?: string
     targetRepos?: string[]
     issuePolicy?: IssuePolicy
@@ -900,6 +907,53 @@ export class SuperAgentRuntime {
           sessionId: explicitTarget.id,
           message: text,
         })
+        return card
+      }
+
+      // L0b explicit Issue/Track anchor: targetTrackId or `#TRK-n` in text.
+      const trkMatch = text.match(/#?(TRK-\d+)\b/i)
+      const requestedTrackId = input.targetTrackId?.trim() || trkMatch?.[1]?.toUpperCase()
+      const explicitTrack = requestedTrackId ? this.store.getTrack(requestedTrackId) : undefined
+      if (explicitTrack) {
+        card.trackId = explicitTrack.id
+        card.state = 'routing'
+        card.updatedAt = Date.now()
+        this.store.save()
+        const linked = this.store.data.sessions.filter(
+          s => s.trackId === explicitTrack.id || explicitTrack.sessionIds.includes(s.id),
+        )
+        if (linked.length === 1) {
+          await this.attachToSession({
+            requestId: card.id,
+            sessionId: linked[0].id,
+            message: text,
+          })
+          return card
+        }
+        if (linked.length > 1) {
+          const textLower = text.toLowerCase()
+          const matched = linked.filter((s) => {
+            const ws = this.store.getWorkspace(s.workspaceId)
+            const names = [
+              s.issue?.repo ? String(s.issue.repo).split('/').pop() : '',
+              s.issue?.repo ? String(s.issue.repo) : '',
+              ws?.name ?? '',
+              s.ticketKey,
+            ].map(n => (n ?? '').toLowerCase()).filter(n => n.length >= 3)
+            return names.some(n => textLower.includes(n))
+          })
+          if (matched.length > 0) {
+            for (const s of matched) {
+              await this.attachToSession({
+                requestId: card.id,
+                sessionId: s.id,
+                message: text,
+              })
+            }
+            return card
+          }
+        }
+        await this.routeRequestCard(card, false)
         return card
       }
     }
@@ -1215,7 +1269,10 @@ export class SuperAgentRuntime {
     const trackHint = card.trackId
       ? (() => {
         const tr = this.store.getTrack(card.trackId)
-        return tr ? `Local Track: ${tr.id} (${tr.trackFile})` : ''
+        if (!tr) return ''
+        const linked = this.store.data.sessions.filter(s => s.trackId === tr.id || tr.sessionIds.includes(s.id))
+        const linkedInfo = linked.map(s => `${s.ticketKey}(${s.id})`).join(', ')
+        return `[Pinned Track: ${tr.id}] (${tr.trackFile})${linkedInfo ? ` Linked sessions: ${linkedInfo}. Prefer attaching/updating inside this Track.` : ''}`
       })()
       : ''
     const issueHint = issue ? `Linked GitLab Issue: ${issue.repo}#${issue.iid} (${issue.url})` : ''
@@ -2245,7 +2302,7 @@ export class SuperAgentRuntime {
   }
 
   /** Fetch (or backfill from host session log) a session's full Markdown report & live Proof acceptance. */
-  async getSessionReport(sessionId: string): Promise<{ session: ManagedSession; markdown: string; acceptance: NonNullable<ManagedSession['acceptance']> } | undefined> {
+  async getSessionReport(sessionId: string): Promise<{ session: ManagedSession; markdown: string; acceptance: NonNullable<ManagedSession['acceptance']>; qaHistory: IssueQaTurn[] } | undefined> {
     const managed = this.store.getSession(sessionId)
     if (!managed) return undefined
     let markdown = readSessionReportFile(managed.reportFile) ?? ''
@@ -2282,7 +2339,8 @@ export class SuperAgentRuntime {
     const acceptance = evaluateSessionAcceptance(managed, markdown, ws?.cwd)
     managed.acceptance = acceptance
     this.store.upsertSession(managed)
-    return { session: managed, markdown, acceptance }
+    const qaHistory = readQaHistory(getSessionQaPath(this.settings.stateDir, managed.ticketKey))
+    return { session: managed, markdown, acceptance, qaHistory }
   }
 
   async readSessionProofFile(sessionId: string, filePath: string) {
@@ -2329,40 +2387,64 @@ export class SuperAgentRuntime {
     } | undefined
     if (!llm) return undefined
 
-    let provider = this.settings.routerProvider || this.settings.workerProvider || ''
-    let model = (this.settings.routerProvider ? this.settings.routerModel : this.settings.workerModel) || ''
-    if (!provider || !model) {
-      const catalog = await this.listLlmCatalog().catch(() => [])
-      const firstProv = catalog.find(p => Array.isArray(p.models) && p.models.length > 0)
-      if (firstProv) {
-        provider = firstProv.id
-        model = firstProv.models[0].id
-      }
+    const candidates: Array<{ provider: string; model: string }> = []
+    const pushCandidate = (provider?: string, model?: string) => {
+      if (!provider || !model || provider === DEFAULT_ORCHESTRATOR_PROVIDER) return
+      if (candidates.some(c => c.provider === provider && c.model === model)) return
+      candidates.push({ provider, model })
     }
-    if (!provider || !model) return undefined
 
-    const signal = AbortSignal.timeout(45_000)
-    if (typeof llm.stream === 'function') {
-      let out = ''
-      for await (const chunk of llm.stream({
-        provider,
-        model,
-        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-        signal,
-      })) {
-        if (chunk.type === 'text-delta') out += chunk.text ?? chunk.delta ?? ''
-      }
-      return out.trim() ? { text: out.trim(), model: `${provider}/${model}` } : undefined
+    pushCandidate(this.settings.routerProvider, this.settings.routerModel)
+    pushCandidate(this.settings.workerProvider, this.settings.workerModel)
+
+    // Try the active Router agent's live model selection if available.
+    const rid = this.store.data.runtime.routerSessionId
+    if (rid) {
+      try {
+        const controller = this.ctx.get('sessionController')
+        const resolved = controller?.resolveAgent ? await controller.resolveAgent(rid as SessionId) : undefined
+        if (resolved && !('error' in resolved)) {
+          const cur = (resolved.agent.model as unknown as { current?: { provider?: string; model?: string }; provider?: string; model?: string })
+          pushCandidate(cur?.current?.provider ?? cur?.provider, cur?.current?.model ?? cur?.model)
+        }
+      } catch { /* ignore */ }
     }
-    if (typeof llm.generate === 'function') {
-      const res = await llm.generate({
-        provider,
-        model,
-        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-        signal,
-      })
-      const text = typeof res?.text === 'string' ? res.text.trim() : ''
-      return text ? { text, model: `${provider}/${model}` } : undefined
+
+    const catalog = await this.listLlmCatalog().catch(() => [])
+    for (const p of catalog) {
+      if (Array.isArray(p.models) && p.models.length > 0) {
+        pushCandidate(p.id, p.models[0].id)
+      }
+      if (candidates.length >= 6) break
+    }
+
+    for (const { provider, model } of candidates) {
+      try {
+        const signal = AbortSignal.timeout(45_000)
+        if (typeof llm.stream === 'function') {
+          let out = ''
+          for await (const chunk of llm.stream({
+            provider,
+            model,
+            messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+            signal,
+          })) {
+            if (chunk.type === 'text-delta') out += chunk.text ?? chunk.delta ?? ''
+          }
+          if (out.trim()) return { text: out.trim(), model: `${provider}/${model}` }
+        } else if (typeof llm.generate === 'function') {
+          const res = await llm.generate({
+            provider,
+            model,
+            messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+            signal,
+          })
+          const text = typeof res?.text === 'string' ? res.text.trim() : ''
+          if (text) return { text, model: `${provider}/${model}` }
+        }
+      } catch {
+        // Try next candidate provider/model.
+      }
     }
     return undefined
   }
@@ -2373,6 +2455,7 @@ export class SuperAgentRuntime {
     summaryModel: string
     summaryUpdatedAt: number
     subReports: Array<{ session: ManagedSession; repo: string; markdown: string; acceptance: NonNullable<ManagedSession['acceptance']> }>
+    qaHistory: IssueQaTurn[]
   } | undefined> {
     const track = this.store.getTrack(trackId)
     if (!track) return undefined
@@ -2392,6 +2475,7 @@ export class SuperAgentRuntime {
       }
     }
 
+    const qaHistory = readQaHistory(getTrackQaPath(track.trackDir))
     const latestSubTs = linked.reduce((max, s) => Math.max(max, s.updatedAt || 0), 0)
     if (
       !force
@@ -2407,6 +2491,7 @@ export class SuperAgentRuntime {
           summaryModel: track.summaryModel || 'cached',
           summaryUpdatedAt: track.summaryUpdatedAt ?? Date.now(),
           subReports,
+          qaHistory,
         }
       }
     }
@@ -2430,11 +2515,63 @@ export class SuperAgentRuntime {
       summaryModel: result.model,
       summaryUpdatedAt: now,
       subReports,
+      qaHistory,
     }
   }
 
   async getTrackReport(trackId: string, regenerate = false) {
     return await this.generateTrackSummary(trackId, regenerate)
+  }
+
+  async askTrack(trackId: string, question: string): Promise<{ answer: string; model: string; qaHistory: IssueQaTurn[] } | undefined> {
+    const qText = question.trim()
+    if (!qText) throw new Error('question is required')
+    const rep = await this.getTrackReport(trackId, false)
+    if (!rep) return undefined
+    const qaFile = getTrackQaPath(rep.track.trackDir)
+    const history = readQaHistory(qaFile)
+    const res = await answerIssueQuestionWithLlm({
+      issueKey: rep.track.id,
+      title: rep.track.title,
+      requirement: rep.track.requirement,
+      summaryMarkdown: rep.summaryMarkdown,
+      items: rep.subReports,
+      history,
+      question: qText,
+      callLlm: (prompt) => this.callSummaryLlm(prompt),
+    })
+    const now = Date.now()
+    const qaHistory = appendQaTurns(qaFile, [
+      { id: newId('qa'), role: 'user', content: qText, createdAt: now },
+      { id: newId('qa'), role: 'assistant', content: res.answer, model: res.model, createdAt: now + 1 },
+    ])
+    return { answer: res.answer, model: res.model, qaHistory }
+  }
+
+  async askSession(sessionId: string, question: string): Promise<{ answer: string; model: string; qaHistory: IssueQaTurn[] } | undefined> {
+    const qText = question.trim()
+    if (!qText) throw new Error('question is required')
+    const rep = await this.getSessionReport(sessionId)
+    if (!rep) return undefined
+    const ws = this.store.getWorkspace(rep.session.workspaceId)
+    const repo = (rep.session.issue?.repo ? String(rep.session.issue.repo) : '') || ws?.name || rep.session.title.slice(0, 28)
+    const qaFile = getSessionQaPath(this.settings.stateDir, rep.session.ticketKey)
+    const history = readQaHistory(qaFile)
+    const res = await answerIssueQuestionWithLlm({
+      issueKey: rep.session.ticketKey,
+      title: rep.session.title,
+      requirement: rep.session.goal || rep.session.title,
+      items: [{ session: rep.session, repo, markdown: rep.markdown, acceptance: rep.acceptance }],
+      history,
+      question: qText,
+      callLlm: (prompt) => this.callSummaryLlm(prompt),
+    })
+    const now = Date.now()
+    const qaHistory = appendQaTurns(qaFile, [
+      { id: newId('qa'), role: 'user', content: qText, createdAt: now },
+      { id: newId('qa'), role: 'assistant', content: res.answer, model: res.model, createdAt: now + 1 },
+    ])
+    return { answer: res.answer, model: res.model, qaHistory }
   }
 
   private async syncSessionTrackAndNotify(managed: ManagedSession): Promise<void> {

@@ -68,6 +68,11 @@ export {
   deriveOverallVerdict,
   buildDeterministicTrackSummary,
   synthesizeTrackSummaryWithLlm,
+  getTrackQaPath,
+  getSessionQaPath,
+  readQaHistory,
+  appendQaTurns,
+  answerIssueQuestionWithLlm,
 } from './reports.ts'
 
 export function apply(ctx: Context, config?: Partial<SuperAgentSettings>): void {

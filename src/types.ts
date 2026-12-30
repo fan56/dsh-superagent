@@ -154,6 +154,14 @@ export interface SessionAcceptanceReport {
   evaluatedAt: number
 }
 
+export interface IssueQaTurn {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  model?: string
+  createdAt: number
+}
+
 export interface LocalTrackRecord {
   id: string
   title: string

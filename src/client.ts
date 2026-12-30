@@ -809,6 +809,36 @@ void (function dshSuperAgentClient() {
     }
     .sa-subreport-head:hover { background: var(--sa-surface-2); }
     .sa-subreport-body { border-top: 1px solid var(--sa-border-l4); padding: 12px 14px; background: var(--sa-surface); }
+    .sa-qa-thread { display: flex; flex-direction: column; gap: 10px; }
+    .sa-qa-msg {
+      padding: 10px 13px; border-radius: 10px;
+      border: 1px solid var(--sa-border-l4); background: var(--sa-surface);
+    }
+    .sa-qa-msg.user {
+      background: var(--sa-accent-soft); border-color: var(--sa-border);
+      align-self: flex-end; max-width: 88%; font-size: 13px; color: var(--sa-fg);
+    }
+    .sa-qa-msg.assistant { background: var(--sa-surface); width: 100%; }
+    .sa-qa-meta { font-size: 11px; color: var(--sa-muted); margin-bottom: 5px; display: flex; align-items: center; gap: 6px; }
+    .sa-qa-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .sa-qa-chip {
+      font-size: 11px; padding: 2px 8px; border-radius: 999px;
+      border: 1px solid var(--sa-border); background: var(--sa-surface-2); color: var(--sa-fg-2);
+      cursor: pointer; transition: all 0.14s ease;
+    }
+    .sa-qa-chip:hover { border-color: var(--sa-accent); color: var(--sa-accent); background: var(--sa-accent-soft); }
+    .sa-mode-seg {
+      display: inline-flex; padding: 2px; border-radius: 8px;
+      background: var(--sa-surface-2); border: 1px solid var(--sa-border-l4); gap: 2px;
+    }
+    .sa-mode-btn {
+      border: 0; background: transparent; color: var(--sa-fg-2);
+      font-size: 11.5px; font-weight: 500; padding: 3px 9px; border-radius: 6px; cursor: pointer;
+    }
+    .sa-mode-btn.active {
+      background: var(--sa-surface); color: var(--sa-accent); font-weight: 600;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
   `
 
   function verdictClass(verdict?: string): string {
@@ -1758,6 +1788,10 @@ void (function dshSuperAgentClient() {
         const [reportViewMode, setReportViewMode] = useState('rendered') // rendered | raw
         const [proofViewer, setProofViewer] = useState(null as any)
         const [expandedSubIds, setExpandedSubIds] = useState({} as Record<string, boolean>)
+        const [issueInputText, setIssueInputText] = useState('')
+        const [issueInputMode, setIssueInputMode] = useState('ask') // ask | dispatch
+        const [issueAsking, setIssueAsking] = useState(false)
+        const [issueQaTurns, setIssueQaTurns] = useState([] as any[])
         const [liveCollapsed, setLiveCollapsed] = useState(() => {
           try {
             return (globalThis as any).localStorage?.getItem?.('dsh-superagent-orbit-collapsed') === '1'
@@ -1912,6 +1946,7 @@ void (function dshSuperAgentClient() {
               acceptance: res?.acceptance ?? null,
               error: '',
             })
+            if (Array.isArray(res?.qaHistory)) setIssueQaTurns(res.qaHistory)
             if (res?.snapshot) applySnapshot(res.snapshot)
           } catch (err) {
             setSessionReportState({
@@ -1945,6 +1980,7 @@ void (function dshSuperAgentClient() {
               subReports: Array.isArray(res?.subReports) ? res.subReports : [],
               error: '',
             })
+            if (Array.isArray(res?.qaHistory)) setIssueQaTurns(res.qaHistory)
             if (res?.snapshot) applySnapshot(res.snapshot)
           } catch (err) {
             setTrackReportState({
@@ -1996,6 +2032,8 @@ void (function dshSuperAgentClient() {
         useEffect(() => {
           if (selectedSessionId) {
             setProofViewer(null)
+            setIssueInputText('')
+            setIssueQaTurns([])
             void loadSessionReport(selectedSessionId)
           }
         }, [selectedSessionId, loadSessionReport])
@@ -2003,6 +2041,8 @@ void (function dshSuperAgentClient() {
         useEffect(() => {
           if (selectedTrackId) {
             setProofViewer(null)
+            setIssueInputText('')
+            setIssueQaTurns([])
             void loadTrackReport(selectedTrackId, false)
           }
         }, [selectedTrackId, loadTrackReport])
@@ -2216,8 +2256,11 @@ void (function dshSuperAgentClient() {
             issuePolicy,
             forceOrchestrator: settings.defaultWorkerOrchestrator !== false,
           }
-          if (attachSessionId) payload.targetSessionId = attachSessionId
-          else if (selectedRepos.length >= 2) payload.targetRepos = selectedRepos
+          if (attachSessionId) {
+            if (attachSessionId.startsWith('trk:')) payload.targetTrackId = attachSessionId.slice(4)
+            else if (attachSessionId.startsWith('sess:')) payload.targetSessionId = attachSessionId.slice(5)
+            else payload.targetSessionId = attachSessionId
+          } else if (selectedRepos.length >= 2) payload.targetRepos = selectedRepos
           else if (selectedRepos.length === 1) payload.targetSpec = `gl:${selectedRepos[0]}`
           else if (targetMode === 'new-project') {
             payload.targetSpec = 'new-project'
@@ -2342,6 +2385,26 @@ void (function dshSuperAgentClient() {
           })
 
           const activeSessions = sessions.filter((s: any) => s.state !== 'done' && s.state !== 'aborted')
+          const coveredTrackIds = new Set<string>()
+          const attachableIssues: Array<{ value: string; label: string }> = []
+          for (const tr of tracks) {
+            const linked = sessions.filter((x: any) => x.trackId === tr.id || (tr.sessionIds ?? []).includes(x.id))
+            const hasActive = linked.some((x: any) => x.state !== 'done' && x.state !== 'aborted') || tr.state !== 'done'
+            if (!hasActive) continue
+            coveredTrackIds.add(tr.id)
+            attachableIssues.push({
+              value: `trk:${tr.id}`,
+              label: `${tr.id} · ${String(tr.title || '').slice(0, 18)}${linked.length > 1 ? ` (${linked.length}仓)` : ''}`,
+            })
+          }
+          for (const s of activeSessions) {
+            if (s.trackId && coveredTrackIds.has(s.trackId)) continue
+            const prefix = s.issue ? `${String(s.issue.repo).split('/').pop()}#${s.issue.iid}` : s.ticketKey
+            attachableIssues.push({
+              value: `sess:${s.id}`,
+              label: `${prefix} · ${String(s.title || '').slice(0, 16)}`,
+            })
+          }
 
           return h('div', { className: 'sa-composer-dock' },
             h('div', { className: `sa-composer-card ${cardTone}` },
@@ -2471,13 +2534,13 @@ void (function dshSuperAgentClient() {
                       h('option', { value: 'force_new' }, '新建 GitLab Issue 并执行'),
                       h('option', { value: 'issue_only' }, '仅建 Issue（不自动执行）'),
                     ) : null,
-                  activeSessions.length > 0 ? h('select', {
-                    className: 'sa-select', style: { height: 26, fontSize: 11.5, maxWidth: 165 },
+                  attachableIssues.length > 0 ? h('select', {
+                    className: 'sa-select', style: { height: 26, fontSize: 11.5, maxWidth: 210 },
                     value: attachSessionId,
                     onChange: (e: any) => setAttachSessionId(e.target.value),
                   },
-                    h('option', { value: '' }, '附着：自动判断'),
-                    ...activeSessions.map((s: any) => h('option', { key: s.id, value: s.id }, `${s.ticketKey} ${s.title.slice(0, 14)}`)),
+                    h('option', { value: '' }, '附着 Issue：自动判断'),
+                    ...attachableIssues.map((it) => h('option', { key: it.value, value: it.value }, it.label)),
                   ) : null,
                   targetMode === 'new-project' ? h('input', {
                     className: 'sa-input', style: { height: 26, width: 150, fontSize: 11.5 },
@@ -2787,7 +2850,7 @@ void (function dshSuperAgentClient() {
             h('section', { className: 'sa-section' },
               h('div', { className: 'sa-section-head' },
                 h('h2', { className: 'sa-section-title' }, '需要你处理'),
-                h('span', { className: 'sa-section-sub' }, cards.length > 0 ? `共 ${cards.length} 项待办，点击卡片直接对接底部输入框` : '已清空'),
+                h('span', { className: 'sa-section-sub' }, cards.length > 0 ? `共 ${cards.length} 项待办，点击 Issue 查看总结报告与提问核对` : '已清空'),
               ),
               cards.length === 0
                 ? h('div', { className: 'sa-quiet' }, h('span', { className: 'sa-dot inline ok' }), '暂无需要你处理的事项，系统保持静默。')
@@ -2813,8 +2876,8 @@ void (function dshSuperAgentClient() {
                     h('div', { className: 'sa-row-actions', onClick: (e: any) => e.stopPropagation() },
                       c.isTrackReview ? h('button', {
                         type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
-                        onClick: () => void runRpc('track/finish', { trackId: c.trackId }, `已完成 ${c.ticketKey}`),
-                      }, '完成') : null,
+                        onClick: () => void runRpc('track/finish', { trackId: c.trackId }, `已关闭 ${c.ticketKey}`),
+                      }, '关闭 Issue') : null,
                       c.isTrackReview ? h('button', {
                         type: 'button', className: 'sa-btn sa-btn-danger sa-btn-sm',
                         onClick: () => void runRpc('track/cancel', { trackId: c.trackId }, `已取消 ${c.ticketKey}`),
@@ -2822,7 +2885,7 @@ void (function dshSuperAgentClient() {
                       c.isTrackReview ? h('button', {
                         type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
                         onClick: c.onDock,
-                      }, '查看总报告') : null,
+                      }, '查看 Issue') : null,
                       !c.isTrackReview && c.disambiguateReq
                         ? h('div', { className: 'sa-row-actions' },
                           ...(c.disambiguateReq.disambiguationOptions ?? []).map((opt: any) => h('button', {
@@ -2849,18 +2912,14 @@ void (function dshSuperAgentClient() {
                       c.isReview ? h('button', {
                         type: 'button', className: 'sa-btn sa-btn-sm',
                         onClick: c.onDock,
-                      }, '查看报告') : null,
-                      c.isReview && c.onReplyDock ? h('button', {
-                        type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
-                        onClick: c.onReplyDock,
-                      }, '追问 / 回复') : null,
+                      }, '查看 Issue') : null,
                       c.isReview ? h('button', {
                         type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
                         onClick: async () => {
-                          const res = await runRpc('session/approve', { sessionId: c.sessionId }, '已确认完成')
+                          const res = await runRpc('session/approve', { sessionId: c.sessionId }, '已关闭 Issue')
                           if (res && dockedKey === c.key) setDockedKey('')
                         },
-                      }, '完成') : null,
+                      }, '关闭 Issue') : null,
                       c.sessionId ? h('button', {
                         type: 'button', className: 'sa-btn sa-btn-danger sa-btn-sm',
                         onClick: async () => {
@@ -3165,6 +3224,158 @@ void (function dshSuperAgentClient() {
           )
         }
 
+        const handleIssueAsk = async (questionOverride?: string) => {
+          const q = (questionOverride ?? issueInputText).trim()
+          if (!q || issueAsking) return
+          const isTrack = Boolean(selectedTrackId)
+          setIssueInputText('')
+          setIssueAsking(true)
+          const optimisticUser = { id: `tmp_u_${Date.now()}`, role: 'user', content: q, createdAt: Date.now() }
+          setIssueQaTurns((prev: any[]) => [...prev, optimisticUser])
+          try {
+            const res = isTrack
+              ? await callRpc(connection, 'track/ask', { trackId: selectedTrackId, question: q })
+              : await callRpc(connection, 'session/ask', { sessionId: selectedSessionId, question: q })
+            if (Array.isArray(res?.qaHistory)) {
+              setIssueQaTurns(res.qaHistory)
+            } else if (res?.answer) {
+              setIssueQaTurns((prev: any[]) => [...prev, { id: `tmp_a_${Date.now()}`, role: 'assistant', content: res.answer, model: res.model, createdAt: Date.now() }])
+            }
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : String(err))
+          } finally {
+            setIssueAsking(false)
+          }
+        }
+
+        const handleIssueDispatch = async () => {
+          const text = issueInputText.trim()
+          if (!text || issueAsking) return
+          if (selectedTrackId) {
+            const res = await runRpc('submit', { text, targetTrackId: selectedTrackId }, `已附着到 ${selectedTrackId} 并派回执行`)
+            if (res) setIssueInputText('')
+          } else if (selectedSessionId) {
+            const res = await runRpc('session/steer', { sessionId: selectedSessionId, message: text }, '已发送给 Worker 执行')
+            if (res) setIssueInputText('')
+          }
+        }
+
+        const renderQaSection = (subReports: any[] = []) => {
+          if (issueQaTurns.length === 0 && !issueAsking) return null
+          return h('div', { className: 'sa-section', style: { gap: 8 } },
+            h('div', { className: 'sa-section-head' },
+              h('h3', { className: 'sa-section-title' }, '验收问答（辅助判断是否关闭 Issue）'),
+            ),
+            h('div', { className: 'sa-qa-thread' },
+              ...issueQaTurns.map((turn: any) => turn.role === 'user'
+                ? h('div', { key: turn.id, className: 'sa-qa-msg user' }, turn.content)
+                : h('div', { key: turn.id, className: 'sa-qa-msg assistant' },
+                  h('div', { className: 'sa-qa-meta' },
+                    h('strong', null, 'SuperAgent'),
+                    turn.model ? h('span', { className: 'sa-tag mono' }, turn.model) : null,
+                    turn.createdAt ? h('span', null, fmtTime(turn.createdAt)) : null,
+                  ),
+                  renderMarkdown(h, turn.content, {
+                    onOpenProof: (sid) => {
+                      const hit = subReports.find((x: any) => x.session?.id === sid)
+                      if (hit?.acceptance?.proof?.reportPath) {
+                        setExpandedSubIds((prev: Record<string, boolean>) => ({ ...prev, [sid]: true }))
+                        void openProofArtifact(sid, hit.acceptance.proof.reportPath)
+                      } else if (sid) {
+                        setSelectedTrackId('')
+                        setSelectedSessionId(sid)
+                      }
+                    },
+                    onOpenSession: (sid) => { setSelectedTrackId(''); setSelectedSessionId(sid) },
+                  }),
+                )),
+              issueAsking ? h('div', { className: 'sa-qa-msg assistant' },
+                h('div', { className: 'sa-section-sub' }, '正在对照全部报告与 Proof 生成说人话回答…'),
+              ) : null,
+            ),
+          )
+        }
+
+        const renderIssueComposerDock = () => {
+          const isTrack = Boolean(selectedTrackId)
+          const activeTrack = isTrack ? tracks.find((t: any) => t.id === selectedTrackId) : null
+          const activeSess = !isTrack ? sessions.find((s: any) => s.id === selectedSessionId) : null
+          const targetKey = activeTrack ? activeTrack.id : (activeSess?.ticketKey ?? '')
+          const starterChips = ['现在可以关闭 Issue 吗？', '有没有风险或未完成项？', '为什么缺 Proof？']
+          return h('div', { className: 'sa-composer-dock' },
+            h('div', { className: 'sa-composer-card' },
+              h('div', { className: 'sa-composer-top' },
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                  h('div', { className: 'sa-mode-seg' },
+                    h('button', {
+                      type: 'button',
+                      className: `sa-mode-btn ${issueInputMode === 'ask' ? 'active' : ''}`,
+                      onClick: () => setIssueInputMode('ask'),
+                    }, '追问报告'),
+                    h('button', {
+                      type: 'button',
+                      className: `sa-mode-btn ${issueInputMode === 'dispatch' ? 'active' : ''}`,
+                      onClick: () => setIssueInputMode('dispatch'),
+                    }, '派回执行'),
+                  ),
+                  targetKey ? h('span', { className: 'sa-tag mono accent' }, `#${targetKey}`) : null,
+                  issueInputMode === 'ask' ? h('div', { className: 'sa-qa-chips' },
+                    ...starterChips.map((chip) => h('button', {
+                      key: chip, type: 'button', className: 'sa-qa-chip',
+                      disabled: issueAsking,
+                      onClick: () => void handleIssueAsk(chip),
+                    }, chip)),
+                  ) : null,
+                ),
+              ),
+              h('textarea', {
+                className: 'sa-composer-textarea',
+                rows: 2,
+                value: issueInputText,
+                disabled: issueAsking,
+                placeholder: issueInputMode === 'ask'
+                  ? `就 #${targetKey} 的报告与 Proof 提问（不唤醒 Worker，Enter 发送）…`
+                  : `向 #${targetKey} 追加修改或补证指令（附着到此 Issue 派回执行，Enter 发送）…`,
+                onChange: (e: any) => setIssueInputText(e.target.value),
+                onKeyDown: (e: any) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
+                    e.preventDefault()
+                    if (issueInputMode === 'ask') void handleIssueAsk()
+                    else void handleIssueDispatch()
+                  }
+                },
+              }),
+              h('div', { className: 'sa-composer-foot' },
+                h('span', { className: 'sa-section-sub', style: { fontSize: 11.5 } },
+                  issueInputMode === 'ask' ? '基于完整报告与 Proof 回答 · talk-like-human' : '将附着到当前 Issue 派回执行',
+                ),
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                  h('button', {
+                    type: 'button', className: 'sa-btn sa-btn-sm',
+                    onClick: async () => {
+                      if (isTrack) {
+                        const res = await runRpc('track/finish', { trackId: selectedTrackId }, `已关闭 ${targetKey}`)
+                        if (res) { setSelectedTrackId(''); setTab('overview') }
+                      } else if (selectedSessionId) {
+                        const res = await runRpc('session/approve', { sessionId: selectedSessionId }, `已关闭 ${targetKey}`)
+                        if (res) { setSelectedSessionId(''); setTab('overview') }
+                      }
+                    },
+                  }, '关闭 Issue'),
+                  h('button', {
+                    type: 'button', className: 'sa-send-btn',
+                    disabled: issueAsking || busy || !issueInputText.trim(),
+                    onClick: () => {
+                      if (issueInputMode === 'ask') void handleIssueAsk()
+                      else void handleIssueDispatch()
+                    },
+                  }, issueInputMode === 'ask' ? (issueAsking ? '思考中…' : '提问') : '派回执行'),
+                ),
+              ),
+            ),
+          )
+        }
+
         const renderExecution = () => {
           if (selectedTrackId) {
             const track = tracks.find((t: any) => t.id === selectedTrackId)
@@ -3291,6 +3502,7 @@ void (function dshSuperAgentClient() {
                     )
                   }),
                 ),
+                renderQaSection(subReports),
               )
             }
           }
@@ -3387,6 +3599,7 @@ void (function dshSuperAgentClient() {
                         : h('div', { className: 'sa-section-sub' }, '暂无完整报告输出。')),
                   ),
                 ),
+                renderQaSection([{ session: s, acceptance: activeAcc }]),
               )
             }
           }
@@ -4247,7 +4460,7 @@ void (function dshSuperAgentClient() {
 
             draggingWidth ? h('div', { className: 'sa-width-badge' }, `${effectiveWidth}px · 双击恢复默认`) : null,
 
-            h('div', { className: 'sa-scroll' },
+            h('div', { className: 'sa-scroll', style: (tab === 'execution' && (selectedTrackId || selectedSessionId)) ? { paddingBottom: 180 } : undefined },
               h('div', { className: 'sa-shell' },
                 error ? h('div', { className: 'sa-banner warn' }, `连接异常：${error}`, h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void refresh() }, '重试')) : null,
                 tab === 'overview' ? renderOverview()
@@ -4258,7 +4471,9 @@ void (function dshSuperAgentClient() {
               ),
             ),
 
-            tab === 'overview' ? renderComposerDock() : null,
+            tab === 'overview'
+              ? renderComposerDock()
+              : (tab === 'execution' && (selectedTrackId || selectedSessionId) ? renderIssueComposerDock() : null),
 
             tab === 'settings' && settingsDirty ? h('div', { className: 'sa-savebar' },
               h('span', { className: 'sa-dot inline warn' }),

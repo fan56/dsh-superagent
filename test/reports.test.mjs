@@ -4,9 +4,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
+  answerIssueQuestionWithLlm,
+  appendQaTurns,
   evaluateSessionAcceptance,
+  getTrackQaPath,
   loadTalkLikeHumanSkill,
   readProofArtifactFile,
+  readQaHistory,
   readSessionReportFile,
   synthesizeTrackSummaryWithLlm,
   writeSessionReport,
@@ -229,6 +233,82 @@ test('synthesizeTrackSummaryWithLlm injects talk-like-human skill, preserves pro
     assert.equal(fbRes.model, 'deterministic')
     assert.ok(fbRes.markdown.includes('[查看 Proof](proof://s1)'))
     assert.ok(fbRes.markdown.includes('T-13'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('answerIssueQuestionWithLlm injects talk-like-human rules, persists QA history, and falls back cleanly', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-qa-'))
+  try {
+    const proofDir = path.join(dir, '.proof', 't-12')
+    mkdirSync(proofDir, { recursive: true })
+    const proofPath = path.join(proofDir, 'report.md')
+    writeFileSync(proofPath, 'Gate: PASS | Profile: FEATURE\nAssertion status: A1: PASS', 'utf8')
+
+    const items = [
+      {
+        session: makeSession({ id: 's1', ticketKey: 'T-12', lastSummary: 'svc-a running' }),
+        repo: 'svc-a',
+        markdown: 'svc-a all pods healthy',
+        acceptance: {
+          verdict: 'pass',
+          verdictLabel: '已自证 PASS',
+          verdictReason: 'Gate PASS',
+          proof: { dir: proofDir, reportPath: proofPath, taskName: 't-12', artifacts: [], updatedAt: 1 },
+          evaluatedAt: 1,
+        },
+      },
+      {
+        session: makeSession({ id: 's2', ticketKey: 'T-13', lastSummary: 'svc-b dirty' }),
+        repo: 'svc-b',
+        markdown: 'edited config',
+        acceptance: {
+          verdict: 'missing',
+          verdictLabel: '缺少 Proof',
+          verdictReason: '检测到代码改动，但未找到 .proof/*/report.md',
+          evaluatedAt: 1,
+        },
+      },
+    ]
+
+    const qaFile = getTrackQaPath(dir)
+    const hist = appendQaTurns(qaFile, [{ id: 'q0', role: 'user', content: '之前的检查过了吗', createdAt: 1 }])
+    assert.equal(hist.length, 1)
+
+    let capturedPrompt = ''
+    const res = await answerIssueQuestionWithLlm({
+      issueKey: 'TRK-2',
+      title: 'Check QA',
+      requirement: 'Verify QA services',
+      summaryMarkdown: '1 pass, 1 missing proof',
+      items,
+      history: readQaHistory(qaFile),
+      question: '现在可以关闭 Issue 吗？',
+      callLlm: async (prompt) => {
+        capturedPrompt = prompt
+        return { text: '暂不建议关闭。T-13 缺少 Proof，请先补充证据。', model: 'test/qa-model' }
+      },
+    })
+    assert.ok(capturedPrompt.includes('talk-like-human'))
+    assert.ok(capturedPrompt.includes('之前的检查过了吗'))
+    assert.ok(capturedPrompt.includes('Gate: PASS'))
+    assert.ok(capturedPrompt.includes('proof://s1'))
+    assert.equal(res.model, 'test/qa-model')
+    assert.ok(res.answer.includes('暂不建议关闭'))
+
+    const fb = await answerIssueQuestionWithLlm({
+      issueKey: 'TRK-2',
+      title: 'Check QA',
+      requirement: 'Verify QA services',
+      items,
+      history: [],
+      question: '能关闭吗？',
+      callLlm: async () => { throw new Error('offline') },
+    })
+    assert.equal(fb.model, 'deterministic')
+    assert.ok(fb.answer.includes('暂不建议直接关闭'))
+    assert.ok(fb.answer.includes('[查看 Proof](proof://s1)'))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

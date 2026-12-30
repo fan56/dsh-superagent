@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type {
+  IssueQaTurn,
   LocalTrackRecord,
   ManagedSession,
   ProofArtifactRef,
@@ -523,4 +524,138 @@ export async function synthesizeTrackSummaryWithLlm(params: {
   const summaryFile = path.join(track.trackDir, 'SUMMARY.md')
   writeAtomic(summaryFile, markdown)
   return { markdown, verdict, model, summaryFile }
+}
+
+const MAX_QA_TURNS = 40
+
+export function getTrackQaPath(trackDir: string): string {
+  return path.join(trackDir, 'QA.json')
+}
+
+export function getSessionQaPath(stateDir: string, ticketKey: string): string {
+  const safe = String(ticketKey || 'session')
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .replace(/-+/g, '-')
+    .slice(0, 48) || 'session'
+  return path.join(stateDir, 'reports', `${safe}.qa.json`)
+}
+
+export function readQaHistory(qaFile: string): IssueQaTurn[] {
+  try {
+    if (!existsSync(qaFile)) return []
+    const parsed = JSON.parse(readFileSync(qaFile, 'utf8'))
+    return Array.isArray(parsed) ? parsed.filter(t => t && typeof t.content === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+export function appendQaTurns(qaFile: string, newTurns: IssueQaTurn[]): IssueQaTurn[] {
+  const existing = readQaHistory(qaFile)
+  const merged = [...existing, ...newTurns].slice(-MAX_QA_TURNS)
+  writeAtomic(qaFile, JSON.stringify(merged, null, 2))
+  return merged
+}
+
+function buildDeterministicQaFallback(params: {
+  issueKey: string
+  items: TrackSubReportInput[]
+  question: string
+}): string {
+  const { issueKey, items } = params
+  const counts = {
+    pass: items.filter(it => it.acceptance.verdict === 'pass').length,
+    attention: items.filter(it => it.acceptance.verdict === 'attention').length,
+    missing: items.filter(it => it.acceptance.verdict === 'missing').length,
+    fail: items.filter(it => it.acceptance.verdict === 'fail').length,
+  }
+  const canClose = counts.fail === 0 && counts.missing === 0 && counts.attention === 0
+  const lines: string[] = [
+    canClose
+      ? `${issueKey} 当前没有未通过、缺 Proof 或关注项，按现有报告可以关闭。`
+      : `${issueKey} 暂不建议直接关闭。共 ${items.length} 个子任务：${counts.pass} 个通过，${counts.attention} 个有关注项，${counts.missing} 个缺 Proof，${counts.fail} 个门禁未通过。`,
+    '',
+    '当前没有可用的总结模型，下面只列出现有报告里的硬事实：',
+  ]
+  for (const it of items) {
+    const proofLink = it.acceptance.proof ? ` · [查看 Proof](proof://${it.session.id})` : ''
+    lines.push(`- [${it.session.ticketKey}](session://${it.session.id})（${it.repo}）：${it.acceptance.verdictLabel}，${it.acceptance.verdictReason}${proofLink}`)
+  }
+  if (!canClose) {
+    lines.push('', '如需补齐证据或继续修复，把输入框切换到「派回执行」并写清要求。')
+  }
+  return lines.join('\n')
+}
+
+export async function answerIssueQuestionWithLlm(params: {
+  issueKey: string
+  title: string
+  requirement: string
+  summaryMarkdown?: string
+  items: TrackSubReportInput[]
+  history: IssueQaTurn[]
+  question: string
+  callLlm: (prompt: string) => Promise<{ text: string; model: string } | undefined>
+}): Promise<{ answer: string; model: string }> {
+  const { issueKey, title, requirement, summaryMarkdown, items, history, question, callLlm } = params
+  const skillRules = loadTalkLikeHumanSkill()
+  const subContext = items.map((it) => {
+    const proofLink = it.acceptance.proof ? `[查看 Proof](proof://${it.session.id})` : '无'
+    const proofExcerpt = it.acceptance.proof?.reportPath
+      ? redactMarkdownSecrets(readSessionReportFile(it.acceptance.proof.reportPath) || '', 2000)
+      : ''
+    const reportExcerpt = redactMarkdownSecrets(it.markdown || it.session.lastSummary || '（无报告）', 3000)
+    return [
+      `### ${it.session.ticketKey} — ${it.repo}`,
+      `- sessionLink: [${it.session.ticketKey}](session://${it.session.id})`,
+      `- 状态: ${it.acceptance.verdictLabel}（${it.acceptance.verdict}）`,
+      `- 原因: ${it.acceptance.verdictReason}`,
+      `- Proof 链接: ${proofLink}`,
+      ...(proofExcerpt ? ['- Proof 报告原文摘录:', proofExcerpt] : []),
+      '- 子任务报告内容:',
+      reportExcerpt,
+    ].join('\n')
+  }).join('\n\n---\n\n')
+
+  const recentHistory = history.slice(-6).map(t => `${t.role === 'user' ? '用户' : '助手'}: ${redactMarkdownSecrets(t.content, 600)}`).join('\n\n')
+
+  const prompt = [
+    `你是 SuperAgent 的 Issue 验收助手。用户正在查看 ${issueKey}「${title}」，想通过提问判断是否可以关闭这个 Issue。`,
+    '',
+    '写作风格必须严格遵守 talk-like-human 规则：',
+    skillRules,
+    '',
+    '回答约束：',
+    '1. 第一句直接回答用户问题，给出明确结论（例如可以关闭 / 暂不建议关闭 / 报告里没覆盖）。',
+    '2. 只依据下面提供的报告和 Proof 原文作答，严禁编造数据、结论或原因。报告没提到的信息直接说「现有报告里没有」。',
+    '3. 引用某个子任务或 Proof 时保留可点击链接 `[T-n](session://<sessionId>)` 和 `[查看 Proof](proof://<sessionId>)`。',
+    '4. 如果发现缺证据、未决风险或未完成项，最后用一句话说明建议切换到「派回执行」补充什么。',
+    '5. 不加开场白、客套话或装饰性 emoji。',
+    '',
+    `## 原始需求`,
+    requirement || title,
+    '',
+    ...(summaryMarkdown ? ['## 当前总结报告', redactMarkdownSecrets(summaryMarkdown, 3000), ''] : []),
+    '## 各子任务报告与 Proof',
+    subContext,
+    ...(recentHistory ? ['', '## 近期问答记录', recentHistory] : []),
+    '',
+    '## 用户当前提问',
+    question.trim(),
+  ].join('\n')
+
+  try {
+    const res = await callLlm(prompt)
+    const text = res?.text?.trim()
+    if (text && text.length >= 6) {
+      return { answer: redactMarkdownSecrets(text), model: res?.model || 'llm' }
+    }
+  } catch {
+    // Fall through to deterministic answer.
+  }
+
+  return {
+    answer: buildDeterministicQaFallback({ issueKey, items, question }),
+    model: 'deterministic',
+  }
 }

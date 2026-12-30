@@ -25,6 +25,7 @@ export const API_ENDPOINTS = [
   'session/finish',
   'session/approve',
   'session/report',
+  'session/ask',
   'session/proof-file',
   'session/request-proof',
   'worktree/inspect',
@@ -49,6 +50,7 @@ export const API_ENDPOINTS = [
   'gitlab/poll',
   'track/read',
   'track/report',
+  'track/ask',
   'track/finish',
   'track/cancel',
   'metrics',
@@ -89,6 +91,7 @@ export async function dispatchRpc(
       const text = typeof body.text === 'string' ? body.text : ''
       const workspaceId = typeof body.workspaceId === 'string' && body.workspaceId ? body.workspaceId : undefined
       const targetSessionId = typeof body.targetSessionId === 'string' && body.targetSessionId ? body.targetSessionId : undefined
+      const targetTrackId = typeof body.targetTrackId === 'string' && body.targetTrackId.trim() ? body.targetTrackId.trim() : undefined
       const targetSpec = typeof body.targetSpec === 'string' && body.targetSpec ? body.targetSpec : undefined
       const targetRepos = Array.isArray(body.targetRepos) ? body.targetRepos.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : undefined
       const issuePolicy: IssuePolicy | undefined = (body.issuePolicy === 'auto' || body.issuePolicy === 'force_new' || body.issuePolicy === 'issue_only') ? body.issuePolicy : undefined
@@ -97,7 +100,7 @@ export async function dispatchRpc(
       const issueLabels = Array.isArray(body.issueLabels) ? body.issueLabels.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : undefined
       const forceOrchestrator = typeof body.forceOrchestrator === 'boolean' ? body.forceOrchestrator : undefined
       const mode = body.mode === 'wayfinder' ? 'wayfinder' : 'fast'
-      const card = await runtime.submitRequest({ text, workspaceId, targetSessionId, targetSpec, targetRepos, issuePolicy, projectSlug, issueTitle, issueLabels, forceOrchestrator, mode })
+      const card = await runtime.submitRequest({ text, workspaceId, targetSessionId, targetTrackId, targetSpec, targetRepos, issuePolicy, projectSlug, issueTitle, issueLabels, forceOrchestrator, mode })
       return { card, snapshot: await runtime.snapshotAsync() }
     }
 
@@ -284,6 +287,15 @@ export async function dispatchRpc(
       return { ...res, snapshot: await runtime.snapshotAsync() }
     }
 
+    case 'track/ask': {
+      const trackId = typeof body.trackId === 'string' ? body.trackId.trim() : ''
+      const question = typeof body.question === 'string' ? body.question.trim() : ''
+      if (!trackId || !question) throw new Error('trackId and question are required')
+      const res = await runtime.askTrack(trackId, question)
+      if (!res) throw new Error(`Track ${trackId} not found`)
+      return res
+    }
+
     case 'track/finish': {
       const trackId = typeof body.trackId === 'string' ? body.trackId.trim() : ''
       if (!trackId) throw new Error('trackId is required')
@@ -346,6 +358,15 @@ export async function dispatchRpc(
       const res = await runtime.getSessionReport(sessionId)
       if (!res) throw new Error(`Session ${sessionId} not found`)
       return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'session/ask': {
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+      const question = typeof body.question === 'string' ? body.question.trim() : ''
+      if (!sessionId || !question) throw new Error('sessionId and question are required')
+      const res = await runtime.askSession(sessionId, question)
+      if (!res) throw new Error(`Session ${sessionId} not found`)
+      return res
     }
 
     case 'session/proof-file': {

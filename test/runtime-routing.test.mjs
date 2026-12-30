@@ -538,3 +538,58 @@ test('reconcileRunningSessions marks idle host agents as idle awaitingReview and
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('submitRequest with targetTrackId attaches to matching repo session inside Track without creating duplicates', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-trk-attach-'))
+  try {
+    const host = createFakeHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, maxConcurrentWorkers: 4 })
+    runtime.start()
+    runtime.store.upsertWorkspace({
+      id: 'ws_a', name: 'svc-alpha', cwd: dir, description: '', tags: [],
+      defaultOrchestrator: false, maxConcurrency: 2, createdAt: 1, updatedAt: 1,
+    })
+    runtime.store.upsertWorkspace({
+      id: 'ws_b', name: 'svc-beta', cwd: dir, description: '', tags: [],
+      defaultOrchestrator: false, maxConcurrency: 2, createdAt: 1, updatedAt: 1,
+    })
+    runtime.store.upsertTrack({
+      id: 'TRK-9',
+      title: 'Multi repo QA check',
+      requirement: 'Check alpha and beta',
+      mode: 'cross-repo',
+      trackDir: path.join(dir, 'tracks', 'TRK-9'),
+      trackFile: path.join(dir, 'tracks', 'TRK-9', 'TRACK.md'),
+      repos: ['group/svc-alpha', 'group/svc-beta'],
+      sessionIds: ['sess_alpha', 'sess_beta'],
+      issues: [],
+      state: 'active',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    runtime.store.upsertSession({
+      id: 'sess_alpha', ticketKey: 'T-20', workspaceId: 'ws_a', trackId: 'TRK-9',
+      title: 'alpha check', state: 'idle', orchestratorEnabled: false,
+      turns: 2, inputTokens: 0, outputTokens: 0, pendingQuestionCount: 0, holdsSlot: false,
+      createdAt: 1, updatedAt: 1,
+    })
+    runtime.store.upsertSession({
+      id: 'sess_beta', ticketKey: 'T-21', workspaceId: 'ws_b', trackId: 'TRK-9',
+      title: 'beta check', state: 'idle', orchestratorEnabled: false,
+      turns: 2, inputTokens: 0, outputTokens: 0, pendingQuestionCount: 0, holdsSlot: false,
+      createdAt: 1, updatedAt: 1,
+    })
+
+    const card = await runtime.submitRequest({
+      text: '顺便把 svc-beta 的日志再核对一下',
+      targetTrackId: 'TRK-9',
+    })
+    assert.equal(card.trackId, 'TRK-9')
+    assert.equal(card.attachedSessionId, 'sess_beta')
+    assert.equal(host.calls.created.length, 0)
+    assert.equal(host.calls.followedUp.length, 1)
+    assert.equal(host.calls.followedUp[0].id, 'sess_beta')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
