@@ -86,25 +86,93 @@ void (function dshSuperAgentClient() {
     .sa-root *, .sa-root *::before, .sa-root *::after { box-sizing: border-box; }
     .sa-mono { font-family: var(--sa-mono); font-variant-numeric: tabular-nums; }
 
-    /* Topbar (macOS window drag region) */
+    /* Per-tab soft page tint + tag pill palette (light) */
+    .sa-root[data-tab="overview"], .sa-tab-tag[data-tab="overview"] {
+      --sa-page-bg: #F1F7F8; --tag-bg: #DDEEF0; --tag-fg: #0C5B66; --tag-border: rgba(12, 91, 102, 0.28);
+    }
+    .sa-root[data-tab="source"], .sa-tab-tag[data-tab="source"] {
+      --sa-page-bg: #F2F6FB; --tag-bg: #E0ECFA; --tag-fg: #23528A; --tag-border: rgba(35, 82, 138, 0.26);
+    }
+    .sa-root[data-tab="trigger"], .sa-tab-tag[data-tab="trigger"] {
+      --sa-page-bg: #FAF6EF; --tag-bg: #F7E9D2; --tag-fg: #8A5311; --tag-border: rgba(138, 83, 17, 0.26);
+    }
+    .sa-root[data-tab="eval"], .sa-tab-tag[data-tab="eval"] {
+      --sa-page-bg: #F6F4FB; --tag-bg: #ECE6FA; --tag-fg: #5B3CC4; --tag-border: rgba(91, 60, 196, 0.26);
+    }
+    .sa-root[data-tab="execution"], .sa-tab-tag[data-tab="execution"] {
+      --sa-page-bg: #F1F8F4; --tag-bg: #DFF2E7; --tag-fg: #196A43; --tag-border: rgba(25, 106, 67, 0.26);
+    }
+    .sa-root[data-tab="settings"], .sa-tab-tag[data-tab="settings"] {
+      --sa-page-bg: #F4F6F8; --tag-bg: #E5EBF0; --tag-fg: #364654; --tag-border: rgba(54, 70, 84, 0.24);
+    }
+
+    /* Per-tab soft page tint + tag pill palette (dark) */
+    body[data-ds-dark-theme] .sa-root[data-tab="overview"], body[data-ds-dark-theme] .sa-tab-tag[data-tab="overview"],
+    .sa-root.sa-dark[data-tab="overview"], .sa-root.sa-dark .sa-tab-tag[data-tab="overview"] {
+      --sa-page-bg: #11171A; --tag-bg: #182B30; --tag-fg: #74C7D0; --tag-border: rgba(116, 199, 208, 0.34);
+    }
+    body[data-ds-dark-theme] .sa-root[data-tab="source"], body[data-ds-dark-theme] .sa-tab-tag[data-tab="source"],
+    .sa-root.sa-dark[data-tab="source"], .sa-root.sa-dark .sa-tab-tag[data-tab="source"] {
+      --sa-page-bg: #12161E; --tag-bg: #1B273A; --tag-fg: #85B4F2; --tag-border: rgba(133, 180, 242, 0.32);
+    }
+    body[data-ds-dark-theme] .sa-root[data-tab="trigger"], body[data-ds-dark-theme] .sa-tab-tag[data-tab="trigger"],
+    .sa-root.sa-dark[data-tab="trigger"], .sa-root.sa-dark .sa-tab-tag[data-tab="trigger"] {
+      --sa-page-bg: #1A1611; --tag-bg: #2D2315; --tag-fg: #E5B36A; --tag-border: rgba(229, 179, 106, 0.32);
+    }
+    body[data-ds-dark-theme] .sa-root[data-tab="eval"], body[data-ds-dark-theme] .sa-tab-tag[data-tab="eval"],
+    .sa-root.sa-dark[data-tab="eval"], .sa-root.sa-dark .sa-tab-tag[data-tab="eval"] {
+      --sa-page-bg: #16131F; --tag-bg: #251E38; --tag-fg: #B8A3FC; --tag-border: rgba(184, 163, 252, 0.32);
+    }
+    body[data-ds-dark-theme] .sa-root[data-tab="execution"], body[data-ds-dark-theme] .sa-tab-tag[data-tab="execution"],
+    .sa-root.sa-dark[data-tab="execution"], .sa-root.sa-dark .sa-tab-tag[data-tab="execution"] {
+      --sa-page-bg: #111915; --tag-bg: #162B20; --tag-fg: #6FCB95; --tag-border: rgba(111, 203, 149, 0.32);
+    }
+    body[data-ds-dark-theme] .sa-root[data-tab="settings"], body[data-ds-dark-theme] .sa-tab-tag[data-tab="settings"],
+    .sa-root.sa-dark[data-tab="settings"], .sa-root.sa-dark .sa-tab-tag[data-tab="settings"] {
+      --sa-page-bg: #14171A; --tag-bg: #21272D; --tag-fg: #B9C5CE; --tag-border: rgba(185, 197, 206, 0.28);
+    }
+
+    /* Topbar (macOS window drag region) with aligned inner column + tag tabs underneath */
     .sa-topbar {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      min-height: max(50px, var(--dsh-frame-top-clearance, 50px));
-      padding: 0 20px; border-bottom: 1px solid var(--sa-border); background: var(--sa-surface);
+      border-bottom: 1px solid var(--sa-border); background: var(--sa-surface);
       flex-shrink: 0; -webkit-app-region: drag; user-select: none;
+    }
+    .sa-topbar-inner {
+      width: min(var(--sa-content-width, 820px), calc(100% - 32px)); margin: 0 auto;
+      display: flex; flex-direction: column;
+    }
+    .sa-topbar-row1 {
+      min-height: max(46px, var(--dsh-frame-top-clearance, 46px));
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
     }
     .sa-topbar button, .sa-topbar input, .sa-topbar nav, .sa-no-drag { -webkit-app-region: no-drag; }
     .sa-topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
     .sa-brand { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; font-size: 14px; color: var(--sa-fg); white-space: nowrap; }
     .sa-divider-v { width: 1px; height: 16px; background: var(--sa-border); flex-shrink: 0; }
-    .sa-tabs { display: inline-flex; align-items: center; gap: 2px; height: max(50px, var(--dsh-frame-top-clearance, 50px)); }
-    .sa-tab {
-      position: relative; border: none; border-bottom: 2px solid transparent; background: transparent;
-      color: var(--sa-fg-2); font-family: inherit; font-size: 13px; font-weight: 500;
-      height: 100%; padding: 0 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    .sa-tab-tags {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      padding: 2px 0 11px; -webkit-app-region: no-drag;
     }
-    .sa-tab:hover:not(.active) { color: var(--sa-fg); }
-    .sa-tab.active { color: var(--sa-accent); font-weight: 600; border-bottom-color: var(--sa-accent); }
+    .sa-tab-tag {
+      height: 28px; padding: 0 11px; border-radius: 999px; font-family: inherit; font-size: 12.5px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap;
+      background: color-mix(in srgb, var(--tag-bg) 55%, var(--sa-surface));
+      border: 1px solid color-mix(in srgb, var(--tag-border) 55%, transparent);
+      color: var(--sa-fg-2);
+      transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .sa-tab-tag:hover:not(.active) {
+      background: color-mix(in srgb, var(--tag-bg) 82%, var(--sa-surface));
+      border-color: var(--tag-border);
+      color: var(--sa-fg);
+    }
+    .sa-tab-tag.active {
+      background: var(--tag-bg); border-color: var(--tag-border); color: var(--tag-fg);
+      font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+    }
+    .sa-tab-tag-dot {
+      width: 6px; height: 6px; border-radius: 50%; background: var(--tag-fg); flex-shrink: 0;
+    }
     .sa-count {
       font-family: var(--sa-mono); font-size: 10.5px; font-weight: 600; padding: 0 6px;
       border-radius: 999px; line-height: 1.5; background: var(--sa-warn-bg); color: var(--sa-warn-fg);
@@ -130,13 +198,50 @@ void (function dshSuperAgentClient() {
     }
     .sa-search-item:hover { background: var(--sa-surface-hover); }
 
-    /* Scrollable centered 960px body */
-    .sa-scroll { flex: 1; min-height: 0; overflow-y: auto; position: relative; }
-    .sa-shell {
-      max-width: 960px; margin: 0 auto; padding: 24px clamp(16px, 4vw, 36px) 56px;
-      display: flex; flex-direction: column; gap: 22px;
+    /* Body wrapper scoping scrollport, width handles, composer dock, savebar, and toast */
+    .sa-body {
+      position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+      background: var(--sa-page-bg, var(--sa-bg));
+      transition: background-color 0.16s ease;
     }
-    .sa-shell.has-dock { padding-bottom: 248px; }
+    .sa-root {
+      background: var(--sa-page-bg, var(--sa-bg));
+      transition: background-color 0.16s ease;
+    }
+
+    /* Symmetric DSH-style drag handles to widen/narrow the shared content axis */
+    .sa-width-handle {
+      position: absolute; top: 0; bottom: 0; width: 12px; cursor: col-resize; z-index: 40;
+      touch-action: none; user-select: none;
+    }
+    .sa-width-handle[data-side='left'] { right: calc(50% + var(--sa-content-width, 820px) / 2 + 12px); }
+    .sa-width-handle[data-side='right'] { left: calc(50% + var(--sa-content-width, 820px) / 2 + 12px); }
+    .sa-width-handle::after {
+      content: ""; position: absolute; top: 0; bottom: 0; left: 5px; width: 2px; border-radius: 2px;
+      background: linear-gradient(
+        to bottom,
+        transparent calc(var(--sa-handle-y, 50%) - 36px),
+        var(--sa-accent) calc(var(--sa-handle-y, 50%) - 8px),
+        var(--sa-accent) calc(var(--sa-handle-y, 50%) + 8px),
+        transparent calc(var(--sa-handle-y, 50%) + 36px)
+      );
+      opacity: 0; transition: opacity 0.14s ease; pointer-events: none;
+    }
+    .sa-width-handle:hover::after,
+    .sa-width-handle[data-dragging='true']::after { opacity: 0.72; }
+    .sa-width-badge {
+      position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+      padding: 4px 11px; border-radius: 999px; font-size: 11.5px; font-weight: 500;
+      background: var(--sa-fg); color: var(--sa-bg); box-shadow: var(--sa-shadow-pop);
+      pointer-events: none; z-index: 110; white-space: nowrap; font-family: var(--sa-mono);
+    }
+
+    /* Scrollable centered column matching DSH width axis */
+    .sa-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; position: relative; }
+    .sa-shell {
+      width: min(var(--sa-content-width, 820px), calc(100% - 32px)); margin: 0 auto;
+      padding: 20px 0 28px; display: flex; flex-direction: column; gap: 22px;
+    }
 
     /* Keep legacy visual helper classes for compatibility */
     .sa-links-svg { position: absolute; inset: 0; pointer-events: none; }
@@ -238,12 +343,12 @@ void (function dshSuperAgentClient() {
     }
     .sa-banner.warn { background: var(--sa-warn-bg); border-color: var(--sa-warn-card-border); }
 
-    /* Bottom Floating Composer Dock */
+    /* Bottom Composer Dock (direct flex child of .sa-body, aligned with shared axis) */
     .sa-composer-dock {
-      position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%);
-      width: min(920px, calc(100vw - 32px)); z-index: 65;
+      flex-shrink: 0; padding: 8px 0 12px; position: relative; z-index: 65; overflow: visible;
     }
     .sa-composer-card {
+      width: min(var(--sa-content-width, 820px), calc(100% - 32px)); margin: 0 auto;
       background: var(--sa-cmp-new-bg); border: 1px solid var(--sa-cmp-new-border);
       border-radius: 16px; padding: 12px 14px 10px; display: flex; flex-direction: column; gap: 8px;
       box-shadow: var(--sa-shadow-pop); position: relative;
@@ -358,9 +463,12 @@ void (function dshSuperAgentClient() {
     /* 30px Permanent Bottom Status Bar */
     .sa-statusbar {
       height: 30px; flex-shrink: 0; background: var(--sa-surface); border-top: 1px solid var(--sa-border);
-      display: flex; align-items: center; justify-content: center; padding: 0 16px; font-size: 11.5px; color: var(--sa-fg-2); z-index: 70;
+      display: flex; align-items: center; font-size: 11.5px; color: var(--sa-fg-2); z-index: 70;
     }
-    .sa-sb-inner { width: min(960px, 100%); display: flex; align-items: center; justify-content: space-between; gap: 12px; overflow-x: auto; }
+    .sa-sb-inner {
+      width: min(var(--sa-content-width, 820px), calc(100% - 32px)); margin: 0 auto;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; overflow-x: auto;
+    }
     .sa-sb-group { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
     .sa-sb-btn {
       border: none; background: transparent; color: var(--sa-fg-2); padding: 2px 6px; border-radius: 6px;
@@ -371,12 +479,12 @@ void (function dshSuperAgentClient() {
     .sa-sb-bar { width: 44px; height: 4px; border-radius: 999px; background: var(--sa-surface-2); overflow: hidden; display: inline-block; }
     .sa-sb-fill { height: 100%; background: var(--sa-accent); border-radius: 999px; }
 
-    /* Savebar, Modal, Toast */
+    /* Savebar, Modal, Toast (savebar & toast scoped inside .sa-body) */
     .sa-savebar {
-      position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%);
+      position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
       background: var(--sa-elevated); border: 1px solid var(--sa-border); border-radius: 999px;
       padding: 6px 10px 6px 14px; display: flex; align-items: center; gap: 10px;
-      box-shadow: var(--sa-shadow-pop); z-index: 90; font-size: 12px;
+      box-shadow: var(--sa-shadow-pop); z-index: 90; font-size: 12px; white-space: nowrap;
     }
     .sa-modal-bd {
       position: fixed; inset: 0; background: rgba(0, 0, 0, 0.38);
@@ -388,9 +496,9 @@ void (function dshSuperAgentClient() {
       padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
     }
     .sa-toast {
-      position: fixed; top: 58px; left: 50%; transform: translateX(-50%);
+      position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
       background: var(--sa-fg); color: var(--sa-bg); font-size: 12px; font-weight: 500;
-      padding: 6px 14px; border-radius: 999px; box-shadow: var(--sa-shadow-pop); z-index: 120;
+      padding: 6px 14px; border-radius: 999px; box-shadow: var(--sa-shadow-pop); z-index: 120; white-space: nowrap;
     }
     .sa-table { width: 100%; border-collapse: collapse; font-size: 12px; }
     .sa-table th, .sa-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--sa-border-l4); }
@@ -540,6 +648,21 @@ void (function dshSuperAgentClient() {
         const [draftSettings, setDraftSettings] = useState(null as any)
         const [filteredOpen, setFilteredOpen] = useState(false)
 
+        // Shared DSH-matching content width axis & symmetric drag-resize handles
+        const [containerWidth, setContainerWidth] = useState(1100)
+        const [userWidth, setUserWidth] = useState(() => {
+          try {
+            const raw = (globalThis as any).localStorage?.getItem?.('dsh-superagent-content-width')
+            const num = raw ? Number(raw) : NaN
+            return Number.isFinite(num) && num >= 640 ? Math.round(num) : null
+          } catch {
+            return null
+          }
+        })
+        const [draggingWidth, setDraggingWidth] = useState(false)
+        const [handlePointerY, setHandlePointerY] = useState('50%')
+
+        const rootRef = useRef(null as any)
         const textareaRef = useRef(null as any)
         const toastTimerRef = useRef(null as any)
         const lastCompletionIdRef = useRef('')
@@ -547,6 +670,72 @@ void (function dshSuperAgentClient() {
         const localTimerRef = useRef(null as any)
         const remoteSeqRef = useRef(0)
         const localSeqRef = useRef(0)
+
+        useEffect(() => {
+          const el = rootRef.current
+          const RO = (globalThis as any).ResizeObserver
+          if (!el || typeof RO === 'undefined') return
+          const update = (w: number) => {
+            if (w > 0) setContainerWidth(Math.round(w))
+          }
+          update(el.clientWidth || el.getBoundingClientRect?.().width || 1100)
+          const ro = new RO((entries: any[]) => {
+            const w = entries?.[0]?.contentRect?.width
+            if (typeof w === 'number' && w > 0) update(w)
+          })
+          ro.observe(el)
+          return () => ro.disconnect()
+        }, [])
+
+        const effectiveWidth = userWidth == null
+          ? (containerWidth - 32 < 680
+            ? Math.max(320, containerWidth - 32)
+            : Math.round(Math.min(containerWidth - 32, Math.max(680, Math.min(920, containerWidth * 0.64)))))
+          : Math.round(Math.max(Math.min(640, containerWidth - 32), Math.min(containerWidth - 48, userWidth)))
+
+        const showWidthHandles = containerWidth - effectiveWidth >= 56
+
+        const startWidthDrag = (e: any) => {
+          const rootEl = rootRef.current
+          if (!rootEl) return
+          e.preventDefault()
+          e.stopPropagation()
+          const target = e.currentTarget
+          try { target?.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
+          setDraggingWidth(true)
+          let latestWidth = effectiveWidth
+          const onMove = (ev: any) => {
+            const rect = rootEl.getBoundingClientRect()
+            const center = rect.left + rect.width / 2
+            const minW = Math.min(640, Math.floor(rect.width - 32))
+            const maxW = Math.max(minW, Math.floor(rect.width - 48))
+            const next = Math.round(Math.max(minW, Math.min(maxW, 2 * Math.abs(ev.clientX - center))))
+            latestWidth = next
+            setUserWidth(next)
+            const relY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top))
+            setHandlePointerY(`${Math.round(relY)}px`)
+          }
+          const onUp = () => {
+            setDraggingWidth(false)
+            try { (globalThis as any).localStorage?.setItem?.('dsh-superagent-content-width', String(latestWidth)) } catch { /* ignore */ }
+            const win = (globalThis as any).window ?? globalThis
+            win.removeEventListener?.('pointermove', onMove)
+            win.removeEventListener?.('pointerup', onUp)
+            win.removeEventListener?.('pointercancel', onUp)
+          }
+          const win = (globalThis as any).window ?? globalThis
+          win.addEventListener?.('pointermove', onMove)
+          win.addEventListener?.('pointerup', onUp)
+          win.addEventListener?.('pointercancel', onUp)
+        }
+
+        const resetWidthDefault = (e: any) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setUserWidth(null)
+          try { (globalThis as any).localStorage?.removeItem?.('dsh-superagent-content-width') } catch { /* ignore */ }
+          showToast('已恢复默认宽度')
+        }
 
         const showToast = useCallback((msg: string) => {
           setToast(msg)
@@ -1213,8 +1402,6 @@ void (function dshSuperAgentClient() {
                 ? h('div', { className: 'sa-quiet' }, h('span', { className: 'sa-dot inline ok' }), '系统运行正常，暂无异常。')
                 : null,
             ),
-
-            renderComposerDock(),
           )
         }
 
@@ -2018,12 +2205,34 @@ void (function dshSuperAgentClient() {
 
         const loadPct = Math.min(100, Math.round((activeSlots / Math.max(1, maxSlots)) * 100))
 
-        return h('div', { className: 'sa-root', onClick: () => { if (modelPicker) setModelPicker(''); if (repoPickerOpen) setRepoPickerOpen(false); if (remoteOpen) setRemoteOpen(false); if (localOpen) setLocalOpen(false) } },
+        return h('div', {
+          ref: rootRef,
+          className: 'sa-root',
+          'data-tab': tab,
+          style: { '--sa-content-width': `${effectiveWidth}px`, '--sa-handle-y': handlePointerY } as any,
+          onClick: () => { if (modelPicker) setModelPicker(''); if (repoPickerOpen) setRepoPickerOpen(false); if (remoteOpen) setRemoteOpen(false); if (localOpen) setLocalOpen(false) },
+        },
           h('header', { className: 'sa-topbar' },
-            h('div', { className: 'sa-topbar-left' },
-              h('div', { className: 'sa-brand' }, SuperAgentIcon(), PANEL_LABEL),
-              h('span', { className: 'sa-divider-v' }),
-              h('nav', { className: 'sa-tabs' },
+            h('div', { className: 'sa-topbar-inner' },
+              h('div', { className: 'sa-topbar-row1' },
+                h('div', { className: 'sa-topbar-left' },
+                  h('div', { className: 'sa-brand' }, SuperAgentIcon(), PANEL_LABEL),
+                ),
+                h('div', { className: 'sa-topbar-right sa-no-drag' },
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', onClick: openNewDemand }, '+ 新需求'),
+                  h('div', { className: 'sa-search-wrap' },
+                    h('input', { className: 'sa-search-input', placeholder: '搜索工单 / Track / Issue', value: searchQuery, onChange: (e: any) => setSearchQuery(e.target.value) }),
+                    sq ? h('div', { className: 'sa-search-pop' },
+                      searchHits.length === 0 ? h('div', { className: 'sa-quiet' }, '无匹配项')
+                        : searchHits.map((hit: any, idx: number) => h('button', { key: idx, type: 'button', className: 'sa-search-item', onClick: hit.onClick },
+                          h('span', null, hit.label), h('span', { className: 'sa-tag' }, hit.sub),
+                        )),
+                    ) : null,
+                  ),
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => setGlossaryOpen(true) }, '术语表'),
+                ),
+              ),
+              h('nav', { className: 'sa-tab-tags', role: 'tablist', 'aria-label': 'SuperAgent 分页' },
                 ...[
                   { id: 'overview', label: '概览', badge: attentionCount },
                   { id: 'source', label: '来源' },
@@ -2032,44 +2241,64 @@ void (function dshSuperAgentClient() {
                   { id: 'execution', label: '执行' },
                   { id: 'settings', label: '设置' },
                 ].map((t) => h('button', {
-                  key: t.id, type: 'button',
-                  className: `sa-tab ${tab === t.id ? 'active' : ''}`,
+                  key: t.id,
+                  type: 'button',
+                  role: 'tab',
+                  'aria-selected': tab === t.id,
+                  'data-tab': t.id,
+                  className: `sa-tab-tag ${tab === t.id ? 'active' : ''}`,
                   onClick: () => { setTab(t.id); setSelectedSessionId(''); setModelPicker(''); setRepoPickerOpen(false) },
-                }, t.label, t.badge ? h('span', { className: 'sa-count' }, t.badge) : null)),
+                },
+                  h('span', { className: 'sa-tab-tag-dot' }),
+                  t.label,
+                  t.badge ? h('span', { className: 'sa-count' }, t.badge) : null,
+                )),
               ),
-            ),
-            h('div', { className: 'sa-topbar-right sa-no-drag' },
-              h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', onClick: openNewDemand }, '+ 新需求'),
-              h('div', { className: 'sa-search-wrap' },
-                h('input', { className: 'sa-search-input', placeholder: '搜索工单 / Track / Issue', value: searchQuery, onChange: (e: any) => setSearchQuery(e.target.value) }),
-                sq ? h('div', { className: 'sa-search-pop' },
-                  searchHits.length === 0 ? h('div', { className: 'sa-quiet' }, '无匹配项')
-                    : searchHits.map((hit: any, idx: number) => h('button', { key: idx, type: 'button', className: 'sa-search-item', onClick: hit.onClick },
-                      h('span', null, hit.label), h('span', { className: 'sa-tag' }, hit.sub),
-                    )),
-                ) : null,
-              ),
-              h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => setGlossaryOpen(true) }, '术语表'),
             ),
           ),
 
-          h('div', { className: 'sa-scroll' },
-            h('div', { className: `sa-shell ${tab === 'overview' ? 'has-dock' : ''}` },
-              error ? h('div', { className: 'sa-banner warn' }, `连接异常：${error}`, h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void refresh() }, '重试')) : null,
-              tab === 'overview' ? renderOverview()
-                : (tab === 'source' ? renderSource()
-                  : (tab === 'trigger' ? renderTrigger()
-                    : (tab === 'eval' ? renderEval()
-                      : (tab === 'execution' ? renderExecution() : renderSettings())))),
-            ),
-          ),
+          h('div', { className: 'sa-body' },
+            showWidthHandles ? h('div', {
+              className: 'sa-width-handle',
+              'data-side': 'left',
+              'data-dragging': draggingWidth ? 'true' : 'false',
+              title: '拖动调整页面宽度，双击恢复默认',
+              onPointerDown: startWidthDrag,
+              onDoubleClick: resetWidthDefault,
+            }) : null,
+            showWidthHandles ? h('div', {
+              className: 'sa-width-handle',
+              'data-side': 'right',
+              'data-dragging': draggingWidth ? 'true' : 'false',
+              title: '拖动调整页面宽度，双击恢复默认',
+              onPointerDown: startWidthDrag,
+              onDoubleClick: resetWidthDefault,
+            }) : null,
 
-          tab === 'settings' && settingsDirty ? h('div', { className: 'sa-savebar' },
-            h('span', { className: 'sa-dot inline warn' }),
-            h('span', null, '有未保存的更改'),
-            h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => setDraftSettings({ ...settings }) }, '放弃'),
-            h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', onClick: () => void saveDraftSettings() }, '保存'),
-          ) : null,
+            draggingWidth ? h('div', { className: 'sa-width-badge' }, `${effectiveWidth}px · 双击恢复默认`) : null,
+
+            h('div', { className: 'sa-scroll' },
+              h('div', { className: 'sa-shell' },
+                error ? h('div', { className: 'sa-banner warn' }, `连接异常：${error}`, h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void refresh() }, '重试')) : null,
+                tab === 'overview' ? renderOverview()
+                  : (tab === 'source' ? renderSource()
+                    : (tab === 'trigger' ? renderTrigger()
+                      : (tab === 'eval' ? renderEval()
+                        : (tab === 'execution' ? renderExecution() : renderSettings())))),
+              ),
+            ),
+
+            tab === 'overview' ? renderComposerDock() : null,
+
+            tab === 'settings' && settingsDirty ? h('div', { className: 'sa-savebar' },
+              h('span', { className: 'sa-dot inline warn' }),
+              h('span', null, '有未保存的更改'),
+              h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => setDraftSettings({ ...settings }) }, '放弃'),
+              h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', onClick: () => void saveDraftSettings() }, '保存'),
+            ) : null,
+
+            toast ? h('div', { className: 'sa-toast' }, toast) : null,
+          ),
 
           h('footer', { className: 'sa-statusbar' },
             h('div', { className: 'sa-sb-inner' },
@@ -2114,8 +2343,6 @@ void (function dshSuperAgentClient() {
               ),
             ),
           ) : null,
-
-          toast ? h('div', { className: 'sa-toast' }, toast) : null,
         )
       }
 
