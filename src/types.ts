@@ -211,6 +211,44 @@ export interface CompletionNotice {
   createdAt: number
 }
 
+export type PromptImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+
+/** Browser-submitted image before host attachment admission. */
+export interface RawPromptImage {
+  mediaType: PromptImageMediaType
+  data: string
+  name?: string
+}
+
+/** Durable host attachment reference stored on requests and queued prompts. */
+export interface PromptImageRef {
+  attachmentId: string
+  mediaType: PromptImageMediaType
+  bytes: number
+  width: number
+  height: number
+  name?: string
+  originalDimensions?: {
+    width: number
+    height: number
+  }
+}
+
+/** Confirmed completed work shown in the compact Overview "最近完成" panel. */
+export interface RecentCompletedItem {
+  id: string
+  key: string
+  title: string
+  summary: string
+  repo: string
+  ticketKey: string
+  sessionId?: string
+  trackId?: string
+  issueRef?: string
+  issueRefs?: string[]
+  completedAt: number
+}
+
 export interface GlabStatus {
   installed: boolean
   version?: string
@@ -329,6 +367,7 @@ export interface UserRequestCard {
   candidateMatches?: CandidateMatchSnapshot[]
   disambiguationOptions?: DisambiguationOption[]
   dispatchIds: string[]
+  attachments?: PromptImageRef[]
   error?: string
 }
 
@@ -379,6 +418,7 @@ export interface ManagedSession {
   pendingQuestionCount: number
   holdsSlot: boolean
   pendingPrompt?: string
+  pendingImages?: PromptImageRef[]
   haltedForResume?: boolean
   createdAt: number
   startedAt?: number
@@ -600,6 +640,7 @@ export interface DashboardSnapshot {
   worktrees: TrackedWorktreeRecord[]
   evals: EvalRecord[]
   completions: CompletionNotice[]
+  recentCompleted: RecentCompletedItem[]
   gitlabTokenConfigured: boolean
   gitlabTokenMask: string
   glabStatus?: GlabStatus

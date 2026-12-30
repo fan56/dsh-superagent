@@ -103,7 +103,8 @@ export async function dispatchRpc(
       const issueLabels = Array.isArray(body.issueLabels) ? body.issueLabels.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : undefined
       const forceOrchestrator = typeof body.forceOrchestrator === 'boolean' ? body.forceOrchestrator : undefined
       const mode = body.mode === 'wayfinder' ? 'wayfinder' : 'fast'
-      const card = await runtime.submitRequest({ text, workspaceId, targetSessionId, targetTrackId, targetSpec, targetRepos, issuePolicy, projectSlug, issueTitle, issueLabels, forceOrchestrator, mode })
+      const attachments = await runtime.savePromptImages(body.images)
+      const card = await runtime.submitRequest({ text, workspaceId, targetSessionId, targetTrackId, targetSpec, targetRepos, issuePolicy, projectSlug, issueTitle, issueLabels, forceOrchestrator, mode, attachments })
       return { card, snapshot: await runtime.snapshotAsync() }
     }
 
@@ -344,8 +345,10 @@ export async function dispatchRpc(
     case 'session/steer': {
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
       const message = typeof body.message === 'string' ? body.message.trim() : ''
-      if (!sessionId || !message) throw new Error('sessionId and message are required')
-      await runtime.steerSession(sessionId, message)
+      if (!sessionId) throw new Error('sessionId and message or images are required')
+      const images = await runtime.savePromptImages(body.images)
+      if (!message && images.length === 0) throw new Error('sessionId and message or images are required')
+      await runtime.steerSession(sessionId, message || '请查看并处理这些图片。', images)
       return { ok: true, snapshot: await runtime.snapshotAsync() }
     }
 

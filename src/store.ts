@@ -31,6 +31,7 @@ import type {
   WorkerState,
   WorkspaceConfig,
 } from './types.ts'
+import { completionDedupeKey } from './recent.ts'
 
 const MAX_REQUESTS = 200
 const MAX_DISPATCHES = 400
@@ -457,6 +458,19 @@ export class SuperAgentStore {
   }
 
   addCompletion(notice: CompletionNotice): CompletionNotice {
+    const key = completionDedupeKey(notice)
+    const idx = this.data.completions.findIndex(c => completionDedupeKey(c) === key)
+    if (idx >= 0) {
+      const merged: CompletionNotice = {
+        ...this.data.completions[idx],
+        ...notice,
+        id: this.data.completions[idx].id,
+        read: false,
+      }
+      this.data.completions[idx] = merged
+      this.save()
+      return merged
+    }
     this.data.completions.push(notice)
     this.save()
     return notice

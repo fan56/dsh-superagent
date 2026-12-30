@@ -920,6 +920,100 @@ void (function dshSuperAgentClient() {
       background: var(--sa-surface); color: var(--sa-accent); font-weight: 600;
       box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
     }
+
+    /* Overview: attention queue + confirmed-completions dual panel */
+    .sa-overview-panels {
+      display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+      gap: 14px; align-items: stretch;
+    }
+    .sa-needs-panel {
+      display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0;
+      padding: 12px; border: 1px solid var(--sa-border); border-radius: 14px;
+      background: var(--sa-surface); box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+    }
+    .sa-needs-list {
+      gap: 8px; overflow-y: auto; overscroll-behavior: contain; padding-right: 5px;
+      scrollbar-width: thin; scrollbar-color: var(--sa-border) transparent;
+    }
+    .sa-needs-list::-webkit-scrollbar, .sa-recent-list::-webkit-scrollbar { width: 6px; }
+    .sa-needs-list::-webkit-scrollbar-thumb, .sa-recent-list::-webkit-scrollbar-thumb {
+      background: var(--sa-border); border-radius: 999px;
+    }
+    .sa-needs-list .sa-task-card { flex-shrink: 0; }
+    .sa-recent-panel {
+      display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0;
+      padding: 10px 9px 7px; border: 1px solid var(--sa-border-l4); border-radius: 14px;
+      background: color-mix(in srgb, var(--sa-surface) 58%, transparent);
+    }
+    .sa-recent-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 4px; }
+    .sa-recent-title { font-size: 12.5px; font-weight: 600; color: var(--sa-fg-2); }
+    .sa-recent-sub { font-size: 10.5px; color: var(--sa-muted); white-space: nowrap; }
+    .sa-recent-list {
+      display: flex; flex-direction: column; gap: 1px; flex: 1; min-height: 0;
+      overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+      scrollbar-color: var(--sa-border) transparent;
+    }
+    .sa-recent-row {
+      display: flex; align-items: center; gap: 6px; width: 100%; height: 32px; min-height: 32px;
+      padding: 0 7px; border-radius: 8px; border: 1px solid transparent; background: transparent;
+      color: var(--sa-fg-2); cursor: pointer; white-space: nowrap; overflow: hidden;
+      text-align: left; font-family: inherit; flex-shrink: 0;
+      transition: background 0.14s, border-color 0.14s, color 0.14s;
+    }
+    .sa-recent-row:hover, .sa-recent-row:focus-visible {
+      background: var(--sa-surface); border-color: var(--sa-border-l4); color: var(--sa-fg); outline: none;
+    }
+    .sa-recent-key { font-family: var(--sa-mono); font-size: 10px; color: var(--sa-muted); flex-shrink: 0; }
+    .sa-recent-issue {
+      font-family: var(--sa-mono); font-size: 10px; color: var(--sa-accent); flex-shrink: 0;
+      max-width: 118px; overflow: hidden; text-overflow: ellipsis;
+    }
+    .sa-recent-title-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+    .sa-recent-time { flex-shrink: 0; font-size: 10.5px; color: var(--sa-muted); font-family: var(--sa-mono); }
+    .sa-recent-empty { padding: 8px 6px; font-size: 11.5px; color: var(--sa-muted); }
+    .sa-recent-popover {
+      position: fixed; z-index: 140; padding: 12px 13px; border: 1px solid var(--sa-border);
+      border-radius: 12px; background: var(--sa-elevated); box-shadow: var(--sa-shadow-pop);
+      pointer-events: none; display: flex; flex-direction: column; gap: 6px;
+    }
+    .sa-recent-popover-title { font-size: 12.5px; font-weight: 600; color: var(--sa-fg); line-height: 1.4; }
+    .sa-recent-popover-summary { font-size: 12px; color: var(--sa-fg-2); line-height: 1.5; word-break: break-word; }
+    .sa-recent-popover-meta { display: flex; flex-wrap: wrap; gap: 5px 8px; font-size: 10.5px; color: var(--sa-muted); }
+    .sa-recent-popover-signal { font-size: 10.5px; color: var(--sa-muted); padding-top: 5px; border-top: 1px solid var(--sa-border-l4); }
+
+    /* Composer paste preview */
+    .sa-composer-attachments { display: flex; flex-wrap: wrap; gap: 7px; padding: 2px 2px 6px; }
+    .sa-composer-attachment {
+      position: relative; display: inline-flex; align-items: center; gap: 7px; max-width: 220px;
+      padding: 4px 8px 4px 4px; border: 1px solid var(--sa-border); border-radius: 10px;
+      background: var(--sa-surface); color: var(--sa-fg-2);
+    }
+    .sa-composer-attachment img {
+      width: 40px; height: 40px; object-fit: cover; border-radius: 6px;
+      border: 1px solid var(--sa-border-l4); flex-shrink: 0; background: var(--sa-surface-2);
+    }
+    .sa-composer-attachment-name {
+      min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-size: 11px; max-width: 126px;
+    }
+    .sa-composer-attachment-remove {
+      width: 18px; height: 18px; flex-shrink: 0; border-radius: 50%; border: 0;
+      background: var(--sa-surface-2); color: var(--sa-fg-2); cursor: pointer;
+      font-size: 12px; line-height: 1; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .sa-composer-attachment-remove:hover { background: var(--sa-err-bg); color: var(--sa-err-fg); }
+    @media (max-width: 760px) {
+      .sa-overview-panels { grid-template-columns: 1fr; }
+    }
+    .sa-roster-row.hover-pulse:not(.error-alert) {
+      border-color: var(--sa-warn-amber);
+      background: color-mix(in srgb, var(--sa-warn-bg) 72%, var(--sa-surface));
+      animation: saRosterHoverPulse 0.78s ease-in-out infinite;
+    }
+    @keyframes saRosterHoverPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0); }
+      50% { box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.26); }
+    }
   `
 
   function verdictClass(verdict?: string): string {
@@ -1197,6 +1291,64 @@ void (function dshSuperAgentClient() {
     if (sec < 60) return `${sec}s`
     if (sec < 3600) return `${Math.floor(sec / 60)}m`
     return `${Math.floor(sec / 3600)}h`
+  }
+
+  const PROMPT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+  const PROMPT_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+  const PROMPT_IMAGE_MAX_COUNT = 8
+
+  function promptImageMediaType(file: any): string {
+    const declared = String(file?.type || '').toLowerCase()
+    if (PROMPT_IMAGE_TYPES.includes(declared)) return declared
+    const name = String(file?.name || '').toLowerCase()
+    if (name.endsWith('.png')) return 'image/png'
+    if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'image/jpeg'
+    if (name.endsWith('.webp')) return 'image/webp'
+    if (name.endsWith('.gif')) return 'image/gif'
+    return declared
+  }
+
+  function collectClipboardImageFiles(clipboardData: any): any[] {
+    const files: any[] = []
+    const items = Array.isArray(clipboardData?.items) ? clipboardData.items : []
+    for (const item of items) {
+      if (item?.kind !== 'file') continue
+      const file = item.getAsFile?.()
+      if (file) files.push(file)
+    }
+    if (files.length === 0 && clipboardData?.files) {
+      for (const file of Array.from(clipboardData.files) as any[]) {
+        if (file) files.push(file)
+      }
+    }
+    return files.filter((file: any) => PROMPT_IMAGE_TYPES.includes(promptImageMediaType(file)))
+  }
+
+  function readPastedImage(file: any, mediaType: string, name: string): Promise<{ id: string; name: string; mediaType: string; data: string }> {
+    return new Promise((resolve, reject) => {
+      const Reader = (globalThis as any).FileReader
+      if (!Reader) {
+        reject(new Error('当前环境不支持读取剪贴板图片'))
+        return
+      }
+      const reader = new Reader()
+      reader.onload = () => {
+        const url = String(reader.result || '')
+        const comma = url.indexOf(',')
+        if (comma < 0) {
+          reject(new Error('图片读取失败'))
+          return
+        }
+        resolve({
+          id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          name,
+          mediaType,
+          data: url.slice(comma + 1),
+        })
+      }
+      reader.onerror = () => reject(reader.error || new Error('图片读取失败'))
+      reader.readAsDataURL(file)
+    })
   }
 
   const ORBIT_MAX_ISSUES = 10
@@ -1505,7 +1657,7 @@ void (function dshSuperAgentClient() {
           const renderBead = (
             x: number, y: number, stage: string, count: number,
             isHot: boolean, isDim: boolean, isFlashing: boolean,
-            localSpin: number, op: number, now: number, dataAttr: string,
+            localSpin: number, op: number, now: number, dataAttr: string, isHoverPulse = false,
           ): string => {
             const meta = ORBIT_STAGE_META[stage] ?? ORBIT_STAGE_META.executing
             let extras = ''
@@ -1538,6 +1690,16 @@ void (function dshSuperAgentClient() {
               flashScale = 1 + (stage === 'error' ? 0.25 : 0.22) * Math.abs(pulse)
               extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${ringR.toFixed(1)}" fill="none" stroke="${meta.color}" stroke-width="${stage === 'error' ? '2.2' : '2.0'}" opacity="${ringOp.toFixed(2)}"></circle>`
               extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(9.5 + 3.5 * Math.abs(pulse)).toFixed(1)}" fill="${meta.color}" opacity="${(0.24 + 0.2 * Math.abs(pulse)).toFixed(2)}"></circle>`
+            }
+            if (isHoverPulse && !prefersReduced) {
+              const period = 820
+              const phase = (now % period) / period
+              const pulse = 0.5 + 0.5 * Math.sin(phase * Math.PI * 2)
+              const ringR = 8.5 + phase * 14
+              const ringOp = (1 - phase) * 0.95
+              extras += `<circle class="sa-orbit-hover-pulse" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${ringR.toFixed(1)}" fill="none" stroke="var(--sa-warn-amber)" stroke-width="2.4" opacity="${ringOp.toFixed(2)}"></circle>`
+              extras += `<circle class="sa-orbit-hover-pulse" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(9.5 + 3 * pulse).toFixed(1)}" fill="var(--sa-warn-amber)" opacity="${(0.2 + 0.24 * pulse).toFixed(2)}"></circle>`
+              flashScale = Math.max(flashScale, 1 + 0.18 * Math.abs(Math.sin(phase * Math.PI * 2)))
             }
 
             const baseR = count > 1
@@ -1594,7 +1756,7 @@ void (function dshSuperAgentClient() {
             const lf = legendRef.current
             let flashCleared = false
 
-            if (!isTaskOrbitNow && !hId && !isFrozen) {
+            if (!isTaskOrbitNow && !isFrozen) {
               globalSweepAngleRef.current = (globalSweepAngleRef.current + 0.38 * dt) % (Math.PI * 2)
             }
             const dashOff = (-((now / 45) % 12)).toFixed(1)
@@ -1607,9 +1769,7 @@ void (function dshSuperAgentClient() {
                 const kR = 1 - Math.exp(-6.2 * dt)
                 node.currentR += (node.targetR - node.currentR) * kR
                 if (isTaskOrbitNow && meta.vel > 0 && t.stage !== 'done' && t.stage !== 'ask' && t.stage !== 'error') {
-                  if (hId !== t.id) {
-                    node.angle = (node.angle + meta.vel * dt) % (Math.PI * 2)
-                  }
+                  node.angle = (node.angle + meta.vel * dt) % (Math.PI * 2)
                 } else {
                   let da = node.targetAngle - node.angle
                   while (da > Math.PI) da -= Math.PI * 2
@@ -1748,7 +1908,7 @@ void (function dshSuperAgentClient() {
                     const cMeta = ORBIT_STAGE_META[c.stage] ?? ORBIT_STAGE_META.executing
                     tetherHtml += `<path d="${describeOrbitArc(ORBIT_CX, ORBIT_CY, rAvg, spokeAngle - 0.55, spokeAngle)}" fill="none" stroke="${cMeta.color}" stroke-width="${isHot ? 2.8 : 2.1}" stroke-linecap="round" opacity="${cDim ? '0.08' : (isHot ? '0.62' : '0.42')}" pointer-events="none"></path>`
                   }
-                  satHtml += renderBead(bx, by, c.stage, c.count, isHot, cDim, c.isFlashing, c.localSpin, c.maxOp, now, `data-spoke="${g.id}"`)
+                  satHtml += renderBead(bx, by, c.stage, c.count, isHot, cDim, c.isFlashing, c.localSpin, c.maxOp, now, `data-spoke="${g.id}"`, hId === g.id)
                 }
 
                 if (isHot) {
@@ -1773,8 +1933,8 @@ void (function dshSuperAgentClient() {
                 const meta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
                 const isDone = t.stage === 'done'
                 const isMoving = meta.vel > 0 && !isDone && t.stage !== 'ask' && t.stage !== 'error'
-                const isHot = hId === t.id
-                const isDim = Boolean((hId && hId !== t.id) || (lf && lf !== t.stage))
+                const isHot = hId === t.id || hId === t.groupId
+                const isDim = Boolean((hId && !isHot) || (lf && lf !== t.stage))
                 const sx = ORBIT_CX + cosA * 30
                 const sy = ORBIT_CY + sinA * 30
                 const ex = ORBIT_CX + cosA * node.currentR
@@ -1788,7 +1948,7 @@ void (function dshSuperAgentClient() {
                   const trailSpan = Math.min(0.62, 0.24 + meta.vel * 0.36)
                   tetherHtml += `<path d="${describeOrbitArc(ORBIT_CX, ORBIT_CY, node.currentR, node.angle - trailSpan, node.angle)}" fill="none" stroke="${meta.color}" stroke-width="${isHot ? 3.0 : 2.2}" stroke-linecap="round" opacity="${isDim ? '0.08' : (isHot ? '0.58' : '0.36')}" pointer-events="none"></path>`
                 }
-                satHtml += renderBead(ex, ey, t.stage, 1, isHot, isDim, node.flashUntil > now, node.localSpin, node.opacity, now, `data-sat="${t.id}"`)
+                satHtml += renderBead(ex, ey, t.stage, 1, isHot, isDim, node.flashUntil > now, node.localSpin, node.opacity, now, `data-sat="${t.id}"`, isHot)
                 if (isHot) {
                   const lx = Math.max(26, Math.min(270, ORBIT_CX + cosA * (node.currentR + 18)))
                   const ly = Math.max(14, Math.min(274, ORBIT_CY + sinA * (node.currentR + 18)))
@@ -1964,8 +2124,9 @@ void (function dshSuperAgentClient() {
                           'sa-roster-row',
                           g.primaryStage,
                           isExpanded ? 'expanded' : '',
-                          isRowHot ? 'hot' : '',
-                          legendFilter && !g.tasks.some((t: any) => t.stage === legendFilter) ? 'dim' : '',
+                            isRowHot ? 'hot' : '',
+                            hoverId === g.id ? 'hover-pulse' : '',
+                            legendFilter && !g.tasks.some((t: any) => t.stage === legendFilter) ? 'dim' : '',
                           g.primaryStage === 'error' ? 'error-alert' : (anyFlash ? 'flashing' : ''),
                         ].filter(Boolean).join(' ')
                         const ratio = hasMultipleTasks
@@ -1976,13 +2137,13 @@ void (function dshSuperAgentClient() {
                           h('div', {
                             className: rowCls,
                             onMouseEnter: (e: any) => {
-                              if (!hasMultipleTasks) setHoverId(isTaskOrbit && soloTask ? soloTask.id : g.id)
-                              else if (!isTaskOrbit) setHoverId(g.id)
+                              if (hasMultipleTasks) setHoverId(g.id)
+                              else setHoverId(isTaskOrbit && soloTask ? soloTask.id : g.id)
                               updateTip(e, tipItem)
                             },
                             onMouseMove: (e: any) => updateTip(e, tipItem),
                             onMouseLeave: () => {
-                              if (!hasMultipleTasks || !isTaskOrbit) setHoverId('')
+                              setHoverId('')
                               setTipState(null)
                             },
                             onClick: () => {
@@ -2028,6 +2189,7 @@ void (function dshSuperAgentClient() {
                                 'sa-roster-row',
                                 t.stage,
                                 hoverId === t.id ? 'hot' : '',
+                                (hoverId === t.id || hoverId === g.id) ? 'hover-pulse' : '',
                                 legendFilter && legendFilter !== t.stage ? 'dim' : '',
                                 t.stage === 'error' ? 'error-alert' : (flashingIds[t.id] ? 'flashing' : ''),
                               ].filter(Boolean).join(' ')
@@ -2143,6 +2305,9 @@ void (function dshSuperAgentClient() {
         const [modelPicker, setModelPicker] = useState('') // '' | 'router' | 'worker'
         const [dockedKey, setDockedKey] = useState('') // '' | 'q:<id>' | 'r:<reqId>' | 's:<sessionId>'
         const [repoConfirmSelection, setRepoConfirmSelection] = useState([] as string[])
+        const [composerImages, setComposerImages] = useState([] as Array<{ id: string; name: string; mediaType: string; data: string }>)
+        const [recentHover, setRecentHover] = useState(null as null | { item: any; left: number; top: number; width: number })
+        const [needsViewportHeight, setNeedsViewportHeight] = useState(0)
 
         // GitLab settings inputs
         const [glTokenDraft, setGlTokenDraft] = useState('')
@@ -2203,12 +2368,15 @@ void (function dshSuperAgentClient() {
 
         const rootRef = useRef(null as any)
         const textareaRef = useRef(null as any)
+        const needsListRef = useRef(null as any)
+        const composerDockRef = useRef('')
         const toastTimerRef = useRef(null as any)
         const lastCompletionIdRef = useRef('')
         const remoteTimerRef = useRef(null as any)
         const localTimerRef = useRef(null as any)
         const remoteSeqRef = useRef(0)
         const localSeqRef = useRef(0)
+        composerDockRef.current = dockedKey
 
         useEffect(() => {
           const el = rootRef.current
@@ -2315,6 +2483,40 @@ void (function dshSuperAgentClient() {
             if (localTimerRef.current) clearTimeout(localTimerRef.current)
           }
         }, [refresh])
+
+        useEffect(() => {
+          if (tab !== 'overview') return
+          const el = needsListRef.current
+          if (!el) return
+          const RO = (globalThis as any).ResizeObserver
+          const measure = () => {
+            const cards = (Array.from(el.children) as any[]).filter((node: any) => node.classList?.contains('sa-task-card'))
+            const firstThree = cards.slice(0, 3)
+            const gap = 8
+            const next = firstThree.reduce((sum: number, card: any) => sum + (card.offsetHeight || 0), 0)
+              + gap * Math.max(0, firstThree.length - 1)
+            setNeedsViewportHeight(Math.round(next))
+          }
+          measure()
+          let ro: any
+          let timer: any
+          if (typeof RO !== 'undefined') {
+            ro = new RO(measure)
+            ro.observe(el)
+            for (const child of Array.from(el.children)) ro.observe(child)
+          } else {
+            timer = setTimeout(measure, 80)
+          }
+          return () => {
+            if (ro) ro.disconnect()
+            if (timer) clearTimeout(timer)
+          }
+        }, [tab, snap])
+
+        useEffect(() => {
+          setComposerImages([])
+          setRecentHover(null)
+        }, [dockedKey, tab])
 
         const loadSessionReport = useCallback(async (sessionId: string) => {
           if (!sessionId) return
@@ -2506,8 +2708,7 @@ void (function dshSuperAgentClient() {
         const tracks = snap?.tracks ?? []
         const worktrees = snap?.worktrees ?? []
         const evals = snap?.evals ?? []
-        const completions = snap?.completions ?? []
-        const unreadCompletions = completions.filter((c: any) => !c.read)
+        const recentCompleted = snap?.recentCompleted ?? []
         const llmCatalog = snap?.llmCatalog ?? []
         const orchestratorCombos = snap?.orchestratorCombos ?? [{ id: 'orchestrator', name: 'Orchestrator（默认）' }]
         const glabStatus = snap?.glabStatus
@@ -2613,6 +2814,17 @@ void (function dshSuperAgentClient() {
           }
         }
 
+        const showRecentHover = (e: any, item: any) => {
+          const rect = e?.currentTarget?.getBoundingClientRect?.()
+          if (!rect) return
+          const winW = (globalThis as any).innerWidth || 1280
+          const winH = (globalThis as any).innerHeight || 900
+          const width = Math.min(340, Math.max(260, rect.width))
+          const left = Math.min(Math.max(12, rect.left), Math.max(12, winW - width - 12))
+          const top = Math.min(Math.max(12, rect.bottom + 6), Math.max(12, winH - 210))
+          setRecentHover({ item, left, top, width })
+        }
+
         const openNewDemand = () => {
           setTab('overview')
           setSelectedSessionId('')
@@ -2642,6 +2854,7 @@ void (function dshSuperAgentClient() {
 
         const handleComposerSubmit = async () => {
           const text = composerText.trim()
+          const imagePayload = composerImages.map(({ mediaType, data, name }: { mediaType: string; data: string; name: string }) => ({ mediaType, data, name }))
           if (dockedReq) {
             if (repoConfirmSelection.length === 0) {
               showToast('请先点选至少一个目标仓库')
@@ -2659,31 +2872,41 @@ void (function dshSuperAgentClient() {
             }
             return
           }
-          if (!text && !dockedSession) return
           if (dockedQuestion) {
             const firstItem = dockedQuestion.items?.[0]
-            if (!firstItem) return
-            await runRpc('question/answer', {
+            if (!firstItem || !text) return
+            const res = await runRpc('question/answer', {
               questionId: dockedQuestion.id,
               answers: [{ id: firstItem.id, selected: [], custom: text }],
             }, '已提交答复并继续执行')
-            setComposerText('')
-            setDockedKey('')
+            if (res) {
+              setComposerText('')
+              setComposerImages([])
+              setDockedKey('')
+            }
             return
           }
           if (dockedSession) {
-            if (!text) return
-            await runRpc('session/steer', { sessionId: dockedSession.id, message: text }, `已发送给 ${dockedSession.ticketKey}`)
-            setComposerText('')
-            setDockedKey('')
+            if (!text && imagePayload.length === 0) return
+            const res = await runRpc('session/steer', {
+              sessionId: dockedSession.id,
+              message: text || '请查看并处理这些图片。',
+              ...(imagePayload.length > 0 ? { images: imagePayload } : {}),
+            }, `已发送给 ${dockedSession.ticketKey}`)
+            if (res) {
+              setComposerText('')
+              setComposerImages([])
+              setDockedKey('')
+            }
             return
           }
 
-          if (!text) return
+          if (!text && imagePayload.length === 0) return
           const payload: Record<string, unknown> = {
-            text,
+            text: text || '请查看并处理这些图片。',
             issuePolicy,
             forceOrchestrator: settings.defaultWorkerOrchestrator !== false,
+            ...(imagePayload.length > 0 ? { images: imagePayload } : {}),
           }
           if (attachSessionId) {
             if (attachSessionId.startsWith('trk:')) payload.targetTrackId = attachSessionId.slice(4)
@@ -2707,6 +2930,7 @@ void (function dshSuperAgentClient() {
           const res = await runRpc('submit', payload)
           if (res?.card) {
             setComposerText('')
+            setComposerImages([])
             setProjectSlug('')
             setIssueTitle('')
             setAttachSessionId('')
@@ -2990,8 +3214,41 @@ void (function dshSuperAgentClient() {
                     : (dockedSession ? `补充说明给 ${dockedSession.ticketKey}…`
                       : (targetMode === 'new-project' ? '描述全新项目需求（将自动 mkdir + git init 并创建本地 Track）…'
                         : (targetMode === 'scratch' ? '描述调研/脚本/文档任务（隔离沙箱执行，不建仓）…'
-                          : '输入需求（可自然语言提及仓库，或 #T-n 直达；Enter 提交，Shift+Enter 换行）…')))),
+                          : '输入需求（可粘贴图片，可自然语言提及仓库，或 #T-n 直达；Enter 提交，Shift+Enter 换行）…')))),
                 onChange: (e: any) => setComposerText(e.target.value),
+                onPaste: (e: any) => {
+                  const files = collectClipboardImageFiles(e.clipboardData)
+                  if (files.length === 0) return
+                  e.preventDefault()
+                  if (dockedQuestion || dockedReq) {
+                    showToast('当前回复模式暂不支持图片附件')
+                    return
+                  }
+                  const room = PROMPT_IMAGE_MAX_COUNT - composerImages.length
+                  if (room <= 0) {
+                    showToast(`最多添加 ${PROMPT_IMAGE_MAX_COUNT} 张图片`)
+                    return
+                  }
+                  if (files.length > room) showToast(`最多添加 ${PROMPT_IMAGE_MAX_COUNT} 张图片`)
+                  for (const file of files.slice(0, room)) {
+                    const mediaType = promptImageMediaType(file)
+                    if (!PROMPT_IMAGE_TYPES.includes(mediaType)) {
+                      showToast('仅支持 PNG/JPG/WebP/GIF 图片')
+                      continue
+                    }
+                    if ((file.size || 0) > PROMPT_IMAGE_MAX_BYTES) {
+                      showToast('单张图片不能超过 10MB')
+                      continue
+                    }
+                    const ext = mediaType === 'image/jpeg' ? 'jpg' : (mediaType.split('/')[1] || 'png')
+                    const fileName = file.name || `pasted-${Date.now()}.${ext}`
+                    const dockAtStart = composerDockRef.current
+                    void readPastedImage(file, mediaType, fileName).then((img) => {
+                      if (composerDockRef.current !== dockAtStart) return
+                      setComposerImages((prev: any[]) => prev.length >= PROMPT_IMAGE_MAX_COUNT ? prev : [...prev, img])
+                    }).catch((err: any) => showToast(err instanceof Error ? err.message : String(err)))
+                  }
+                },
                 onKeyDown: (e: any) => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
                     e.preventDefault()
@@ -2999,6 +3256,19 @@ void (function dshSuperAgentClient() {
                   }
                 },
               }),
+              composerImages.length > 0 ? h('div', { className: 'sa-composer-attachments' },
+                ...composerImages.map((img: any) => h('div', { key: img.id, className: 'sa-composer-attachment' },
+                  h('img', { src: `data:${img.mediaType};base64,${img.data}`, alt: img.name }),
+                  h('span', { className: 'sa-composer-attachment-name', title: img.name }, img.name),
+                  h('button', {
+                    type: 'button',
+                    className: 'sa-composer-attachment-remove',
+                    title: '移除图片',
+                    'aria-label': `移除 ${img.name}`,
+                    onClick: () => setComposerImages((prev: any[]) => prev.filter((item: any) => item.id !== img.id)),
+                  }, '×'),
+                )),
+              ) : null,
               h('div', { className: 'sa-composer-foot' },
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
                   h('div', { className: 'sa-pop-anchor' },
@@ -3033,7 +3303,7 @@ void (function dshSuperAgentClient() {
                   }, '确认通过') : null,
                   h('button', {
                     type: 'button', className: 'sa-send-btn',
-                    disabled: busy || (!composerText.trim() && repoConfirmSelection.length === 0),
+                    disabled: busy || (!composerText.trim() && composerImages.length === 0 && repoConfirmSelection.length === 0),
                     onClick: () => void handleComposerSubmit(),
                   }, dockedQuestion ? '提交答复并继续' : (dockedSession ? '发送给 Worker' : (dockedReq ? '确认仓库' : '投入执行'))),
                 ),
@@ -3314,14 +3584,19 @@ void (function dshSuperAgentClient() {
                 onClick: () => void handleResumeAll(),
               }, resumableCount > 0 ? `▶ 续跑全部 (${resumableCount})` : '▶ 恢复运行'),
             ) : null,
-            h('section', { className: 'sa-section' },
+            h('div', { className: 'sa-overview-panels' },
+            h('section', { className: 'sa-needs-panel' },
               h('div', { className: 'sa-section-head' },
                 h('h2', { className: 'sa-section-title' }, '需要你处理'),
                 h('span', { className: 'sa-section-sub' }, cards.length > 0 ? `共 ${cards.length} 项待办，点击 Issue 查看总结报告与提问核对` : '已清空'),
               ),
               cards.length === 0
                 ? h('div', { className: 'sa-quiet' }, h('span', { className: 'sa-dot inline ok' }), '暂无需要你处理的事项，系统保持静默。')
-                : h('div', { className: 'sa-task-list' },
+                : h('div', {
+                  ref: needsListRef,
+                  className: 'sa-task-list sa-needs-list',
+                  style: needsViewportHeight > 0 ? { maxHeight: `${needsViewportHeight}px` } : undefined,
+                },
                   ...cards.map((c) => h('div', {
                     key: c.key,
                     className: `sa-task-card ${c.tone} ${dockedKey === c.key ? 'docked' : ''}`,
@@ -3399,28 +3674,41 @@ void (function dshSuperAgentClient() {
                   )),
                 ),
             ),
-
-            unreadCompletions.length > 0 ? h('section', { className: 'sa-section' },
-              h('div', { className: 'sa-section-head' },
-                h('h2', { className: 'sa-section-title' }, '最近完成', h('span', { className: 'sa-tag ok' }, `未读 ${unreadCompletions.length}`)),
-                h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('completions/mark-read', {}, '已全部标记为已阅') }, '全部已阅'),
+            h('section', { className: 'sa-recent-panel' },
+              h('div', { className: 'sa-recent-head' },
+                h('span', { className: 'sa-recent-title' }, '最近完成'),
+                h('span', { className: 'sa-recent-sub' }, `已确认完成 · ${recentCompleted.length}`),
               ),
-              h('div', { className: 'sa-task-list' },
-                ...unreadCompletions.slice(0, 6).map((cmp: any) => h('div', { key: cmp.id, className: 'sa-task-card tone-review', onClick: () => { if (cmp.sessionId) { setSelectedSessionId(cmp.sessionId); setTab('execution') } } },
-                  h('div', { className: 'sa-row-main' },
-                    h('span', { className: 'sa-dot ok' }),
-                    h('div', { className: 'sa-row-body' },
-                      h('div', { className: 'sa-row-title-line' },
-                        h('span', { className: 'sa-row-key' }, `#${cmp.ticketKey}`),
-                        cmp.issueRef ? h('span', { className: 'sa-tag mono accent' }, cmp.issueRef) : null,
-                        h('span', { className: 'sa-row-title' }, cmp.summary),
-                      ),
-                      h('div', { className: 'sa-row-meta' }, `${cmp.repo} · ${fmtTime(cmp.createdAt)}`),
-                    ),
-                  ),
-                )),
-              ),
-            ) : null,
+              recentCompleted.length === 0
+                ? h('div', { className: 'sa-recent-empty' }, '暂无已确认完成的工作')
+                : h('div', { className: 'sa-recent-list' },
+                  ...recentCompleted.map((item: any) => h('button', {
+                    key: item.id,
+                    type: 'button',
+                    className: 'sa-recent-row',
+                    onMouseEnter: (e: any) => showRecentHover(e, item),
+                    onMouseLeave: () => setRecentHover(null),
+                    onFocus: (e: any) => showRecentHover(e, item),
+                    onBlur: () => setRecentHover(null),
+                    onClick: () => {
+                      if (item.sessionId) {
+                        setSelectedSessionId(item.sessionId)
+                        setSelectedTrackId('')
+                        setTab('execution')
+                      }
+                    },
+                  },
+                    h('span', { className: 'sa-recent-key' }, `#${item.ticketKey}`),
+                    item.issueRef ? h('span', {
+                      className: 'sa-recent-issue',
+                      title: (item.issueRefs ?? [item.issueRef]).join(', '),
+                    }, item.issueRef) : null,
+                    h('span', { className: 'sa-recent-title-text' }, item.title || item.summary),
+                    h('span', { className: 'sa-recent-time' }, fmtTime(item.completedAt)),
+                  )),
+                ),
+            ),
+            ),
 
             h(LiveOrbitStage, {
               groups: visibleOrbitGroups,
@@ -5122,6 +5410,26 @@ void (function dshSuperAgentClient() {
               h('span', null, '有未保存的更改'),
               h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => setDraftSettings({ ...settings }) }, '放弃'),
               h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', onClick: () => void saveDraftSettings() }, '保存'),
+            ) : null,
+
+            recentHover ? h('div', {
+              className: 'sa-recent-popover',
+              style: { left: recentHover.left, top: recentHover.top, width: recentHover.width },
+            },
+              h('div', { className: 'sa-recent-popover-meta' },
+                h('span', { className: 'sa-recent-key' }, `#${recentHover.item.ticketKey}`),
+                h('span', { style: { marginLeft: 'auto', color: 'var(--sa-ok-fg)' } }, '已确认完成'),
+              ),
+              h('div', { className: 'sa-recent-popover-title' }, recentHover.item.title || recentHover.item.summary),
+              recentHover.item.summary && recentHover.item.summary !== recentHover.item.title
+                ? h('div', { className: 'sa-recent-popover-summary' }, recentHover.item.summary)
+                : null,
+              h('div', { className: 'sa-recent-popover-meta' },
+                recentHover.item.repo ? h('span', null, recentHover.item.repo) : null,
+                ...(recentHover.item.issueRefs ?? []).map((ref: string) => h('span', { key: ref, className: 'sa-tag mono accent' }, ref)),
+                h('span', null, fmtTime(recentHover.item.completedAt)),
+              ),
+              h('div', { className: 'sa-recent-popover-signal' }, recentHover.item.sessionId ? '点击打开对应会话与报告' : '已记录为确认完成'),
             ) : null,
 
             toast ? h('div', { className: 'sa-toast' }, toast) : null,

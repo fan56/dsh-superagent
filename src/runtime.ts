@@ -45,7 +45,9 @@ import {
 } from './gitlab.ts'
 import type { GitLabRemoteProject, LocalRepoDirCandidate } from './gitlab.ts'
 import { extractEntities, extractExplicitTicketKey, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
+import { admitPromptImages, buildPromptContent } from './images.ts'
 import { QuestionQueue } from './question-queue.ts'
+import { buildRecentCompleted } from './recent.ts'
 import {
   answerIssueQuestionWithLlm,
   appendQaTurns,
@@ -87,6 +89,7 @@ import type {
   LocalTrackRecord,
   ManagedSession,
   OrchestratorComboOption,
+  PromptImageRef,
   QuestionAnswerPayload,
   QueuedQuestion,
   SuperAgentSettings,
@@ -923,8 +926,10 @@ export class SuperAgentRuntime {
     forceNew?: boolean
     forceOrchestrator?: boolean
     mode?: 'fast' | 'wayfinder'
+    attachments?: PromptImageRef[]
   }): Promise<UserRequestCard> {
-    const text = input.text.trim()
+    const attachments = Array.isArray(input.attachments) ? [...input.attachments] : []
+    const text = input.text.trim() || (attachments.length > 0 ? '请查看并处理这些图片。' : '')
     if (!text) throw new Error('Request text cannot be empty')
     const now = Date.now()
     const targetRepos = Array.isArray(input.targetRepos)
@@ -946,6 +951,7 @@ export class SuperAgentRuntime {
       createdAt: now,
       updatedAt: now,
       dispatchIds: [],
+      ...(attachments.length > 0 ? { attachments } : {}),
     }
     this.store.addRequest(card)
     this.telemetry.emit({
@@ -1139,6 +1145,11 @@ export class SuperAgentRuntime {
 
     await this.routeRequestCard(card, input.forceNew === true)
     return card
+  }
+
+  /** Validate and durably admit browser-pasted images through the host attachment store. */
+  async savePromptImages(raw: unknown): Promise<PromptImageRef[]> {
+    return await admitPromptImages(this.ctx, raw)
   }
 
   private ensureWorkspaceForPath(cwd: string, name: string, worktreeIsolation: boolean): WorkspaceConfig {
@@ -1571,6 +1582,7 @@ export class SuperAgentRuntime {
     message: string
     summary?: string
     updatedGoal?: string
+    images?: PromptImageRef[]
   }): Promise<Record<string, unknown>> {
     const session = this.store.getSession(params.sessionId)
     if (!session) return { ok: false, error: `Session ${params.sessionId} not found` }
@@ -1585,6 +1597,7 @@ export class SuperAgentRuntime {
       this.store.upsertSession(session)
     }
     const req = this.store.data.requests.find(r => r.id === params.requestId)
+    const images = params.images ?? req?.attachments ?? []
     if (req) {
       req.attachedSessionId = session.id
       req.attachedToRequestId = session.requestId
@@ -1633,7 +1646,7 @@ export class SuperAgentRuntime {
       session.awaitingReview = false
       session.updatedAt = now
       this.store.upsertSession(session)
-      await this.steerSession(session.id, followUpPrompt)
+      await this.steerSession(session.id, followUpPrompt, images)
       if (req) {
         req.routerNote = `已追加插话至 ${session.ticketKey} · ${wsName}`
       }
@@ -1653,13 +1666,14 @@ export class SuperAgentRuntime {
         session.holdsSlot = true
         session.endedAt = undefined
         session.pendingPrompt = undefined
+        session.pendingImages = undefined
         session.updatedAt = now
         this.store.upsertSession(session)
         const controller = this.ctx.get('sessionController')
         if (controller) {
           const resolved = await controller.resolveAgent(session.id as SessionId)
           if (!('error' in resolved)) {
-            await this.sendToAgent(resolved.agent, followUpPrompt, 'queue')
+            await this.sendToAgent(resolved.agent, followUpPrompt, 'queue', images)
           }
         }
         if (req) {
@@ -1678,6 +1692,7 @@ export class SuperAgentRuntime {
         session.awaitingReview = false
         session.holdsSlot = false
         session.pendingPrompt = followUpPrompt
+        session.pendingImages = images.length > 0 ? [...images] : undefined
         session.updatedAt = now
         this.store.upsertSession(session)
         if (req) {
@@ -1950,6 +1965,7 @@ export class SuperAgentRuntime {
       ? `\n\n[Worktree Isolation]\nWorking in isolated git worktree ${worktree.path} on branch ${worktree.branch} (base ${worktree.baseRepo}).`
       : ''
     const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}${wtNote}${trackNote}\n\n# Mandate (${ticketKey})\n${params.mandate}`
+    const requestImages = reqForTrack?.attachments ?? []
     const existing = this.store.getSession(sessionId)
     const targetMode: ExecutionTargetMode = params.targetMode
       ?? (reqForTrack?.targetSpec === 'new-project' ? 'new-project'
@@ -1965,6 +1981,7 @@ export class SuperAgentRuntime {
         state: hasSlot ? 'starting' : 'queued',
         holdsSlot: hasSlot,
         ...(hasSlot ? { pendingPrompt: undefined } : { pendingPrompt: fullPrompt }),
+        ...(hasSlot ? { pendingImages: undefined } : { pendingImages: requestImages.length > 0 ? [...requestImages] : undefined }),
         updatedAt: now,
       }
       : {
@@ -1989,6 +2006,7 @@ export class SuperAgentRuntime {
         pendingQuestionCount: 0,
         holdsSlot: hasSlot,
         ...(hasSlot ? {} : { pendingPrompt: fullPrompt }),
+        ...(hasSlot ? {} : { pendingImages: requestImages.length > 0 ? [...requestImages] : undefined }),
         createdAt: now,
         updatedAt: now,
       }
@@ -2038,7 +2056,7 @@ export class SuperAgentRuntime {
       })
       const resolved = await controller.resolveAgent(sessionId as SessionId)
       if (!('error' in resolved)) {
-        await this.sendToAgent(resolved.agent, fullPrompt)
+        await this.sendToAgent(resolved.agent, fullPrompt, 'queue', requestImages)
         this.telemetry.emit({
           event: 'session.started',
           requestId: params.requestId,
@@ -2084,16 +2102,18 @@ export class SuperAgentRuntime {
 
         const prompt = s.pendingPrompt
         if (!prompt) continue
+        const pendingImages = s.pendingImages ?? []
         s.state = 'starting'
         s.holdsSlot = true
         s.haltedForResume = false
         s.pendingPrompt = undefined
+        s.pendingImages = undefined
         s.updatedAt = Date.now()
         this.store.upsertSession(s)
 
         const resolved = await controller.resolveAgent(s.id as SessionId)
         if (!('error' in resolved)) {
-          await this.sendToAgent(resolved.agent, prompt, 'queue')
+          await this.sendToAgent(resolved.agent, prompt, 'queue', pendingImages)
           this.telemetry.emit({
             event: 'slot.acquired',
             requestId: s.requestId,
@@ -2123,12 +2143,12 @@ export class SuperAgentRuntime {
     return started
   }
 
-  async steerSession(sessionId: string, message: string): Promise<void> {
+  async steerSession(sessionId: string, message: string, images: readonly PromptImageRef[] = []): Promise<void> {
     const controller = this.ctx.get('sessionController')
     if (!controller) throw new Error('sessionController unavailable')
     const resolved = await controller.resolveAgent(sessionId as SessionId)
     if ('error' in resolved) throw new Error(`Cannot resolve session ${sessionId}`)
-    await this.sendToAgent(resolved.agent, message, 'steer')
+    await this.sendToAgent(resolved.agent, message, 'steer', images)
   }
 
   private abortOpenQuestionsFor(filter: { sessionId?: string; requestId?: string }): void {
@@ -2273,6 +2293,7 @@ export class SuperAgentRuntime {
       managed.awaitingReview = false
       managed.holdsSlot = false
       managed.pendingPrompt = undefined
+      managed.pendingImages = undefined
       managed.pendingQuestionCount = 0
       managed.endedAt = now
       managed.updatedAt = now
@@ -2306,6 +2327,7 @@ export class SuperAgentRuntime {
     managed.awaitingReview = false
     managed.holdsSlot = false
     managed.pendingPrompt = undefined
+    managed.pendingImages = undefined
     managed.pendingQuestionCount = 0
     managed.endedAt = now
     managed.updatedAt = now
@@ -3498,6 +3520,7 @@ export class SuperAgentRuntime {
       worktrees: [...this.store.data.worktrees].reverse(),
       evals: [...this.store.data.evals].reverse(),
       completions: [...this.store.data.completions].reverse(),
+      recentCompleted: buildRecentCompleted(this.store.data.sessions, this.store.data.tracks),
       gitlabTokenConfigured: Boolean(token),
       gitlabTokenMask: maskToken(token),
       ...(this.cachedGlabStatus ? { glabStatus: this.cachedGlabStatus } : {}),
@@ -3643,9 +3666,9 @@ export class SuperAgentRuntime {
     }
   }
 
-  private async sendToAgent(agent: Agent, text: string, mode: 'queue' | 'steer' = 'queue'): Promise<void> {
+  private async sendToAgent(agent: Agent, text: string, mode: 'queue' | 'steer' = 'queue', images: readonly PromptImageRef[] = []): Promise<void> {
     const msg = createUserMessage({
-      content: [{ type: 'text', text }],
+      content: buildPromptContent(text, images) as never,
       source: { kind: 'dsh-superagent' } as never,
     })
     const a = agent as unknown as {
@@ -3661,7 +3684,7 @@ export class SuperAgentRuntime {
       return
     }
     const controller = this.ctx.get('sessionController')
-    if (controller?.prompt) {
+    if (controller?.prompt && images.length === 0) {
       await controller.prompt({
         requestId: newId('prm') as never,
         sessionId: agent.id,
@@ -3670,6 +3693,7 @@ export class SuperAgentRuntime {
       }, AbortSignal.timeout(10_000))
       return
     }
+    if (images.length > 0) throw new Error('No prompt delivery path available for image attachments')
     void ReasoningEffortId
     throw new Error('No prompt delivery path available on agent')
   }
