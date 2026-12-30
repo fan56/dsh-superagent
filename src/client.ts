@@ -597,13 +597,13 @@ void (function dshSuperAgentClient() {
     .sa-orbit-layout {
       display: grid; grid-template-columns: 304px 1fr; gap: 16px; align-items: center; min-height: 272px;
     }
-    .sa-orbit-canvas { position: relative; width: 296px; height: 272px; margin: 0 auto; }
+    .sa-orbit-canvas { position: relative; width: 296px; height: 286px; margin: 0 auto; }
     .sa-orbit-svg { width: 100%; height: 100%; display: block; overflow: visible; }
     @keyframes saHubBreath {
       0%, 100% { transform: scale(0.95); opacity: 0.35; }
       50% { transform: scale(1.08); opacity: 0.72; }
     }
-    .sa-orbit-core-glow { transform-origin: 148px 134px; animation: saHubBreath 3.2s ease-in-out infinite; }
+    .sa-orbit-core-glow { transform-origin: 148px 143px; animation: saHubBreath 3.2s ease-in-out infinite; }
     .sa-orbit-sat-body { cursor: pointer; }
     .sa-orbit-legend {
       display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
@@ -751,16 +751,16 @@ void (function dshSuperAgentClient() {
   }
 
   const ORBIT_CX = 148
-  const ORBIT_CY = 134
+  const ORBIT_CY = 143
   const ORBIT_FLASH_MS = 4000
   const ORBIT_STAGE_META: Record<string, { label: string; radius: number | null; vel: number; color: string }> = {
-    routing:   { label: '路由', radius: 42,   vel: 0.90, color: 'var(--sa-route)' },
-    planning:  { label: '规划', radius: 59,   vel: 0.30, color: 'var(--sa-plan)' },
-    executing: { label: '执行', radius: 78,   vel: 0.50, color: 'var(--sa-accent)' },
-    review:    { label: '评审', radius: 97,   vel: 0.24, color: 'var(--sa-iris)' },
+    routing:   { label: '路由', radius: 40,   vel: 0.90, color: 'var(--sa-route)' },
+    planning:  { label: '规划', radius: 55,   vel: 0.30, color: 'var(--sa-plan)' },
+    executing: { label: '执行', radius: 71,   vel: 0.50, color: 'var(--sa-accent)' },
+    review:    { label: '评审', radius: 87,   vel: 0.24, color: 'var(--sa-iris)' },
     ask:       { label: 'ASK',  radius: null, vel: 0.0,  color: 'var(--sa-warn-amber)' },
-    error:     { label: '异常', radius: 116,  vel: 0.0,  color: 'var(--sa-err-alert)' },
-    done:      { label: '完成', radius: 124,  vel: 0.0,  color: 'var(--sa-ok-fg)' },
+    done:      { label: '完成', radius: 104,  vel: 0.0,  color: 'var(--sa-ok-fg)' },
+    error:     { label: '异常', radius: 122,  vel: 0.0,  color: 'var(--sa-err-alert)' },
   }
   const ORBIT_LEGEND = [
     { id: 'routing', label: '路由', color: 'var(--sa-route)' },
@@ -771,6 +771,14 @@ void (function dshSuperAgentClient() {
     { id: 'error', label: '异常', color: 'var(--sa-err-alert)' },
     { id: 'done', label: '完成', color: 'var(--sa-ok-fg)' },
   ]
+
+  function avoidTopLabelAngle(rad: number): number {
+    let a = ((rad + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI
+    if (Math.abs(a + Math.PI / 2) < 0.28) {
+      a = a < -Math.PI / 2 ? -Math.PI / 2 - 0.32 : -Math.PI / 2 + 0.32
+    }
+    return a
+  }
 
   function describeOrbitArc(cx: number, cy: number, r: number, aStart: number, aEnd: number): string {
     const x1 = cx + Math.cos(aStart) * r
@@ -838,11 +846,12 @@ void (function dshSuperAgentClient() {
             const meta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
             const existing = map[t.id]
             if (!existing) {
-              const initR = t.stage === 'routing' ? 32 : (meta.radius ?? 78)
+              const initR = t.stage === 'routing' ? 32 : (meta.radius ?? 71)
+              const rawAngle = (i / count) * Math.PI * 2 - Math.PI / 4
               map[t.id] = {
                 id: t.id,
                 stage: t.stage,
-                angle: (i / count) * Math.PI * 2 - Math.PI / 4,
+                angle: avoidTopLabelAngle(rawAngle),
                 currentR: initR,
                 targetR: meta.radius ?? initR,
                 vel: meta.vel,
@@ -858,9 +867,13 @@ void (function dshSuperAgentClient() {
               if (t.stage === 'ask') {
                 existing.targetR = existing.currentR
                 existing.targetVel = 0
+                existing.angle = avoidTopLabelAngle(existing.angle)
               } else {
                 existing.targetR = meta.radius ?? existing.currentR
                 existing.targetVel = meta.vel
+                if (t.stage === 'done' || t.stage === 'error') {
+                  existing.angle = avoidTopLabelAngle(existing.angle)
+                }
               }
               existing.doneAt = t.stage === 'done' ? now : 0
               existing.opacity = 1
@@ -1080,7 +1093,7 @@ void (function dshSuperAgentClient() {
                       h('svg', {
                         ref: svgRef,
                         className: 'sa-orbit-svg',
-                        viewBox: '0 0 296 272',
+                        viewBox: '0 0 296 286',
                         onMouseOver: (e: any) => {
                           const g = e.target?.closest?.('[data-sat]')
                           if (g) setHoverId(g.getAttribute('data-sat') || '')
@@ -1095,16 +1108,18 @@ void (function dshSuperAgentClient() {
                           if (hit) onSelectTask(hit)
                         },
                       },
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 116, fill: 'none', stroke: 'var(--sa-err-alert)', strokeOpacity: 0.34, strokeWidth: 1, strokeDasharray: '4 4' }),
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 99, fill: 'none', stroke: 'var(--sa-iris-border)', strokeWidth: 0.7, opacity: 0.38 }),
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 95, fill: 'none', stroke: 'var(--sa-iris-border)', strokeWidth: 1, opacity: 0.65 }),
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 78, fill: 'none', stroke: 'var(--sa-orbit-line)', strokeWidth: 1.3 }),
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 59, fill: 'none', stroke: 'var(--sa-plan)', strokeOpacity: 0.34, strokeWidth: 1, strokeDasharray: '4 4' }),
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 42, fill: 'none', stroke: 'var(--sa-route)', strokeOpacity: 0.28, strokeWidth: 0.9, strokeDasharray: '2 5' }),
-                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 62, textAnchor: 'middle', fontSize: 8, fill: 'var(--sa-plan)', opacity: 0.75 }, '规划'),
-                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 81, textAnchor: 'middle', fontSize: 8, fill: 'var(--sa-accent)', opacity: 0.80 }, '执行'),
-                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 101, textAnchor: 'middle', fontSize: 8, fill: 'var(--sa-iris)', opacity: 0.80 }, '评审'),
-                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 120, textAnchor: 'middle', fontSize: 8, fontWeight: 600, fill: 'var(--sa-err-alert)', opacity: 0.82 }, '异常'),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 122, fill: 'none', stroke: 'var(--sa-err-alert)', strokeOpacity: 0.36, strokeWidth: 1, strokeDasharray: '4 4' }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 104, fill: 'none', stroke: 'var(--sa-ok-fg)', strokeOpacity: 0.42, strokeWidth: 1.2 }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 88.5, fill: 'none', stroke: 'var(--sa-iris-border)', strokeWidth: 0.7, opacity: 0.38 }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 85.5, fill: 'none', stroke: 'var(--sa-iris-border)', strokeWidth: 1, opacity: 0.65 }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 71, fill: 'none', stroke: 'var(--sa-orbit-line)', strokeWidth: 1.3 }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 55, fill: 'none', stroke: 'var(--sa-plan)', strokeOpacity: 0.34, strokeWidth: 1, strokeDasharray: '4 4' }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 40, fill: 'none', stroke: 'var(--sa-route)', strokeOpacity: 0.28, strokeWidth: 0.9, strokeDasharray: '2 5' }),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 57, textAnchor: 'middle', fontSize: 8, fill: 'var(--sa-plan)', opacity: 0.75 }, '规划'),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 73, textAnchor: 'middle', fontSize: 8, fill: 'var(--sa-accent)', opacity: 0.80 }, '执行'),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 90, textAnchor: 'middle', fontSize: 8, fill: 'var(--sa-iris)', opacity: 0.80 }, '评审'),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 107, textAnchor: 'middle', fontSize: 8, fontWeight: 600, fill: 'var(--sa-ok-fg)', opacity: 0.85 }, '完成'),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 125, textAnchor: 'middle', fontSize: 8, fontWeight: 600, fill: 'var(--sa-err-alert)', opacity: 0.82 }, '异常'),
                         h('g', { ref: pingLayerRef }),
                         h('g', { ref: constLayerRef }),
                         h('g', { ref: tetherLayerRef }),
