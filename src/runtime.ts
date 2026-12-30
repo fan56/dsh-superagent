@@ -98,6 +98,11 @@ import type {
 export const ROUTER_PRESET = 'superagent-router'
 export const WORKER_PRESET = 'superagent-worker'
 
+const RESUME_AFTER_HALT_PROMPT = [
+  '[Resume After Pause/Restart]',
+  '上一轮执行被用户主动暂停（准备重启或稍后继续）。请基于当前会话上下文与工作区现场继续完成原任务，不要重复已完成步骤。',
+].join('\n')
+
 const PARALLEL_WORKER_GUIDANCE = [
   '[SuperAgent Execution Policy]',
   'You are a managed Worker executing inside a parallel multi-workspace system.',
@@ -245,13 +250,15 @@ export class SuperAgentRuntime {
     }
     const now = Date.now()
     let settledRouting = 0
-    for (const req of this.store.data.requests) {
-      if (req.state === 'routing' && req.dispatchIds.length === 0 && !req.attachedSessionId) {
-        req.state = 'done'
-        req.completedAt = now
-        req.updatedAt = now
-        req.routerNote = req.routerNote || '重启前路由未完成，已自动收尾'
-        settledRouting++
+    if (!this.store.data.runtime.paused) {
+      for (const req of this.store.data.requests) {
+        if (req.state === 'routing' && req.dispatchIds.length === 0 && !req.attachedSessionId) {
+          req.state = 'done'
+          req.completedAt = now
+          req.updatedAt = now
+          req.routerNote = req.routerNote || '重启前路由未完成，已自动收尾'
+          settledRouting++
+        }
       }
     }
     if (settledRouting > 0) {
@@ -340,6 +347,7 @@ export class SuperAgentRuntime {
       clearInterval(this.gitlabPollTimer)
       this.gitlabPollTimer = undefined
     }
+    if (this.store.data.runtime.paused) return
     if (!this.settings.gitlabEnabled || !normalizeGitLabHost(this.settings.gitlabHost)) return
     const ms = Math.max(10, this.settings.gitlabPollIntervalSec) * 1000
     this.gitlabPollTimer = setInterval(() => {
@@ -405,6 +413,7 @@ export class SuperAgentRuntime {
       const now = Date.now()
       let slotFreed = false
       if (status === 'running') {
+        if (this.store.data.runtime.paused && managed.haltedForResume) return
         if (managed.state !== 'pending') {
           managed.state = 'running'
           managed.awaitingReview = false
@@ -533,6 +542,7 @@ export class SuperAgentRuntime {
       } else if (ev.type === 'turn/end') {
         const reason = String(ev.data?.reason ?? '')
         if (reason === 'error' || reason === 'failed') {
+          if (this.store.data.runtime.paused && managed.haltedForResume) return
           managed.state = 'failed'
           managed.holdsSlot = false
           managed.endedAt = now
@@ -2076,6 +2086,7 @@ export class SuperAgentRuntime {
         if (!prompt) continue
         s.state = 'starting'
         s.holdsSlot = true
+        s.haltedForResume = false
         s.pendingPrompt = undefined
         s.updatedAt = Date.now()
         this.store.upsertSession(s)
@@ -2142,6 +2153,111 @@ export class SuperAgentRuntime {
       const m = this.store.getSession(sid)
       if (m) m.pendingQuestionCount = 0
     }
+  }
+
+  /**
+   * Gracefully halt all running work so the user can safely restart DSH Desktop
+   * and resume later with preserved context and git worktrees.
+   */
+  async haltAllWork(): Promise<{
+    haltedSessions: number
+    queuedSessions: number
+    haltedRequests: number
+    resumableCount: number
+  }> {
+    const now = Date.now()
+    this.store.data.runtime.paused = true
+    this.store.data.runtime.routerState = 'paused'
+    this.store.data.runtime.haltedAt = now
+    if (this.gitlabPollTimer) {
+      clearInterval(this.gitlabPollTimer)
+      this.gitlabPollTimer = undefined
+    }
+
+    const toCancelSessionIds: string[] = []
+    let haltedSessions = 0
+    let queuedSessions = 0
+
+    // Transition running/starting sessions to queued BEFORE calling cancel so
+    // idle/turn-end listeners never mark them awaitingReview or delete worktrees.
+    for (const s of this.store.data.sessions) {
+      if (s.state === 'running' || s.state === 'starting') {
+        s.state = 'queued'
+        s.holdsSlot = false
+        s.awaitingReview = false
+        s.currentTool = undefined
+        s.haltedForResume = true
+        s.pendingPrompt = s.pendingPrompt || RESUME_AFTER_HALT_PROMPT
+        s.updatedAt = now
+        this.store.upsertSession(s)
+        toCancelSessionIds.push(s.id)
+        haltedSessions++
+      } else if (s.state === 'queued' && s.pendingPrompt) {
+        s.haltedForResume = true
+        s.updatedAt = now
+        queuedSessions++
+      }
+    }
+
+    let haltedRequests = 0
+    for (const r of this.store.data.requests) {
+      if (r.state === 'routing' && r.dispatchIds.length === 0 && !r.attachedSessionId) {
+        r.state = 'queued'
+        r.routerNote = '已暂停，等待续跑'
+        r.updatedAt = now
+        haltedRequests++
+      }
+    }
+
+    this.store.save()
+
+    const controller = this.ctx.get('sessionController')
+    if (controller?.cancel) {
+      for (const sid of toCancelSessionIds) {
+        try { controller.cancel({ sessionId: sid as SessionId }) } catch { /* ignore */ }
+      }
+      if (this.store.data.runtime.routerSessionId) {
+        try { controller.cancel({ sessionId: this.store.data.runtime.routerSessionId as SessionId }) } catch { /* ignore */ }
+      }
+    }
+
+    const resumableCount = haltedSessions + queuedSessions + haltedRequests
+    this.telemetry.emit({
+      event: 'runtime.halted',
+      data: { haltedSessions, queuedSessions, haltedRequests, resumableCount },
+    })
+    return { haltedSessions, queuedSessions, haltedRequests, resumableCount }
+  }
+
+  /** Resume execution after haltAllWork() or Desktop restart. */
+  async resumeAllWork(): Promise<{
+    resumedSessions: number
+    resumedRequests: number
+    remainingQueued: number
+  }> {
+    this.store.data.runtime.paused = false
+    this.store.data.runtime.routerState = 'idle'
+    this.store.data.runtime.haltedAt = undefined
+    this.store.save()
+    this.restartGitLabPoller()
+
+    const resumedSessions = await this.drainQueuedSessions()
+
+    let resumedRequests = 0
+    const queuedReqs = this.store.data.requests.filter(
+      r => r.state === 'queued' && r.dispatchIds.length === 0 && !r.attachedSessionId,
+    )
+    for (const r of queuedReqs) {
+      resumedRequests++
+      void this.routeRequestCard(r, false).catch(() => {})
+    }
+
+    const remainingQueued = this.store.data.sessions.filter(s => s.state === 'queued' && !!s.pendingPrompt).length
+    this.telemetry.emit({
+      event: 'runtime.resumed',
+      data: { resumedSessions, resumedRequests, remainingQueued },
+    })
+    return { resumedSessions, resumedRequests, remainingQueued }
   }
 
   async stopSession(sessionId: string): Promise<void> {

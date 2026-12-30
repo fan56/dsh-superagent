@@ -379,6 +379,7 @@ export interface ManagedSession {
   pendingQuestionCount: number
   holdsSlot: boolean
   pendingPrompt?: string
+  haltedForResume?: boolean
   createdAt: number
   startedAt?: number
   updatedAt: number
@@ -471,6 +472,7 @@ export interface RuntimeMeta {
   routerTokens?: number
   routerRotations?: number
   paused: boolean
+  haltedAt?: number
   lastTickAt?: number
 }
 

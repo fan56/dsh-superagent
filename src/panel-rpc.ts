@@ -35,6 +35,8 @@ export const API_ENDPOINTS = [
   'workspace/remove',
   'workspace/import',
   'config/update',
+  'runtime/halt',
+  'runtime/resume',
   'completions/mark-read',
   'gitlab/test',
   'gitlab/glab/status',
@@ -450,6 +452,16 @@ export async function dispatchRpc(
     case 'workspace/import': {
       const imported = await runtime.importDshWorkspaces()
       return { imported, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'runtime/halt': {
+      const result = await runtime.haltAllWork()
+      return { result, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'runtime/resume': {
+      const result = await runtime.resumeAllWork()
+      return { result, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'config/update': {

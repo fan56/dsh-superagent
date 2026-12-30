@@ -223,6 +223,7 @@ export class SuperAgentStore {
           ...(typeof raw.runtime?.routerTurns === 'number' ? { routerTurns: raw.runtime.routerTurns } : {}),
           ...(typeof raw.runtime?.routerTokens === 'number' ? { routerTokens: raw.runtime.routerTokens } : {}),
           ...(typeof raw.runtime?.routerRotations === 'number' ? { routerRotations: raw.runtime.routerRotations } : {}),
+          ...(raw.runtime?.haltedAt ? { haltedAt: raw.runtime.haltedAt } : {}),
           ...(raw.runtime?.lastTickAt ? { lastTickAt: raw.runtime.lastTickAt } : {}),
         },
       }

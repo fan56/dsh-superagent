@@ -884,3 +884,107 @@ test('dispatchTask tracks worktrees, cleans up on create failure, and approveSes
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('haltAllWork cancels running sessions, preserves worktrees across restart, and resumeAllWork drains them', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-halt-'))
+  try {
+    const repoDir = path.join(dir, 'repo')
+    const customRoot = path.join(dir, 'wt-root')
+    const stateDir = path.join(dir, 'state')
+    execFileSync('mkdir', ['-p', repoDir])
+    execFileSync('git', ['init'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir })
+    writeFileSync(path.join(repoDir, 'README.md'), 'hi\n', 'utf8')
+    execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+
+    const makeHost = () => {
+      const listeners = new Map()
+      const calls = { cancelled: [], followedUp: [] }
+      let seq = 0
+      const ensureAgent = (id) => ({
+        id,
+        status: 'running',
+        steer: async () => {},
+        followup: async (msg) => { calls.followedUp.push({ id, msg }) },
+      })
+      const ctx = {
+        get: (name) => {
+          if (name === 'sessionController') {
+            return {
+              create: async () => ({ sessionId: `sess_h_${++seq}` }),
+              rename: async () => ({}),
+              selectModel: async () => ({}),
+              resolveAgent: async (id) => ({ agent: ensureAgent(String(id)) }),
+              cancel: ({ sessionId }) => { calls.cancelled.push(String(sessionId)) },
+            }
+          }
+          return undefined
+        },
+        on: (ev, fn) => {
+          if (!listeners.has(ev)) listeners.set(ev, [])
+          listeners.get(ev).push(fn)
+          return () => {}
+        },
+        logger: { info: () => {} },
+      }
+      const emit = (ev, ...args) => { for (const fn of listeners.get(ev) ?? []) fn(...args) }
+      return { ctx, calls, emit, ensureAgent }
+    }
+
+    const host1 = makeHost()
+    const rt1 = new SuperAgentRuntime(host1.ctx, { stateDir, defaultWorktreeIsolation: true, worktreeRoot: customRoot })
+    rt1.start()
+    const ws = rt1.store.upsertWorkspace({
+      id: 'ws_h', name: 'h', cwd: repoDir, description: '', tags: [],
+      defaultOrchestrator: false, maxConcurrency: 2, worktreeIsolation: true, createdAt: 1, updatedAt: 1,
+    })
+    const req = rt1.store.addRequest({
+      id: 'req_h', text: 'long task', mode: 'fast', state: 'routing', createdAt: 1, updatedAt: 1, dispatchIds: [],
+    })
+    const d = await rt1.dispatchTask({ requestId: req.id, workspaceId: ws.id, title: 'long work', mandate: 'run', mode: 'new' })
+    host1.emit('agent/status', { agent: host1.ensureAgent(d.sessionId), status: 'running' })
+    const wtPath = rt1.store.getSession(d.sessionId).worktree.path
+
+    const haltRes = await rt1.haltAllWork()
+    assert.equal(haltRes.haltedSessions, 1)
+    assert.equal(rt1.store.data.runtime.paused, true)
+    assert.ok(host1.calls.cancelled.includes(d.sessionId))
+    const sHalted = rt1.store.getSession(d.sessionId)
+    assert.equal(sHalted.state, 'queued')
+    assert.equal(sHalted.haltedForResume, true)
+    assert.ok(sHalted.pendingPrompt.includes('Resume After Pause/Restart'))
+
+    // Stray idle event after cancel must NOT mark awaitingReview or delete worktree.
+    host1.emit('agent/status', { agent: host1.ensureAgent(d.sessionId), status: 'idle' })
+    await new Promise(r => setTimeout(r, 80))
+    assert.equal(rt1.store.getSession(d.sessionId).awaitingReview, false)
+    assert.equal(rt1.store.getSession(d.sessionId).state, 'queued')
+    assert.equal(rt1.store.getWorktreeBySession(d.sessionId).state, 'active')
+    rt1.stop()
+
+    // Simulate restart with fresh runtime instance pointing at same stateDir.
+    const host2 = makeHost()
+    const rt2 = new SuperAgentRuntime(host2.ctx, { stateDir, defaultWorktreeIsolation: true, worktreeRoot: customRoot })
+    rt2.start()
+    await rt2.runWorktreeGc()
+    assert.equal(rt2.store.data.runtime.paused, true)
+    assert.equal(rt2.store.getSession(d.sessionId).state, 'queued')
+    assert.equal(rt2.store.getWorktreeBySession(d.sessionId).state, 'active')
+    assert.equal(rt2.store.getWorktreeBySession(d.sessionId).path, wtPath)
+
+    const resumeRes = await rt2.resumeAllWork()
+    assert.equal(rt2.store.data.runtime.paused, false)
+    assert.equal(resumeRes.resumedSessions, 1)
+    assert.equal(host2.calls.followedUp.length, 1)
+    assert.equal(host2.calls.followedUp[0].id, d.sessionId)
+    const msgText = JSON.stringify(host2.calls.followedUp[0].msg)
+    assert.ok(msgText.includes('Resume After Pause/Restart'))
+    assert.equal(rt2.store.getSession(d.sessionId).state, 'starting')
+    assert.equal(rt2.store.getSession(d.sessionId).haltedForResume, false)
+    rt2.stop()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

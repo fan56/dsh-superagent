@@ -42,12 +42,12 @@ void (function dshSuperAgentClient() {
       --sa-ok-bg: #E2F1E9; --sa-ok-fg: #196A43;
       --sa-warn-bg: #FBF0DC; --sa-warn-fg: #7E4A0D;
       --sa-err-bg: #F8E5E7; --sa-err-fg: #A1242E;
-      --sa-route: #1D8FA3; --sa-plan: #2B7A9B; --sa-plan-soft: #E0F1F8;
-      --sa-err-alert: #C9353F; --sa-err-border: rgba(201, 53, 63, 0.34);
+      --sa-route: #0284C7; --sa-plan: #3B5BDB; --sa-plan-soft: #E7ECFD;
+      --sa-err-alert: #DC2626; --sa-err-border: rgba(220, 38, 38, 0.36);
       --sa-live-bg: rgba(255, 255, 255, 0.88); --sa-live-border: rgba(12, 91, 102, 0.16);
-      --sa-orbit-line: rgba(12, 91, 102, 0.16);
-      --sa-iris: #5B3CC4; --sa-iris-soft: #ECE6FA; --sa-iris-border: rgba(91, 60, 196, 0.28);
-      --sa-warn-amber: #C47A10; --sa-accent-glow: rgba(12, 91, 102, 0.24);
+      --sa-orbit-line: rgba(12, 91, 102, 0.24);
+      --sa-iris: #7C3AED; --sa-iris-soft: #F1EAFF; --sa-iris-border: rgba(124, 58, 237, 0.34);
+      --sa-warn-amber: #D97706; --sa-accent-glow: rgba(12, 91, 102, 0.24);
       --sa-purple-bg: rgba(109, 76, 214, 0.11); --sa-purple-fg: #5B3CC4;
       --sa-teal-bg: rgba(15, 118, 110, 0.11); --sa-teal-fg: #0F766E;
       --sa-run-bg: rgba(12, 91, 102, 0.06); --sa-run-border: rgba(12, 91, 102, 0.24);
@@ -74,12 +74,12 @@ void (function dshSuperAgentClient() {
       --sa-ok-bg: #14261C; --sa-ok-fg: #6FCB95;
       --sa-warn-bg: #2A2115; --sa-warn-fg: #E3AD63;
       --sa-err-bg: #2F1A1E; --sa-err-fg: #F08A92;
-      --sa-route: #68D4E6; --sa-plan: #7EC8E3; --sa-plan-soft: #162832;
-      --sa-err-alert: #F08A92; --sa-err-border: rgba(240, 138, 146, 0.38);
+      --sa-route: #38BDF8; --sa-plan: #818CF8; --sa-plan-soft: #1B213D;
+      --sa-err-alert: #F87171; --sa-err-border: rgba(248, 113, 113, 0.42);
       --sa-live-bg: rgba(24, 30, 34, 0.90); --sa-live-border: rgba(116, 199, 208, 0.20);
-      --sa-orbit-line: rgba(116, 199, 208, 0.20);
-      --sa-iris: #B8A3FC; --sa-iris-soft: #251E38; --sa-iris-border: rgba(184, 163, 252, 0.32);
-      --sa-warn-amber: #E5B36A; --sa-accent-glow: rgba(116, 199, 208, 0.30);
+      --sa-orbit-line: rgba(116, 199, 208, 0.28);
+      --sa-iris: #C084FC; --sa-iris-soft: #291E3E; --sa-iris-border: rgba(192, 132, 252, 0.36);
+      --sa-warn-amber: #FBBF24; --sa-accent-glow: rgba(116, 199, 208, 0.30);
       --sa-purple-bg: rgba(167, 139, 250, 0.16); --sa-purple-fg: #B8A3FC;
       --sa-teal-bg: rgba(62, 196, 182, 0.16); --sa-teal-fg: #5BD3C7;
       --sa-run-bg: rgba(116, 199, 208, 0.09); --sa-run-border: rgba(116, 199, 208, 0.28);
@@ -150,7 +150,7 @@ void (function dshSuperAgentClient() {
       flex-shrink: 0; -webkit-app-region: drag; user-select: none;
     }
     .sa-topbar-inner {
-      width: min(var(--sa-content-width, 820px), calc(100% - 32px)); margin: 0 auto;
+      width: min(var(--sa-content-width, 100%), calc(100% - 32px)); margin: 0 auto;
       display: flex; flex-direction: column;
     }
     .sa-topbar-row1 {
@@ -251,7 +251,7 @@ void (function dshSuperAgentClient() {
     /* Scrollable centered column matching DSH width axis */
     .sa-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; position: relative; }
     .sa-shell {
-      width: min(var(--sa-content-width, 820px), calc(100% - 32px)); margin: 0 auto;
+      width: min(var(--sa-content-width, 100%), calc(100% - 32px)); margin: 0 auto;
       padding: 20px 0 28px; display: flex; flex-direction: column; gap: 22px;
     }
 
@@ -360,7 +360,7 @@ void (function dshSuperAgentClient() {
       flex-shrink: 0; padding: 8px 0 12px; position: relative; z-index: 65; overflow: visible;
     }
     .sa-composer-card {
-      width: min(var(--sa-content-width, 820px), calc(100% - 32px)); margin: 0 auto;
+      width: min(var(--sa-content-width, 100%), calc(100% - 32px)); margin: 0 auto;
       background: var(--sa-cmp-new-bg); border: 1px solid var(--sa-cmp-new-border);
       border-radius: 16px; padding: 12px 14px 10px; display: flex; flex-direction: column; gap: 8px;
       box-shadow: var(--sa-shadow-pop); position: relative;
@@ -478,7 +478,7 @@ void (function dshSuperAgentClient() {
       display: flex; align-items: center; font-size: 11.5px; color: var(--sa-fg-2); z-index: 70;
     }
     .sa-sb-inner {
-      width: min(var(--sa-content-width, 820px), calc(100% - 32px)); margin: 0 auto;
+      width: min(var(--sa-content-width, 100%), calc(100% - 32px)); margin: 0 auto;
       display: flex; align-items: center; justify-content: space-between; gap: 12px; overflow-x: auto;
     }
     .sa-sb-group { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
@@ -556,6 +556,7 @@ void (function dshSuperAgentClient() {
 
     /* Collapsible Live Concentric Orbit Stage (Overview) */
     .sa-live-shell {
+      position: relative;
       border-radius: 16px; background: var(--sa-live-bg); border: 1px solid var(--sa-live-border);
       box-shadow: 0 4px 18px rgba(12, 91, 102, 0.06); overflow: hidden; transition: all 0.2s ease;
     }
@@ -595,9 +596,9 @@ void (function dshSuperAgentClient() {
     }
     .sa-live-body { position: relative; padding: 14px; }
     .sa-orbit-layout {
-      display: grid; grid-template-columns: 304px 1fr; gap: 16px; align-items: center; min-height: 272px;
+      display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: center; min-height: 368px;
     }
-    .sa-orbit-canvas { position: relative; width: 296px; height: 286px; margin: 0 auto; }
+    .sa-orbit-canvas { position: relative; width: 100%; max-width: 400px; aspect-ratio: 296 / 286; height: auto; margin: 0 auto; }
     .sa-orbit-svg { width: 100%; height: 100%; display: block; overflow: visible; }
     @keyframes saHubBreath {
       0%, 100% { transform: scale(0.95); opacity: 0.35; }
@@ -636,7 +637,26 @@ void (function dshSuperAgentClient() {
       background: var(--sa-surface); border-color: var(--sa-border); color: var(--sa-fg);
     }
     .sa-lg-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-    .sa-roster { display: flex; flex-direction: column; gap: 6px; height: 286px; max-height: 286px; overflow-y: auto; padding-right: 4px; }
+    .sa-lg-shape { width: 12px; height: 12px; display: block; flex-shrink: 0; }
+    .sa-task-tooltip {
+      position: absolute; z-index: 65; pointer-events: none; max-width: 310px; min-width: 200px;
+      padding: 9px 11px; border-radius: 10px;
+      background: var(--sa-elevated); border: 1px solid var(--sa-border);
+      box-shadow: var(--sa-shadow-pop); font-size: 11.5px; color: var(--sa-fg);
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .sa-tip-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .sa-tip-title { font-weight: 600; font-size: 12px; color: var(--sa-fg); line-height: 1.35; }
+    .sa-tip-desc {
+      color: var(--sa-fg-2); line-height: 1.45; word-break: break-word;
+      display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .sa-tip-stats {
+      font-family: var(--sa-mono); font-size: 10.5px; color: var(--sa-muted);
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding-top: 3px; border-top: 1px solid var(--sa-border-l4);
+    }
+    .sa-roster { display: flex; flex-direction: column; gap: 6px; height: 368px; max-height: 368px; overflow-y: auto; padding-right: 4px; }
     .sa-roster-group { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
     .sa-roster-children {
       display: flex; flex-direction: column; gap: 5px;
@@ -1272,16 +1292,76 @@ void (function dshSuperAgentClient() {
         activeSlots: number
         maxSlots: number
         collapsed: boolean
+        paused?: boolean
+        resumableCount?: number
+        busy?: boolean
+        onHaltAll?: () => void
+        onResumeAll?: () => void
         onToggleCollapse: () => void
         onSelectTask: (task: any) => void
         onOpenTrack: (trackId: string) => void
         onOpenAllExec: () => void
       }) {
-        const { groups, hiddenGroupCount, activeSlots, maxSlots, collapsed, onToggleCollapse, onSelectTask, onOpenTrack, onOpenAllExec } = props
+        const { groups, hiddenGroupCount, activeSlots, maxSlots, collapsed, paused = false, resumableCount = 0, busy = false, onHaltAll, onResumeAll, onToggleCollapse, onSelectTask, onOpenTrack, onOpenAllExec } = props
         const [hoverId, setHoverId] = useState('')
         const [legendFilter, setLegendFilter] = useState('')
         const [focusedGroupId, setFocusedGroupId] = useState('')
         const [flashingIds, setFlashingIds] = useState({} as Record<string, boolean>)
+        const [tipState, setTipState] = useState(null as null | { x: number; y: number; item: any })
+        const liveShellRef = useRef(null as any)
+
+        const updateTip = (e: any, item: any) => {
+          const shell = liveShellRef.current
+          if (!shell || !e) return
+          const rect = shell.getBoundingClientRect()
+          const relX = (e.clientX ?? rect.left) - rect.left
+          const relY = (e.clientY ?? rect.top) - rect.top
+          const left = Math.max(12, Math.min(Math.max(12, rect.width - 324), relX + 14))
+          const top = relY > rect.height - 135 ? Math.max(12, relY - 118) : relY + 14
+          setTipState({ x: Math.round(left), y: Math.round(top), item })
+        }
+
+        const renderLegendShape = (id: string, color: string) => {
+          if (id === 'routing') {
+            return h('svg', { className: 'sa-lg-shape', viewBox: '0 0 12 12' },
+              h('polygon', { points: '6,1 11,6 6,11 1,6', fill: color }),
+              h('circle', { cx: 6, cy: 6, r: 1.5, fill: '#FFFFFF' }),
+            )
+          }
+          if (id === 'planning') {
+            return h('svg', { className: 'sa-lg-shape', viewBox: '0 0 12 12' },
+              h('circle', { cx: 6, cy: 6, r: 4.1, fill: 'var(--sa-surface)', stroke: color, strokeWidth: 2 }),
+              h('circle', { cx: 6, cy: 6, r: 1.3, fill: color }),
+            )
+          }
+          if (id === 'executing') {
+            return h('svg', { className: 'sa-lg-shape', viewBox: '0 0 12 12' },
+              h('circle', { cx: 6, cy: 6, r: 4.6, fill: color }),
+              h('circle', { cx: 6, cy: 6, r: 1.7, fill: '#FFFFFF' }),
+            )
+          }
+          if (id === 'review') {
+            return h('svg', { className: 'sa-lg-shape', viewBox: '0 0 12 12' },
+              h('polygon', { points: '6,1 10.6,3.5 10.6,8.5 6,11 1.4,8.5 1.4,3.5', fill: color }),
+            )
+          }
+          if (id === 'ask') {
+            return h('svg', { className: 'sa-lg-shape', viewBox: '0 0 12 12' },
+              h('rect', { x: 1.5, y: 1.5, width: 9, height: 9, rx: 2.5, fill: color }),
+              h('text', { x: 6, y: 8.6, textAnchor: 'middle', fontSize: 7.5, fontWeight: 700, fill: '#FFFFFF' }, '?'),
+            )
+          }
+          if (id === 'error') {
+            return h('svg', { className: 'sa-lg-shape', viewBox: '0 0 12 12' },
+              h('polygon', { points: '6,1 11,10.5 1,10.5', fill: color }),
+              h('text', { x: 6, y: 9.2, textAnchor: 'middle', fontSize: 7, fontWeight: 700, fill: '#FFFFFF' }, '!'),
+            )
+          }
+          return h('svg', { className: 'sa-lg-shape', viewBox: '0 0 12 12' },
+            h('circle', { cx: 6, cy: 6, r: 4.7, fill: color }),
+            h('text', { x: 6, y: 8.5, textAnchor: 'middle', fontSize: 7.5, fontWeight: 700, fill: '#FFFFFF' }, '✓'),
+          )
+        }
 
         const focusedGroup = focusedGroupId ? groups.find((g: any) => g.id === focusedGroupId) ?? null : null
         const allTasks = groups.flatMap((g: any) => g.tasks ?? [])
@@ -1300,11 +1380,13 @@ void (function dshSuperAgentClient() {
         const groupsRef = useRef(groups)
         const focusedRef = useRef(focusedGroup)
         const flatRef = useRef(isFlatMode)
+        const pausedRef = useRef(paused)
         const hoverRef = useRef(hoverId)
         const legendRef = useRef(legendFilter)
         groupsRef.current = groups
         focusedRef.current = focusedGroup
         flatRef.current = isFlatMode
+        pausedRef.current = paused
         hoverRef.current = hoverId
         legendRef.current = legendFilter
 
@@ -1459,17 +1541,37 @@ void (function dshSuperAgentClient() {
             }
 
             const baseR = count > 1
-              ? (isHot ? 9.0 : 8.2)
-              : (isHot ? 7.6 : (stage === 'ask' || stage === 'error' || stage === 'done' ? 7.0 : 6.0))
+              ? (isHot ? 9.4 : 8.6)
+              : (isHot ? 8.2 : (stage === 'ask' || stage === 'error' || stage === 'done' || stage === 'review' ? 7.6 : 6.8))
             const rDraw = baseR * flashScale
-            const glyphText = count > 1
-              ? String(count)
-              : (stage === 'ask' ? '?' : (stage === 'error' ? '!' : (stage === 'done' ? '✓' : '')))
-            const glyph = glyphText
-              ? `<text x="${x.toFixed(1)}" y="${(y + 3.2).toFixed(1)}" text-anchor="middle" font-size="${count > 1 ? '8.5' : '9'}" font-weight="700" fill="#FFFFFF" pointer-events="none">${glyphText}</text>`
-              : ''
             const beadOp = (isDim ? 0.18 : 1) * op
-            return `<g opacity="${beadOp.toFixed(2)}" ${dataAttr}>${extras}<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(baseR + 4.0).toFixed(1)}" fill="${meta.color}" opacity="${isHot ? 0.30 : 0.13}"></circle><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rDraw.toFixed(1)}" fill="${meta.color}" stroke="var(--sa-surface)" stroke-width="1.3" class="sa-orbit-sat-body"></circle>${glyph}</g>`
+            let bodySvg = ''
+            if (count > 1) {
+              bodySvg = `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rDraw.toFixed(1)}" fill="${meta.color}" stroke="var(--sa-surface)" stroke-width="1.4" class="sa-orbit-sat-body"></circle><text x="${x.toFixed(1)}" y="${(y + 3.2).toFixed(1)}" text-anchor="middle" font-size="8.6" font-weight="700" fill="#FFFFFF" pointer-events="none">${count}</text>`
+            } else if (stage === 'routing') {
+              const dr = rDraw + 1.1
+              bodySvg = `<polygon points="${x.toFixed(1)},${(y - dr).toFixed(1)} ${(x + dr).toFixed(1)},${y.toFixed(1)} ${x.toFixed(1)},${(y + dr).toFixed(1)} ${(x - dr).toFixed(1)},${y.toFixed(1)}" fill="${meta.color}" stroke="var(--sa-surface)" stroke-width="1.3" stroke-linejoin="round" class="sa-orbit-sat-body"></polygon><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.0" fill="#FFFFFF" pointer-events="none"></circle>`
+            } else if (stage === 'planning') {
+              bodySvg = `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(rDraw - 0.3).toFixed(1)}" fill="var(--sa-surface)" stroke="${meta.color}" stroke-width="2.5" class="sa-orbit-sat-body"></circle><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.1" fill="${meta.color}" pointer-events="none"></circle>`
+            } else if (stage === 'executing') {
+              bodySvg = `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rDraw.toFixed(1)}" fill="${meta.color}" stroke="var(--sa-surface)" stroke-width="1.3" class="sa-orbit-sat-body"></circle><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.4" fill="#FFFFFF" opacity="0.92" pointer-events="none"></circle>`
+            } else if (stage === 'review') {
+              const hr = rDraw + 0.9
+              const pts = Array.from({ length: 6 }, (_, i) => {
+                const a = -Math.PI / 2 + (i * Math.PI) / 3
+                return `${(x + Math.cos(a) * hr).toFixed(1)},${(y + Math.sin(a) * hr).toFixed(1)}`
+              }).join(' ')
+              bodySvg = `<polygon points="${pts}" fill="${meta.color}" stroke="var(--sa-surface)" stroke-width="1.3" stroke-linejoin="round" class="sa-orbit-sat-body"></polygon><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.0" fill="#FFFFFF" opacity="0.9" pointer-events="none"></circle>`
+            } else if (stage === 'ask') {
+              const s = rDraw * 1.85
+              bodySvg = `<rect x="${(x - s / 2).toFixed(1)}" y="${(y - s / 2).toFixed(1)}" width="${s.toFixed(1)}" height="${s.toFixed(1)}" rx="3.2" fill="${meta.color}" stroke="var(--sa-surface)" stroke-width="1.3" class="sa-orbit-sat-body"></rect><text x="${x.toFixed(1)}" y="${(y + 3.2).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" fill="#FFFFFF" pointer-events="none">?</text>`
+            } else if (stage === 'error') {
+              const tr = rDraw + 1.6
+              bodySvg = `<polygon points="${x.toFixed(1)},${(y - tr).toFixed(1)} ${(x + tr * 0.98).toFixed(1)},${(y + tr * 0.72).toFixed(1)} ${(x - tr * 0.98).toFixed(1)},${(y + tr * 0.72).toFixed(1)}" fill="${meta.color}" stroke="var(--sa-surface)" stroke-width="1.3" stroke-linejoin="round" class="sa-orbit-sat-body"></polygon><text x="${x.toFixed(1)}" y="${(y + 3.5).toFixed(1)}" text-anchor="middle" font-size="8.6" font-weight="700" fill="#FFFFFF" pointer-events="none">!</text>`
+            } else {
+              bodySvg = `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rDraw.toFixed(1)}" fill="${meta.color}" stroke="var(--sa-surface)" stroke-width="1.3" class="sa-orbit-sat-body"></circle><text x="${x.toFixed(1)}" y="${(y + 3.2).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" fill="#FFFFFF" pointer-events="none">✓</text>`
+            }
+            return `<g opacity="${beadOp.toFixed(2)}" ${dataAttr}>${extras}<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(baseR + 4.4).toFixed(1)}" fill="${meta.color}" opacity="${isHot ? 0.30 : 0.14}"></circle>${bodySvg}</g>`
           }
 
           const tick = (now: number) => {
@@ -1484,6 +1586,7 @@ void (function dshSuperAgentClient() {
 
             const fg = focusedRef.current
             const isTaskOrbitNow = Boolean(fg || flatRef.current)
+            const isFrozen = prefersReduced || pausedRef.current
             const gList = groupsRef.current
             const tList = fg ? (fg.tasks ?? []) : gList.flatMap((g: any) => g.tasks ?? [])
             const map = animMapRef.current
@@ -1491,7 +1594,7 @@ void (function dshSuperAgentClient() {
             const lf = legendRef.current
             let flashCleared = false
 
-            if (!isTaskOrbitNow && !hId && !prefersReduced) {
+            if (!isTaskOrbitNow && !hId && !isFrozen) {
               globalSweepAngleRef.current = (globalSweepAngleRef.current + 0.38 * dt) % (Math.PI * 2)
             }
             const dashOff = (-((now / 45) % 12)).toFixed(1)
@@ -1500,7 +1603,7 @@ void (function dshSuperAgentClient() {
               const node = map[t.id]
               if (!node) continue
               const meta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
-              if (!prefersReduced) {
+              if (!isFrozen) {
                 const kR = 1 - Math.exp(-6.2 * dt)
                 node.currentR += (node.targetR - node.currentR) * kR
                 if (isTaskOrbitNow && meta.vel > 0 && t.stage !== 'done' && t.stage !== 'ask' && t.stage !== 'error') {
@@ -1550,7 +1653,7 @@ void (function dshSuperAgentClient() {
               }).join('')
             }
             if (constEl) {
-              if (!prefersReduced) {
+              if (!isFrozen) {
                 const movingStages = new Set<string>()
                 if (!isTaskOrbitNow) {
                   for (const g of gList) {
@@ -1725,14 +1828,16 @@ void (function dshSuperAgentClient() {
         const hubLabel = focusedGroup ? '子任务活跃' : (isFlatMode ? '任务活跃' : '活跃 Issue')
 
         return h('section', { className: 'sa-section' },
-          h('div', { className: `sa-live-shell ${collapsed ? 'collapsed' : ''}` },
+          h('div', { ref: liveShellRef, className: `sa-live-shell ${collapsed ? 'collapsed' : ''}` },
             h('div', { className: 'sa-live-header' },
               h('div', { className: 'sa-live-header-left' },
                 h('span', { className: `sa-live-beacon ${liveIssueCount === 0 ? 'idle' : ''}` }),
                 h('span', { className: 'sa-live-title' }, '实时执行动态'),
-                activeSlots > 0
-                  ? h('span', { className: 'sa-tag accent mono' }, `${activeSlots}/${maxSlots} 槽位`)
-                  : h('span', { className: 'sa-tag ok' }, '静默'),
+                paused
+                  ? h('span', { className: 'sa-tag warn' }, resumableCount > 0 ? `已暂停 · ${resumableCount} 待续跑` : '已暂停')
+                  : (activeSlots > 0
+                    ? h('span', { className: 'sa-tag accent mono' }, `${activeSlots}/${maxSlots} 槽位`)
+                    : h('span', { className: 'sa-tag ok' }, '静默')),
                 collapsed ? h('span', { className: 'sa-mini-pips' },
                   ...groups.slice(0, ORBIT_MAX_ISSUES).map((g: any) => h('span', { key: g.id, className: `sa-mini-pip ${g.primaryStage}` })),
                   ...Array.from({ length: Math.max(0, ORBIT_MAX_ISSUES - groups.length) }).map((_: any, i: number) => h('span', { key: `e${i}`, className: 'sa-mini-pip' })),
@@ -1748,7 +1853,12 @@ void (function dshSuperAgentClient() {
                   otherErr ? h('span', { className: 'sa-dot inline err', style: { marginLeft: 5 } }) : (otherAsk ? h('span', { className: 'sa-dot inline warn', style: { marginLeft: 5 } }) : null),
                 ) : null,
               ),
-              h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: onToggleCollapse }, collapsed ? '展开 ▾' : '折叠 ▴'),
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 } },
+                paused
+                  ? (onResumeAll ? h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', disabled: busy, onClick: onResumeAll }, resumableCount > 0 ? `▶ 续跑 (${resumableCount})` : '▶ 续跑') : null)
+                  : (onHaltAll ? h('button', { type: 'button', className: 'sa-btn sa-btn-danger sa-btn-sm', disabled: busy, onClick: onHaltAll }, '■ 停止全部') : null),
+                h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: onToggleCollapse }, collapsed ? '展开 ▾' : '折叠 ▴'),
+              ),
             ),
             !collapsed ? h('div', { className: 'sa-live-body' },
               groups.length === 0
@@ -1765,10 +1875,38 @@ void (function dshSuperAgentClient() {
                         viewBox: '0 0 296 286',
                         onMouseOver: (e: any) => {
                           const target = e.target?.closest?.(isTaskOrbit ? '[data-sat]' : '[data-spoke]')
-                          if (target) setHoverId(target.getAttribute(isTaskOrbit ? 'data-sat' : 'data-spoke') || '')
+                          if (target) {
+                            const id = target.getAttribute(isTaskOrbit ? 'data-sat' : 'data-spoke') || ''
+                            setHoverId(id)
+                            if (isTaskOrbit) {
+                              const hit = activeTasks.find((t: any) => t.id === id)
+                              if (hit) updateTip(e, { kind: 'task', task: hit })
+                            } else {
+                              const gHit = groups.find((g: any) => g.id === id)
+                              if (gHit) updateTip(e, { kind: 'group', group: gHit })
+                            }
+                          }
+                        },
+                        onMouseMove: (e: any) => {
+                          const target = e.target?.closest?.(isTaskOrbit ? '[data-sat]' : '[data-spoke]')
+                          if (target) {
+                            const id = target.getAttribute(isTaskOrbit ? 'data-sat' : 'data-spoke') || ''
+                            if (isTaskOrbit) {
+                              const hit = activeTasks.find((t: any) => t.id === id)
+                              if (hit) updateTip(e, { kind: 'task', task: hit })
+                            } else {
+                              const gHit = groups.find((g: any) => g.id === id)
+                              if (gHit) updateTip(e, { kind: 'group', group: gHit })
+                            }
+                          } else {
+                            setTipState(null)
+                          }
                         },
                         onMouseOut: (e: any) => {
-                          if (e.target?.closest?.(isTaskOrbit ? '[data-sat]' : '[data-spoke]')) setHoverId('')
+                          if (e.target?.closest?.(isTaskOrbit ? '[data-sat]' : '[data-spoke]')) {
+                            setHoverId('')
+                            setTipState(null)
+                          }
                         },
                         onClick: (e: any) => {
                           if (isTaskOrbit) {
@@ -1783,13 +1921,13 @@ void (function dshSuperAgentClient() {
                           }
                         },
                       },
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 122, fill: 'none', stroke: 'var(--sa-err-alert)', strokeOpacity: 0.36, strokeWidth: 1, strokeDasharray: '4 4' }),
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 104, fill: 'none', stroke: 'var(--sa-ok-fg)', strokeOpacity: 0.42, strokeWidth: 1.2 }),
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 88.5, fill: 'none', stroke: 'var(--sa-iris-border)', strokeWidth: 0.7, opacity: 0.38 }),
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 85.5, fill: 'none', stroke: 'var(--sa-iris-border)', strokeWidth: 1, opacity: 0.65 }),
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 71, fill: 'none', stroke: 'var(--sa-orbit-line)', strokeWidth: 1.3 }),
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 55, fill: 'none', stroke: 'var(--sa-plan)', strokeOpacity: 0.34, strokeWidth: 1, strokeDasharray: '4 4' }),
-                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 40, fill: 'none', stroke: 'var(--sa-route)', strokeOpacity: 0.28, strokeWidth: 0.9, strokeDasharray: '2 5' }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 122, fill: 'none', stroke: 'var(--sa-err-alert)', strokeOpacity: 0.44, strokeWidth: 1.1, strokeDasharray: '4 4' }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 104, fill: 'none', stroke: 'var(--sa-ok-fg)', strokeOpacity: 0.48, strokeWidth: 1.3 }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 88.5, fill: 'none', stroke: 'var(--sa-iris)', strokeOpacity: 0.28, strokeWidth: 0.7 }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 85.5, fill: 'none', stroke: 'var(--sa-iris)', strokeOpacity: 0.48, strokeWidth: 1.1 }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 71, fill: 'none', stroke: 'var(--sa-accent)', strokeOpacity: 0.42, strokeWidth: 1.4 }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 55, fill: 'none', stroke: 'var(--sa-plan)', strokeOpacity: 0.46, strokeWidth: 1.1, strokeDasharray: '4 4' }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 40, fill: 'none', stroke: 'var(--sa-route)', strokeOpacity: 0.44, strokeWidth: 1.0, strokeDasharray: '2 5' }),
                         h('text', { x: ORBIT_CX, y: ORBIT_CY - 57, textAnchor: 'middle', fontSize: 8, fill: 'var(--sa-plan)', opacity: 0.75 }, '规划'),
                         h('text', { x: ORBIT_CX, y: ORBIT_CY - 73, textAnchor: 'middle', fontSize: 8, fill: 'var(--sa-accent)', opacity: 0.80 }, '执行'),
                         h('text', { x: ORBIT_CX, y: ORBIT_CY - 90, textAnchor: 'middle', fontSize: 8, fill: 'var(--sa-iris)', opacity: 0.80 }, '评审'),
@@ -1814,27 +1952,44 @@ void (function dshSuperAgentClient() {
                     ),
                     h('div', { className: 'sa-roster' },
                       ...groups.map((g: any) => {
-                        const isExpanded = isFlatMode || focusedGroup?.id === g.id
+                        const hasMultipleTasks = (g.tasks?.length ?? 0) > 1
+                        const soloTask = !hasMultipleTasks ? (g.tasks?.[0] ?? null) : null
+                        const isExpanded = hasMultipleTasks && (isFlatMode || focusedGroup?.id === g.id)
                         const meta = ORBIT_STAGE_META[g.primaryStage] ?? ORBIT_STAGE_META.executing
                         const anyFlash = (g.tasks ?? []).some((t: any) => flashingIds[t.id])
+                        const isRowHot = hasMultipleTasks
+                          ? (!isTaskOrbit && hoverId === g.id)
+                          : (hoverId === g.id || Boolean(soloTask && hoverId === soloTask.id))
                         const rowCls = [
                           'sa-roster-row',
                           g.primaryStage,
                           isExpanded ? 'expanded' : '',
-                          !isTaskOrbit && hoverId === g.id ? 'hot' : '',
+                          isRowHot ? 'hot' : '',
                           legendFilter && !g.tasks.some((t: any) => t.stage === legendFilter) ? 'dim' : '',
                           g.primaryStage === 'error' ? 'error-alert' : (anyFlash ? 'flashing' : ''),
                         ].filter(Boolean).join(' ')
-                        const ratio = g.tasks.length > 1
+                        const ratio = hasMultipleTasks
                           ? `${g.doneCount}/${g.tasks.length} 完成`
                           : ''
+                        const tipItem = hasMultipleTasks ? { kind: 'group', group: g } : (soloTask ? { kind: 'task', task: soloTask } : { kind: 'group', group: g })
                         return h('div', { key: g.id, className: 'sa-roster-group' },
                           h('div', {
                             className: rowCls,
-                            onMouseEnter: () => { if (!isTaskOrbit) setHoverId(g.id) },
-                            onMouseLeave: () => { if (!isTaskOrbit) setHoverId('') },
+                            onMouseEnter: (e: any) => {
+                              if (!hasMultipleTasks) setHoverId(isTaskOrbit && soloTask ? soloTask.id : g.id)
+                              else if (!isTaskOrbit) setHoverId(g.id)
+                              updateTip(e, tipItem)
+                            },
+                            onMouseMove: (e: any) => updateTip(e, tipItem),
+                            onMouseLeave: () => {
+                              if (!hasMultipleTasks || !isTaskOrbit) setHoverId('')
+                              setTipState(null)
+                            },
                             onClick: () => {
-                              if (isFlatMode && groups.length === 1) {
+                              if (!hasMultipleTasks) {
+                                if (g.trackId) onOpenTrack(g.trackId)
+                                else if (soloTask) onSelectTask(soloTask)
+                              } else if (isFlatMode && groups.length === 1) {
                                 if (g.trackId) onOpenTrack(g.trackId)
                                 else if (g.tasks?.[0]) onSelectTask(g.tasks[0])
                               } else {
@@ -1843,7 +1998,7 @@ void (function dshSuperAgentClient() {
                             },
                           },
                             h('div', { className: 'sa-roster-left' },
-                              h('span', { className: 'sa-dot inline', style: { background: meta.color } }),
+                              renderLegendShape(g.primaryStage, meta.color),
                               h('span', { className: `sa-state-bracket ${g.primaryStage}` }, `[${meta.label}]`),
                               h('span', { className: 'sa-roster-repo' }, g.title),
                               h('span', { className: 'sa-mono', style: { fontSize: 10.5, color: 'var(--sa-muted)', flexShrink: 0 } }, `#${g.key}`),
@@ -1862,9 +2017,8 @@ void (function dshSuperAgentClient() {
                                   },
                                 }, g.trackId ? '总报告' : '报告')
                                 : null,
-                              h('span', { className: 'sa-meta-step' }, `${g.totalSteps} 步 · ${g.totalTools} tools`),
                               h('span', { className: 'sa-meta-time' }, g.elapsed),
-                              h('span', { style: { fontSize: 12, color: 'var(--sa-muted)', marginLeft: -2 } }, isExpanded ? '▾' : '›'),
+                              hasMultipleTasks ? h('span', { style: { fontSize: 12, color: 'var(--sa-muted)', marginLeft: -2 } }, isExpanded ? '▾' : '›') : null,
                             ),
                           ),
                           isExpanded ? h('div', { className: 'sa-roster-children' },
@@ -1880,18 +2034,18 @@ void (function dshSuperAgentClient() {
                               return h('div', {
                                 key: t.id,
                                 className: tCls,
-                                onMouseEnter: () => setHoverId(t.id),
-                                onMouseLeave: () => setHoverId(''),
+                                onMouseEnter: (e: any) => { setHoverId(t.id); updateTip(e, { kind: 'task', task: t }) },
+                                onMouseMove: (e: any) => updateTip(e, { kind: 'task', task: t }),
+                                onMouseLeave: () => { setHoverId(''); setTipState(null) },
                                 onClick: (e: any) => { e.stopPropagation(); onSelectTask(t) },
                               },
                                 h('div', { className: 'sa-roster-left' },
-                                  h('span', { className: 'sa-dot inline', style: { background: tMeta.color } }),
+                                  renderLegendShape(t.stage, tMeta.color),
                                   h('span', { className: `sa-state-bracket ${t.stage}` }, `[${tMeta.label}]`),
                                   h('span', { className: 'sa-roster-repo' }, t.repo),
                                   t.ticketKey ? h('span', { className: 'sa-mono', style: { fontSize: 10.5, color: 'var(--sa-muted)', flexShrink: 0 } }, `#${t.ticketKey}`) : null,
                                 ),
                                 h('div', { className: 'sa-roster-right' },
-                                  h('span', { className: 'sa-meta-step' }, `${t.steps} 步 · ${t.toolCalls} tools`),
                                   h('span', { className: 'sa-meta-time' }, t.elapsed),
                                 ),
                               )
@@ -1913,12 +2067,47 @@ void (function dshSuperAgentClient() {
                       onMouseEnter: () => setLegendFilter(it.id),
                       onMouseLeave: () => setLegendFilter(''),
                     },
-                      h('span', { className: 'sa-lg-dot', style: { background: it.color } }),
+                      renderLegendShape(it.id, it.color),
                       it.label,
                     )),
                   ),
                 ),
             ) : null,
+            tipState ? (() => {
+              const item = tipState.item
+              const isTask = item?.kind === 'task'
+              const t = isTask ? item.task : null
+              const g = !isTask ? item.group : null
+              const st = isTask ? (t?.stage || 'executing') : (g?.primaryStage || 'executing')
+              const meta = ORBIT_STAGE_META[st] ?? ORBIT_STAGE_META.executing
+              const keyText = isTask ? (t?.ticketKey ? `#${t.ticketKey}` : t?.repo) : `#${g?.key}`
+              const titleText = isTask ? (t?.title || t?.repo || '') : (g?.title || '')
+              const descText = isTask
+                ? (t?.desc || t?.groupTitle || '')
+                : `共 ${g?.tasks?.length ?? 0} 个子任务（${g?.doneCount ?? 0} 已完成 · ${g?.activeCount ?? 0} 进行中）`
+              const stepsVal = isTask ? (t?.steps ?? 0) : (g?.totalSteps ?? 0)
+              const toolsVal = isTask ? (t?.toolCalls ?? 0) : (g?.totalTools ?? 0)
+              const elapsedVal = isTask ? (t?.elapsed || '0s') : (g?.elapsed || '0s')
+              const tsVal = isTask ? (t?.updatedAt || t?.startTs) : g?.updatedAt
+              return h('div', {
+                className: 'sa-task-tooltip',
+                style: { left: tipState.x, top: tipState.y },
+              },
+                h('div', { className: 'sa-tip-head' },
+                  renderLegendShape(st, meta.color),
+                  h('span', { className: `sa-state-bracket ${st}` }, `[${meta.label}]`),
+                  h('span', { className: 'sa-mono', style: { fontSize: 10.5, color: 'var(--sa-muted)' } }, keyText),
+                ),
+                titleText ? h('div', { className: 'sa-tip-title' }, titleText) : null,
+                descText && descText !== titleText ? h('div', { className: 'sa-tip-desc' }, descText) : null,
+                h('div', { className: 'sa-tip-stats' },
+                  h('span', null, `${stepsVal} 步`),
+                  h('span', null, `${toolsVal} tools`),
+                  h('span', null, `耗时 ${elapsedVal}`),
+                  tsVal ? h('span', null, fmtClock(tsVal)) : null,
+                ),
+              )
+            })() : null,
           ),
         )
       }
@@ -2037,13 +2226,8 @@ void (function dshSuperAgentClient() {
           return () => ro.disconnect()
         }, [])
 
-        const effectiveWidth = userWidth == null
-          ? (containerWidth - 32 < 680
-            ? Math.max(320, containerWidth - 32)
-            : Math.round(Math.min(containerWidth - 32, Math.max(680, Math.min(920, containerWidth * 0.64)))))
-          : Math.round(Math.max(Math.min(640, containerWidth - 32), Math.min(containerWidth - 48, userWidth)))
-
-        const showWidthHandles = containerWidth - effectiveWidth >= 56
+        const effectiveWidth = Math.max(320, containerWidth - 32)
+        const showWidthHandles = false
 
         const startWidthDrag = (e: any) => {
           const rootEl = rootRef.current
@@ -2328,6 +2512,22 @@ void (function dshSuperAgentClient() {
         const orchestratorCombos = snap?.orchestratorCombos ?? [{ id: 'orchestrator', name: 'Orchestrator（默认）' }]
         const glabStatus = snap?.glabStatus
         const paused = Boolean(snap?.runtime?.paused)
+        const resumableCount = sessions.filter((s: any) => s.state === 'queued' && (s.haltedForResume || Boolean(s.pendingPrompt))).length
+          + requests.filter((r: any) => r.state === 'queued' && (!Array.isArray(r.dispatchIds) || r.dispatchIds.length === 0) && !r.attachedSessionId).length
+        const handleHaltAll = async () => {
+          const res = await runRpc('runtime/halt', {})
+          if (res?.result) {
+            const r = res.result
+            showToast(`已停止 ${r.haltedSessions} 个运行中任务（共 ${r.resumableCount} 个待续跑），可安全重启并在重启后点击「续跑」`)
+          }
+        }
+        const handleResumeAll = async () => {
+          const res = await runRpc('runtime/resume', {})
+          if (res?.result) {
+            const r = res.result
+            showToast(`已恢复运行，续跑 ${r.resumedSessions + r.resumedRequests} 个任务${r.remainingQueued > 0 ? `（${r.remainingQueued} 个排队中）` : ''}`)
+          }
+        }
         const activeSlots = snap?.activeSlots ?? 0
         const maxSlots = snap?.maxSlots ?? settings.maxConcurrentWorkers ?? 10
 
@@ -2950,6 +3150,8 @@ void (function dshSuperAgentClient() {
                 groupId: r.trackId ? `trk:${r.trackId}` : `req:${r.id}`,
                 groupKey: r.trackId || '路由',
                 groupTitle: tr?.title || r.text.slice(0, 48) || '新需求路由中',
+                title: r.text.slice(0, 80),
+                desc: r.routerNote || r.text.slice(0, 160),
                 steps: 0,
                 toolCalls: 0,
                 startTs: r.createdAt,
@@ -2995,6 +3197,8 @@ void (function dshSuperAgentClient() {
               groupId,
               groupKey,
               groupTitle,
+              title: s.title,
+              desc: s.lastSummary || s.goal || s.title,
               steps: s.turns || 0,
               toolCalls: s.toolCalls || 0,
               startTs,
@@ -3091,6 +3295,25 @@ void (function dshSuperAgentClient() {
           }
 
           return h('div', { className: 'sa-section', style: { gap: 20 } },
+            paused ? h('div', { className: 'sa-banner warn', style: { alignItems: 'center' } },
+              h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 10 } },
+                h('span', { className: 'sa-dot inline warn', style: { marginTop: 4 } }),
+                h('div', null,
+                  h('div', { style: { fontWeight: 600, fontSize: 13 } }, '全部工作已停止，可安全重启 DSH Desktop'),
+                  h('div', { className: 'sa-row-desc', style: { marginTop: 2 } },
+                    resumableCount > 0
+                      ? `共 ${resumableCount} 个任务已保留上下文与 Worktree，重启后点击续跑即可恢复`
+                      : '当前无待续跑任务，点击恢复处理即可接收新任务',
+                  ),
+                ),
+              ),
+              h('button', {
+                type: 'button',
+                className: 'sa-btn sa-btn-primary sa-btn-sm',
+                disabled: busy,
+                onClick: () => void handleResumeAll(),
+              }, resumableCount > 0 ? `▶ 续跑全部 (${resumableCount})` : '▶ 恢复运行'),
+            ) : null,
             h('section', { className: 'sa-section' },
               h('div', { className: 'sa-section-head' },
                 h('h2', { className: 'sa-section-title' }, '需要你处理'),
@@ -3205,6 +3428,11 @@ void (function dshSuperAgentClient() {
               activeSlots,
               maxSlots,
               collapsed: liveCollapsed,
+              paused,
+              resumableCount,
+              busy,
+              onHaltAll: () => void handleHaltAll(),
+              onResumeAll: () => void handleResumeAll(),
               onToggleCollapse: handleToggleLiveCollapse,
               onSelectTask: handleSelectOrbitTask,
               onOpenTrack: (trackId: string) => { setSelectedTrackId(trackId); setSelectedSessionId(''); setTab('execution') },
@@ -3217,8 +3445,8 @@ void (function dshSuperAgentClient() {
                 h('span', { className: 'sa-section-sub' }, '仅展示影响轮询或派单的异常'),
               ),
               paused ? h('div', { className: 'sa-banner warn' },
-                h('span', null, '执行器已暂停（新需求会保留在队列中，运行中会话不受影响）'),
-                h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('config/update', { paused: false }, '已恢复执行器') }, '恢复处理'),
+                h('span', null, '执行器已暂停（可安全重启，重启后点击续跑即可恢复）'),
+                h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', disabled: busy, onClick: () => void handleResumeAll() }, resumableCount > 0 ? `▶ 续跑 (${resumableCount})` : '恢复处理'),
               ) : null,
               ...warnRepos.map((r: any) => h('div', { key: r.repo, className: 'sa-row' },
                 h('div', { className: 'sa-row-main' },
@@ -3983,8 +4211,11 @@ void (function dshSuperAgentClient() {
                 h('strong', null, `${paused ? '执行器已暂停' : '执行器运行中'} · ${activeSlots}/${maxSlots} 槽位`),
               ),
               paused
-                ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('config/update', { paused: false }, '已恢复执行器') }, '恢复处理')
-                : h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => setPauseModalOpen(true) }, '暂停处理'),
+                ? h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', disabled: busy, onClick: () => void handleResumeAll() }, resumableCount > 0 ? `▶ 续跑 (${resumableCount})` : '恢复处理')
+                : h('div', { style: { display: 'flex', gap: 6 } },
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-danger sa-btn-sm', disabled: busy, onClick: () => void handleHaltAll() }, '■ 停止全部'),
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => setPauseModalOpen(true) }, '暂停处理'),
+                ),
             ),
             h('div', { className: 'sa-pills' },
               ...[
@@ -4803,7 +5034,7 @@ void (function dshSuperAgentClient() {
           ref: rootRef,
           className: 'sa-root',
           'data-tab': tab,
-          style: { '--sa-content-width': `${effectiveWidth}px`, '--sa-handle-y': handlePointerY } as any,
+          style: { '--sa-content-width': '100%', '--sa-handle-y': handlePointerY } as any,
           onClick: () => { if (modelPicker) setModelPicker(''); if (repoPickerOpen) setRepoPickerOpen(false); if (remoteOpen) setRemoteOpen(false); if (localOpen) setLocalOpen(false) },
         },
           h('header', { className: 'sa-topbar' },
