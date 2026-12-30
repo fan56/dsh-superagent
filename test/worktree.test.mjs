@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -35,7 +35,7 @@ test('worktree lifecycle: clean auto-clean, dirty retention, unmerged retention,
     const stateDir = path.join(dir, 'state')
     assert.equal(await isGitRepo(repoDir), true)
 
-    // 1. Clean worktree cleans up automatically.
+    // 1. Clean worktree cleans up automatically and stays inside `<repo>/.superagent-worktrees/`.
     const wtClean = await createTicketWorktree({
       repoCwd: repoDir,
       stateDir,
@@ -45,9 +45,16 @@ test('worktree lifecycle: clean auto-clean, dirty retention, unmerged retention,
     })
     assert.equal(wtClean.state, 'active')
     assert.equal(existsSync(wtClean.path), true)
+    const realRepo = realpathSync(repoDir)
+    assert.equal(wtClean.path.startsWith(path.join(realRepo, '.superagent-worktrees')), true)
+    assert.equal(existsSync(stateDir), false)
+    // Verify `.git/info/exclude` hides `.superagent-worktrees/` from git status.
+    const statusOutput = execFileSync('git', ['status', '--porcelain'], { cwd: repoDir, encoding: 'utf8' }).trim()
+    assert.equal(statusOutput, '')
     const cleanAfter = await cleanupWorktree(wtClean, { force: false })
     assert.equal(cleanAfter.state, 'cleaned')
     assert.equal(existsSync(wtClean.path), false)
+    assert.equal(existsSync(path.join(repoDir, '.superagent-worktrees')), false)
 
     // 2. Dirty uncommitted worktree is retained safely, then removed only with force: true.
     const wtDirty = await createTicketWorktree({
@@ -95,12 +102,13 @@ test('worktree lifecycle: clean auto-clean, dirty retention, unmerged retention,
       ticketKey: 'T-4',
       title: 'orphan clean',
     })
-    const gcCount = await gcOrphanWorktrees(stateDir, [])
+    const gcCount = await gcOrphanWorktrees(stateDir, [], [repoDir])
     assert.equal(gcCount, 1)
     assert.equal(existsSync(orphanClean.path), false)
     assert.equal(existsSync(wtUnmerged.path), true)
 
     await cleanupWorktree(keptUnmerged, { force: true })
+    assert.equal(existsSync(path.join(repoDir, '.superagent-worktrees')), false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

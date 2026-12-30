@@ -298,6 +298,7 @@ export interface ManagedSession {
   currentTool?: string
   lastSummary?: string
   turns: number
+  toolCalls?: number
   inputTokens: number
   outputTokens: number
   error?: string

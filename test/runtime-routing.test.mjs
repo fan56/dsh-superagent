@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SuperAgentRuntime } from '../lib/index.js'
@@ -334,6 +335,7 @@ test('strict router mode, L0 #T-n attach, clarify disambiguation, timeline/touch
     })
     const updated1 = runtime.store.getSession(d1.sessionId)
     assert.deepEqual(updated1.touchedFiles, ['src/alert.ts'])
+    assert.equal(updated1.toolCalls, 1)
     assert.equal(updated1.timeline.doneCount, 1)
     assert.equal(updated1.timeline.totalCount, 3)
     assert.equal(updated1.timeline.activeTask, 'Verify pods')
@@ -371,6 +373,94 @@ test('strict router mode, L0 #T-n attach, clarify disambiguation, timeline/touch
     assert.equal(runtime.store.data.runtime.routerTurns, 0)
     assert.equal(runtime.store.data.runtime.routerTokens, 0)
     assert.equal(runtime.store.data.runtime.routerRotations, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('dispatchTask with worktreeIsolation uses cwd directly without creating DSH sidebar workspaces', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-wt-dispatch-'))
+  try {
+    const repoDir = path.join(dir, 'repo')
+    execFileSync('mkdir', ['-p', repoDir])
+    execFileSync('git', ['init'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir })
+    writeFileSync(path.join(repoDir, 'README.md'), 'hello\n', 'utf8')
+    execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+
+    const createdCalls = []
+    let wsCreateCalls = 0
+    const ensureAgent = (id) => ({ id, steer: async () => {}, followup: async () => {} })
+    const fakeCtx = {
+      get: (name) => {
+        if (name === 'sessionController') {
+          return {
+            create: async (req) => {
+              createdCalls.push(req)
+              return { sessionId: `sess_wt_${createdCalls.length}` }
+            },
+            rename: async () => ({}),
+            selectModel: async () => ({}),
+            resolveAgent: async (id) => ({ agent: ensureAgent(String(id)) }),
+          }
+        }
+        if (name === 'workspaceRegistry') {
+          return {
+            create: async () => {
+              wsCreateCalls++
+              return { id: `ws_${wsCreateCalls}` }
+            },
+          }
+        }
+        return undefined
+      },
+      on: () => () => {},
+      logger: { info: () => {} },
+    }
+
+    const runtime = new SuperAgentRuntime(fakeCtx, {
+      stateDir: path.join(dir, 'state'),
+      defaultWorktreeIsolation: true,
+    })
+    const ws = runtime.store.upsertWorkspace({
+      id: 'ws_git',
+      name: 'demo-git',
+      cwd: repoDir,
+      description: '',
+      tags: [],
+      defaultOrchestrator: false,
+      orchestratorCombo: '',
+      maxConcurrency: 2,
+      worktreeIsolation: true,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const req = runtime.store.addRequest({
+      id: 'req_wt',
+      text: 'fix issue',
+      mode: 'fast',
+      state: 'routing',
+      createdAt: 1,
+      updatedAt: 1,
+      dispatchIds: [],
+    })
+
+    const res = await runtime.dispatchTask({
+      requestId: req.id,
+      workspaceId: ws.id,
+      title: 'fix alert',
+      mandate: 'check it',
+      mode: 'new',
+    })
+    assert.equal(res.ok, true)
+    assert.equal(wsCreateCalls, 0)
+    assert.equal(createdCalls.length, 1)
+    assert.equal(createdCalls[0].workspaceId, undefined)
+    assert.ok(createdCalls[0].cwd.startsWith(path.join(realpathSync(repoDir), '.superagent-worktrees')))
+    assert.equal(runtime.store.getSession(res.sessionId).worktree.path, createdCalls[0].cwd)
+    await runtime.cleanupSessionWorktree(res.sessionId, true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

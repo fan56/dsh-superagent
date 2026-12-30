@@ -11,7 +11,7 @@
 
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { ManagedSession, WorktreeInfo } from './types.ts'
@@ -46,24 +46,55 @@ export async function isGitRepo(cwd: string): Promise<boolean> {
   }
 }
 
-/** Create an isolated git worktree + branch under `<stateDir>/worktrees/<ws>/`. */
+export const WORKTREE_DIR_NAME = '.superagent-worktrees'
+
+async function ensureLocalGitExclude(baseRepo: string): Promise<void> {
+  try {
+    const commonDirRaw = await git(['rev-parse', '--git-common-dir'], baseRepo)
+    const commonDir = path.resolve(baseRepo, commonDirRaw)
+    const infoDir = path.join(commonDir, 'info')
+    const excludeFile = path.join(infoDir, 'exclude')
+    mkdirSync(infoDir, { recursive: true })
+    const entry = `${WORKTREE_DIR_NAME}/`
+    const existing = existsSync(excludeFile) ? readFileSync(excludeFile, 'utf8') : ''
+    const lines = existing.split(/\r?\n/).map(l => l.trim())
+    if (!lines.includes(entry) && !lines.includes(WORKTREE_DIR_NAME)) {
+      const prefix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : ''
+      writeFileSync(excludeFile, `${existing}${prefix}${entry}\n`, 'utf8')
+    }
+  } catch {
+    // Non-fatal; worktree remains usable even if info/exclude cannot be written.
+  }
+}
+
+function pruneEmptyDir(dir: string): void {
+  try {
+    if (existsSync(dir) && readdirSync(dir).length === 0) {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  } catch {
+    // Ignore cleanup errors.
+  }
+}
+
+/** Create an isolated git worktree + branch under `<baseRepo>/.superagent-worktrees/`. */
 export async function createTicketWorktree(params: {
   repoCwd: string
-  stateDir: string
+  stateDir?: string
   workspaceName: string
   ticketKey: string
   title: string
 }): Promise<WorktreeInfo> {
   const baseRepo = await git(['rev-parse', '--show-toplevel'], params.repoCwd)
   const baseRef = await git(['rev-parse', 'HEAD'], baseRepo)
-  const safeWs = slugify(params.workspaceName, 24)
+  await ensureLocalGitExclude(baseRepo)
   const keySlug = params.ticketKey.toLowerCase().replace(/[^a-z0-9-]/g, '-')
   const titleSlug = slugify(params.title, 24)
   const suffix = randomUUID().slice(0, 4)
 
-  const wsRoot = path.join(params.stateDir, 'worktrees', safeWs)
-  mkdirSync(wsRoot, { recursive: true })
-  const wtPath = path.join(wsRoot, `${keySlug}-${titleSlug}-${suffix}`)
+  const wtRoot = path.join(baseRepo, WORKTREE_DIR_NAME)
+  mkdirSync(wtRoot, { recursive: true })
+  const wtPath = path.join(wtRoot, `${keySlug}-${titleSlug}-${suffix}`)
   const branch = `sa/${keySlug}-${titleSlug}-${suffix}`
 
   await git(['worktree', 'add', '-b', branch, wtPath, 'HEAD'], baseRepo)
@@ -158,6 +189,11 @@ export async function cleanupWorktree(
     await git(['-C', wt.baseRepo, 'branch', opts?.force ? '-D' : '-d', wt.branch], wt.baseRepo).catch(() => '')
   }
 
+  const parentDir = path.dirname(wt.path)
+  if (path.basename(parentDir) === WORKTREE_DIR_NAME) {
+    pruneEmptyDir(parentDir)
+  }
+
   return {
     ...wt,
     state: 'cleaned',
@@ -167,14 +203,36 @@ export async function cleanupWorktree(
   }
 }
 
-/** Remove only clean orphaned worktrees under `<stateDir>/worktrees/`. */
+async function gcWorktreeCandidate(wtPathRaw: string, protectedPaths: Set<string>): Promise<number> {
+  const wtPath = path.resolve(wtPathRaw)
+  if (protectedPaths.has(wtPath)) return 0
+  try {
+    const commonDirRaw = await git(['rev-parse', '--git-common-dir'], wtPath)
+    const commonDir = path.resolve(wtPath, commonDirRaw)
+    const baseRepo = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : path.dirname(commonDir)
+    const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'], wtPath).catch(() => '')
+    const res = await cleanupWorktree({
+      path: wtPath,
+      branch: branch && branch !== 'HEAD' ? branch : '',
+      baseRepo,
+      state: 'active',
+    }, { force: false })
+    return res.state === 'cleaned' ? 1 : 0
+  } catch {
+    // Not a valid git worktree or inaccessible; skip safely.
+    return 0
+  }
+}
+
+/**
+ * Remove only clean orphaned worktrees inside `<repo>/.superagent-worktrees/`
+ * and legacy `<stateDir>/worktrees/`.
+ */
 export async function gcOrphanWorktrees(
   stateDir: string,
   sessions: readonly ManagedSession[],
+  repoDirs: readonly string[] = [],
 ): Promise<number> {
-  const root = path.join(stateDir, 'worktrees')
-  if (!existsSync(root)) return 0
-
   const protectedPaths = new Set<string>()
   for (const s of sessions) {
     const wtPath = s.worktree?.path
@@ -186,29 +244,49 @@ export async function gcOrphanWorktrees(
   }
 
   let cleaned = 0
-  for (const wsEntry of readdirSync(root, { withFileTypes: true })) {
-    if (!wsEntry.isDirectory()) continue
-    const wsDir = path.join(root, wsEntry.name)
-    for (const wtEntry of readdirSync(wsDir, { withFileTypes: true })) {
-      if (!wtEntry.isDirectory()) continue
-      const wtPath = path.resolve(wsDir, wtEntry.name)
-      if (protectedPaths.has(wtPath)) continue
-      try {
-        const commonDirRaw = await git(['rev-parse', '--git-common-dir'], wtPath)
-        const commonDir = path.resolve(wtPath, commonDirRaw)
-        const baseRepo = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : path.dirname(commonDir)
-        const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'], wtPath).catch(() => '')
-        const res = await cleanupWorktree({
-          path: wtPath,
-          branch: branch && branch !== 'HEAD' ? branch : '',
-          baseRepo,
-          state: 'active',
-        }, { force: false })
-        if (res.state === 'cleaned') cleaned++
-      } catch {
-        // Not a valid git worktree or inaccessible; skip safely.
+
+  // 1. Clean repo-local `<baseRepo>/.superagent-worktrees/` directories.
+  const seenRepos = new Set<string>()
+  const candidateRepos = [
+    ...repoDirs,
+    ...sessions.map(s => s.worktree?.baseRepo).filter((d): d is string => Boolean(d)),
+  ]
+  for (const dir of candidateRepos) {
+    if (!dir) continue
+    const resolved = path.resolve(dir)
+    if (seenRepos.has(resolved)) continue
+    seenRepos.add(resolved)
+    const wtRoot = path.join(resolved, WORKTREE_DIR_NAME)
+    if (!existsSync(wtRoot)) continue
+    try {
+      for (const wtEntry of readdirSync(wtRoot, { withFileTypes: true })) {
+        if (!wtEntry.isDirectory()) continue
+        cleaned += await gcWorktreeCandidate(path.join(wtRoot, wtEntry.name), protectedPaths)
       }
+      pruneEmptyDir(wtRoot)
+    } catch {
+      // Skip unreadable directory.
     }
   }
+
+  // 2. Clean legacy `<stateDir>/worktrees/<ws>/` directories if present.
+  const legacyRoot = path.join(stateDir, 'worktrees')
+  if (existsSync(legacyRoot)) {
+    try {
+      for (const wsEntry of readdirSync(legacyRoot, { withFileTypes: true })) {
+        if (!wsEntry.isDirectory()) continue
+        const wsDir = path.join(legacyRoot, wsEntry.name)
+        for (const wtEntry of readdirSync(wsDir, { withFileTypes: true })) {
+          if (!wtEntry.isDirectory()) continue
+          cleaned += await gcWorktreeCandidate(path.join(wsDir, wtEntry.name), protectedPaths)
+        }
+        pruneEmptyDir(wsDir)
+      }
+      pruneEmptyDir(legacyRoot)
+    } catch {
+      // Skip unreadable directory.
+    }
+  }
+
   return cleaned
 }

@@ -212,6 +212,60 @@ test('panel rpc handles workspace CRUD, config updates, orchestrator combos, and
     assert.equal(finishRes.session.pendingQuestionCount, 0)
     assert.equal(finishRes.snapshot.questions.find(q => q.id === 'q_finish_1').state, 'aborted')
 
+    // Track-level finish/cancel aggregates multi-session Tracks
+    const trackDir = path.join(dir, 'tracks', 'TRK-FIN')
+    runtime.store.upsertTrack({
+      id: 'TRK-FIN',
+      title: 'Cross repo finish test',
+      requirement: 'finish all',
+      mode: 'cross-repo',
+      trackDir,
+      trackFile: path.join(trackDir, 'TRACK.md'),
+      repos: ['team-a/r1', 'team-a/r2'],
+      sessionIds: ['sess_tf_1', 'sess_tf_2'],
+      issues: [],
+      state: 'active',
+      createdAt: now,
+      updatedAt: now,
+    })
+    for (const sid of ['sess_tf_1', 'sess_tf_2']) {
+      runtime.store.upsertSession({
+        id: sid, ticketKey: sid === 'sess_tf_1' ? 'T-101' : 'T-102', workspaceId: added.workspace.id,
+        trackId: 'TRK-FIN', title: sid, state: 'idle', awaitingReview: true, holdsSlot: false,
+        turns: 2, inputTokens: 0, outputTokens: 0, orchestratorEnabled: false, pendingQuestionCount: 0,
+        createdAt: now, updatedAt: now,
+      })
+    }
+    const tfRes = await dispatchRpc(runtime, 'track/finish', { trackId: 'TRK-FIN' })
+    assert.equal(tfRes.track.state, 'done')
+    assert.equal(tfRes.snapshot.sessions.find(s => s.id === 'sess_tf_1').state, 'done')
+    assert.equal(tfRes.snapshot.sessions.find(s => s.id === 'sess_tf_2').state, 'done')
+    assert.equal(tfRes.snapshot.sessions.find(s => s.id === 'sess_tf_1').awaitingReview, false)
+
+    const trackCancelDir = path.join(dir, 'tracks', 'TRK-CXL')
+    runtime.store.upsertTrack({
+      id: 'TRK-CXL',
+      title: 'Cross repo cancel test',
+      requirement: 'cancel all',
+      mode: 'cross-repo',
+      trackDir: trackCancelDir,
+      trackFile: path.join(trackCancelDir, 'TRACK.md'),
+      repos: ['team-a/r1'],
+      sessionIds: ['sess_tc_1'],
+      issues: [],
+      state: 'active',
+      createdAt: now,
+      updatedAt: now,
+    })
+    runtime.store.upsertSession({
+      id: 'sess_tc_1', ticketKey: 'T-103', workspaceId: added.workspace.id,
+      trackId: 'TRK-CXL', title: 'sess_tc_1', state: 'idle', awaitingReview: true, holdsSlot: false,
+      turns: 1, inputTokens: 0, outputTokens: 0, orchestratorEnabled: false, pendingQuestionCount: 0,
+      createdAt: now, updatedAt: now,
+    })
+    const tcRes = await dispatchRpc(runtime, 'track/cancel', { trackId: 'TRK-CXL' })
+    assert.equal(tcRes.snapshot.sessions.find(s => s.id === 'sess_tc_1').state, 'aborted')
+
     await dispatchRpc(runtime, 'gitlab/repo/remove', { repo: 'team-a/svc-one' })
     await dispatchRpc(runtime, 'gitlab/repo/remove', { repo: 'team-a/svc-two' })
     await dispatchRpc(runtime, 'gitlab/repo/remove', { repo: 'team-a/alert-service' })

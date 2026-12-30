@@ -45,6 +45,8 @@ export const API_ENDPOINTS = [
   'gitlab/repo/clone',
   'gitlab/poll',
   'track/read',
+  'track/finish',
+  'track/cancel',
   'metrics',
   'metrics/export',
 ] as const
@@ -267,6 +269,22 @@ export async function dispatchRpc(
       const res = runtime.readTrack(trackId)
       if (!res) throw new Error(`Track ${trackId} not found`)
       return res
+    }
+
+    case 'track/finish': {
+      const trackId = typeof body.trackId === 'string' ? body.trackId.trim() : ''
+      if (!trackId) throw new Error('trackId is required')
+      const track = await runtime.finishTrack(trackId)
+      if (!track) throw new Error(`Track ${trackId} not found`)
+      return { track, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'track/cancel': {
+      const trackId = typeof body.trackId === 'string' ? body.trackId.trim() : ''
+      if (!trackId) throw new Error('trackId is required')
+      const track = await runtime.cancelTrack(trackId)
+      if (!track) throw new Error(`Track ${trackId} not found`)
+      return { track, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'request/disambiguate': {

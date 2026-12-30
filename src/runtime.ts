@@ -205,7 +205,11 @@ export class SuperAgentRuntime {
     this.disposers.push(this.questions.install(this.ctx))
     this.installHostListeners()
     this.restartGitLabPoller()
-    void gcOrphanWorktrees(this.settings.stateDir, this.store.data.sessions).catch(() => {})
+    const repoDirs = [
+      ...this.store.data.workspaces.map(w => w.cwd),
+      ...this.store.data.gitlabRepos.map(r => r.localPath).filter(Boolean),
+    ]
+    void gcOrphanWorktrees(this.settings.stateDir, this.store.data.sessions, repoDirs).catch(() => {})
     try { gcExpiredScratchDirs(this.settings.scratchRoot, this.settings.scratchRetentionDays, this.store.data.sessions) } catch { /* ignore */ }
     void this.getGlabStatus().catch(() => {})
   }
@@ -284,12 +288,14 @@ export class SuperAgentRuntime {
       if (status === 'running') {
         if (managed.state !== 'pending') {
           managed.state = 'running'
+          managed.awaitingReview = false
           managed.holdsSlot = true
           managed.startedAt ??= now
         }
       } else if (status === 'idle') {
         if (managed.state === 'running' || managed.state === 'starting') {
           managed.state = 'idle'
+          managed.awaitingReview = true
           managed.holdsSlot = false
           managed.endedAt = now
           slotFreed = true
@@ -355,6 +361,7 @@ export class SuperAgentRuntime {
       let slotFreed = false
       if (ev.type === 'tool/call' && typeof ev.data?.name === 'string') {
         managed.currentTool = ev.data.name
+        managed.toolCalls = (managed.toolCalls ?? 0) + 1
         const touched = extractTouchedPath(ev.data.name, ev.data.input ?? ev.data.args)
         if (touched) {
           const prev = managed.touchedFiles ?? []
@@ -1542,8 +1549,12 @@ export class SuperAgentRuntime {
     if (!ws) return { ok: false, error: `Workspace ${params.workspaceId} not found` }
 
     const controller = this.ctx.get('sessionController')
-    const wsRegistry = this.ctx.get('workspaceRegistry')
-    if (!controller || !wsRegistry) return { ok: false, error: 'Host session/workspace services unavailable' }
+    const wsRegistry = this.ctx.get('workspaceRegistry') as ({
+      create(cwd: string, title?: string): Promise<{ id: string }>
+      list?(): Array<{ id: string; title: string; path?: string; defaultEnvironmentId?: string }>
+      environments?: { mainDirectory?(envId: string): string | undefined }
+    }) | undefined
+    if (!controller) return { ok: false, error: 'Host session service unavailable' }
 
     const useOrchestrator = params.useOrchestrator ?? ws.defaultOrchestrator ?? this.settings.defaultWorkerOrchestrator
     const combo = normalizeOrchestratorCombo(ws.orchestratorCombo || this.settings.defaultOrchestratorCombo)
@@ -1587,11 +1598,31 @@ export class SuperAgentRuntime {
     if (params.mode === 'continue' && params.sessionId) {
       sessionId = params.sessionId
     } else {
-      const hostWs = await wsRegistry.create(targetCwd, ws.name)
-      const created = await controller.create({
-        workspaceId: hostWs.id as WorkspaceId,
-        agentPreset: WORKER_PRESET,
-      })
+      let created: { sessionId: SessionId }
+      if (worktree && worktree.state === 'active') {
+        // Option A: create isolated worktree session directly by cwd so DSH sidebar
+        // Workspaces are never polluted with temporary worktree entries.
+        created = await controller.create({
+          cwd: worktree.path,
+          agentPreset: WORKER_PRESET,
+        })
+      } else if (wsRegistry) {
+        const resolvedBase = path.resolve(ws.cwd)
+        const existingHostWs = wsRegistry.list?.().find(w => {
+          const wPath = w.path ?? (w.defaultEnvironmentId ? wsRegistry.environments?.mainDirectory?.(w.defaultEnvironmentId) : undefined)
+          return Boolean(wPath && path.resolve(wPath) === resolvedBase)
+        })
+        const hostWs = existingHostWs ?? await wsRegistry.create(ws.cwd, ws.name)
+        created = await controller.create({
+          workspaceId: hostWs.id as WorkspaceId,
+          agentPreset: WORKER_PRESET,
+        })
+      } else {
+        created = await controller.create({
+          cwd: targetCwd,
+          agentPreset: WORKER_PRESET,
+        })
+      }
       sessionId = String(created.sessionId)
       await controller.rename({ sessionId: created.sessionId, title: `${ticketKey} ${params.title}`.slice(0, 64) })
       if (useOrchestrator) {
@@ -1943,6 +1974,61 @@ export class SuperAgentRuntime {
     this.store.recomputeRollups()
     this.store.save()
     return req
+  }
+
+  /** Finish an entire local Track (all linked sub-sessions/worktrees) as one user task. */
+  async finishTrack(trackId: string): Promise<LocalTrackRecord | undefined> {
+    const track = this.store.getTrack(trackId)
+    if (!track) return undefined
+    const linked = this.store.data.sessions.filter(
+      s => s.trackId === trackId || track.sessionIds.includes(s.id),
+    )
+    for (const s of linked) {
+      if (s.state !== 'done' && s.state !== 'aborted') {
+        await this.finishSession(s.id)
+      }
+    }
+    const now = Date.now()
+    for (const r of this.store.data.requests) {
+      if (r.trackId === trackId && r.state !== 'done' && r.state !== 'cancelled') {
+        r.state = 'done'
+        r.completedAt = now
+        r.updatedAt = now
+      }
+    }
+    syncLocalTrackFile(track, this.store.data.sessions)
+    this.store.upsertTrack(track)
+    this.store.recomputeRollups()
+    this.store.save()
+    return track
+  }
+
+  /** Cancel an entire local Track (all linked sub-sessions/worktrees) as one user task. */
+  async cancelTrack(trackId: string): Promise<LocalTrackRecord | undefined> {
+    const track = this.store.getTrack(trackId)
+    if (!track) return undefined
+    const linked = this.store.data.sessions.filter(
+      s => s.trackId === trackId || track.sessionIds.includes(s.id),
+    )
+    for (const s of linked) {
+      if (s.state !== 'done' && s.state !== 'aborted') {
+        await this.stopSession(s.id)
+      }
+    }
+    const now = Date.now()
+    for (const r of this.store.data.requests) {
+      if (r.trackId === trackId && r.state !== 'done' && r.state !== 'cancelled') {
+        r.state = 'cancelled'
+        r.completedAt = now
+        r.updatedAt = now
+        r.routerNote = '已由用户取消'
+      }
+    }
+    syncLocalTrackFile(track, this.store.data.sessions)
+    this.store.upsertTrack(track)
+    this.store.recomputeRollups()
+    this.store.save()
+    return track
   }
 
   /** Inspect a session's git worktree status (dirty files / unmerged commits). */

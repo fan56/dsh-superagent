@@ -42,6 +42,12 @@ void (function dshSuperAgentClient() {
       --sa-ok-bg: #E2F1E9; --sa-ok-fg: #196A43;
       --sa-warn-bg: #FBF0DC; --sa-warn-fg: #7E4A0D;
       --sa-err-bg: #F8E5E7; --sa-err-fg: #A1242E;
+      --sa-route: #1D8FA3; --sa-plan: #2B7A9B; --sa-plan-soft: #E0F1F8;
+      --sa-err-alert: #C9353F; --sa-err-border: rgba(201, 53, 63, 0.34);
+      --sa-live-bg: rgba(255, 255, 255, 0.88); --sa-live-border: rgba(12, 91, 102, 0.16);
+      --sa-orbit-line: rgba(12, 91, 102, 0.16);
+      --sa-iris: #5B3CC4; --sa-iris-soft: #ECE6FA; --sa-iris-border: rgba(91, 60, 196, 0.28);
+      --sa-warn-amber: #C47A10; --sa-accent-glow: rgba(12, 91, 102, 0.24);
       --sa-purple-bg: rgba(109, 76, 214, 0.11); --sa-purple-fg: #5B3CC4;
       --sa-teal-bg: rgba(15, 118, 110, 0.11); --sa-teal-fg: #0F766E;
       --sa-run-bg: rgba(12, 91, 102, 0.06); --sa-run-border: rgba(12, 91, 102, 0.24);
@@ -68,6 +74,12 @@ void (function dshSuperAgentClient() {
       --sa-ok-bg: #14261C; --sa-ok-fg: #6FCB95;
       --sa-warn-bg: #2A2115; --sa-warn-fg: #E3AD63;
       --sa-err-bg: #2F1A1E; --sa-err-fg: #F08A92;
+      --sa-route: #68D4E6; --sa-plan: #7EC8E3; --sa-plan-soft: #162832;
+      --sa-err-alert: #F08A92; --sa-err-border: rgba(240, 138, 146, 0.38);
+      --sa-live-bg: rgba(24, 30, 34, 0.90); --sa-live-border: rgba(116, 199, 208, 0.20);
+      --sa-orbit-line: rgba(116, 199, 208, 0.20);
+      --sa-iris: #B8A3FC; --sa-iris-soft: #251E38; --sa-iris-border: rgba(184, 163, 252, 0.32);
+      --sa-warn-amber: #E5B36A; --sa-accent-glow: rgba(116, 199, 208, 0.30);
       --sa-purple-bg: rgba(167, 139, 250, 0.16); --sa-purple-fg: #B8A3FC;
       --sa-teal-bg: rgba(62, 196, 182, 0.16); --sa-teal-fg: #5BD3C7;
       --sa-run-bg: rgba(116, 199, 208, 0.09); --sa-run-border: rgba(116, 199, 208, 0.28);
@@ -541,6 +553,141 @@ void (function dshSuperAgentClient() {
     .sa-combo-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
     .sa-combo-meta { font-size: 11px; color: var(--sa-muted); word-break: break-all; }
     .sa-combo-empty { padding: 10px 8px; font-size: 11.5px; color: var(--sa-muted); }
+
+    /* Collapsible Live Concentric Orbit Stage (Overview) */
+    .sa-live-shell {
+      border-radius: 16px; background: var(--sa-live-bg); border: 1px solid var(--sa-live-border);
+      box-shadow: 0 4px 18px rgba(12, 91, 102, 0.06); overflow: hidden; transition: all 0.2s ease;
+    }
+    .sa-live-header {
+      min-height: 40px; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; border-bottom: 1px solid var(--sa-border-l4); flex-wrap: wrap; user-select: none;
+    }
+    .sa-live-shell.collapsed .sa-live-header { border-bottom-color: transparent; padding: 7px 14px; }
+    .sa-live-header-left { display: flex; align-items: center; gap: 9px; min-width: 0; flex-wrap: wrap; }
+    .sa-live-title { font-size: 12.5px; font-weight: 600; color: var(--sa-fg); white-space: nowrap; }
+    .sa-live-sub { font-size: 11.5px; color: var(--sa-muted); white-space: nowrap; }
+    .sa-live-beacon {
+      position: relative; width: 8px; height: 8px; border-radius: 50%; background: var(--sa-accent); flex-shrink: 0;
+    }
+    .sa-live-beacon.idle { background: var(--sa-ok-fg); }
+    .sa-live-beacon::after {
+      content: ""; position: absolute; inset: -3px; border-radius: 50%;
+      border: 1.5px solid var(--sa-accent); opacity: 0; animation: saBeaconPulse 2.1s ease-out infinite;
+    }
+    .sa-live-beacon.idle::after { border-color: var(--sa-ok-fg); animation-duration: 3.6s; }
+    @keyframes saBeaconPulse {
+      0% { transform: scale(0.7); opacity: 0.7; }
+      100% { transform: scale(1.9); opacity: 0; }
+    }
+    .sa-mini-pips { display: inline-flex; align-items: center; gap: 4px; }
+    .sa-mini-pip { width: 6px; height: 6px; border-radius: 50%; background: var(--sa-surface-2); }
+    .sa-mini-pip.routing { background: var(--sa-route); animation: saPipBreath 1.8s ease-in-out infinite; }
+    .sa-mini-pip.planning { background: var(--sa-plan); animation: saPipBreath 2.3s ease-in-out infinite; }
+    .sa-mini-pip.executing { background: var(--sa-accent); animation: saPipBreath 2s ease-in-out infinite; }
+    .sa-mini-pip.review { background: var(--sa-iris); animation: saPipBreath 2.2s ease-in-out infinite; }
+    .sa-mini-pip.ask { background: var(--sa-warn-amber); }
+    .sa-mini-pip.error { background: var(--sa-err-alert); }
+    .sa-mini-pip.done { background: var(--sa-ok-fg); }
+    @keyframes saPipBreath {
+      0%, 100% { opacity: 0.5; transform: scale(0.92); }
+      50% { opacity: 1; transform: scale(1.18); }
+    }
+    .sa-live-body { position: relative; padding: 14px; }
+    .sa-orbit-layout {
+      display: grid; grid-template-columns: 304px 1fr; gap: 16px; align-items: center; min-height: 272px;
+    }
+    .sa-orbit-canvas { position: relative; width: 296px; height: 272px; margin: 0 auto; }
+    .sa-orbit-svg { width: 100%; height: 100%; display: block; overflow: visible; }
+    @keyframes saHubBreath {
+      0%, 100% { transform: scale(0.95); opacity: 0.35; }
+      50% { transform: scale(1.08); opacity: 0.72; }
+    }
+    .sa-orbit-core-glow { transform-origin: 148px 134px; animation: saHubBreath 3.2s ease-in-out infinite; }
+    .sa-orbit-sat-body { cursor: pointer; }
+    .sa-orbit-legend {
+      display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
+      margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--sa-border-l4);
+    }
+    .sa-lg-item {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--sa-fg-2);
+      padding: 2px 8px; border-radius: 999px; cursor: pointer; user-select: none;
+      border: 1px solid transparent; transition: all 0.14s ease;
+    }
+    .sa-lg-item:hover, .sa-lg-item.active {
+      background: var(--sa-surface); border-color: var(--sa-border); color: var(--sa-fg);
+    }
+    .sa-lg-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .sa-roster { display: flex; flex-direction: column; gap: 6px; max-height: 268px; overflow-y: auto; padding-right: 2px; }
+    .sa-roster-row {
+      min-height: 34px; padding: 0 11px; border-radius: 10px; background: var(--sa-surface);
+      border: 1px solid var(--sa-border-l4); display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; cursor: pointer; transition: border-color 0.15s, background 0.15s, transform 0.14s, opacity 0.16s;
+    }
+    .sa-roster-row:hover, .sa-roster-row.hot {
+      border-color: var(--sa-accent); background: var(--sa-accent-soft); transform: translateX(3px);
+    }
+    .sa-roster-row.planning:hover, .sa-roster-row.planning.hot { border-color: var(--sa-plan); background: var(--sa-plan-soft); }
+    .sa-roster-row.review:hover, .sa-roster-row.review.hot { border-color: var(--sa-iris); background: var(--sa-iris-soft); }
+    .sa-roster-row.ask:hover, .sa-roster-row.ask.hot { border-color: var(--sa-warn-amber); background: var(--sa-warn-bg); }
+    .sa-roster-row.error:hover, .sa-roster-row.error.hot { border-color: var(--sa-err-alert); background: var(--sa-err-bg); }
+    .sa-roster-row.done:hover, .sa-roster-row.done.hot { border-color: var(--sa-ok-fg); background: var(--sa-ok-bg); }
+    .sa-roster-row.dim { opacity: 0.28; }
+    .sa-roster-row.error-alert {
+      border-color: var(--sa-err-border);
+      background: color-mix(in srgb, var(--sa-err-bg) 55%, var(--sa-surface));
+      animation: saRowFlashErr 1.05s ease-in-out infinite;
+    }
+    .sa-roster-row.flashing:not(.error-alert) { animation: saRowFlash 0.9s ease-in-out infinite; }
+    @keyframes saRowFlash {
+      0%, 100% { box-shadow: 0 0 0 0 transparent; }
+      50% { box-shadow: 0 0 0 3px var(--sa-accent-glow); border-color: var(--sa-accent); }
+    }
+    @keyframes saRowFlashErr {
+      0%, 100% { box-shadow: 0 0 0 0 transparent; border-color: var(--sa-err-border); }
+      50% { box-shadow: 0 0 0 3px rgba(201, 53, 63, 0.28); border-color: var(--sa-err-alert); }
+    }
+    .sa-roster-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+    .sa-state-bracket {
+      font-family: var(--sa-mono); font-size: 10.5px; font-weight: 600; flex-shrink: 0;
+      padding: 1px 5px; border-radius: 5px; line-height: 1.35;
+      background: var(--sa-accent-soft); color: var(--sa-accent);
+    }
+    .sa-state-bracket.routing { background: var(--sa-accent-soft); color: var(--sa-route); }
+    .sa-state-bracket.planning { background: var(--sa-plan-soft); color: var(--sa-plan); }
+    .sa-state-bracket.review { background: var(--sa-iris-soft); color: var(--sa-iris); }
+    .sa-state-bracket.ask { background: var(--sa-warn-bg); color: var(--sa-warn-fg); }
+    .sa-state-bracket.error { background: var(--sa-err-bg); color: var(--sa-err-alert); }
+    .sa-state-bracket.done { background: var(--sa-ok-bg); color: var(--sa-ok-fg); }
+    .sa-roster-repo { font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sa-roster-right { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; font-size: 11px; color: var(--sa-muted); }
+    .sa-wave-svg { width: 38px; height: 14px; display: block; flex-shrink: 0; }
+    .sa-wave-path { fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-dasharray: 40; animation: saWaveFlow 2.1s linear infinite; }
+    .sa-wave-path.paused { animation: none; opacity: 0.48; stroke-dasharray: none; }
+    @keyframes saWaveFlow { from { stroke-dashoffset: 80; } to { stroke-dashoffset: 0; } }
+    .sa-meta-step { font-family: var(--sa-mono); font-size: 10.5px; color: var(--sa-fg-2); white-space: nowrap; }
+    .sa-meta-time { font-family: var(--sa-mono); font-size: 10.5px; color: var(--sa-muted); min-width: 24px; text-align: right; white-space: nowrap; }
+    .sa-idle-serene {
+      height: 132px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 10px; color: var(--sa-muted); font-size: 12.5px;
+    }
+    .sa-serene-ring {
+      width: 52px; height: 52px; border-radius: 50%;
+      background: radial-gradient(circle, var(--sa-ok-bg) 0%, transparent 72%);
+      display: flex; align-items: center; justify-content: center; position: relative;
+    }
+    .sa-serene-ring::after {
+      content: ""; position: absolute; inset: 4px; border-radius: 50%;
+      border: 1.5px solid var(--sa-ok-fg); opacity: 0.45; animation: saBeaconPulse 3.6s ease-out infinite;
+    }
+    @media (max-width: 720px) {
+      .sa-orbit-layout { grid-template-columns: 1fr; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .sa-live-beacon::after, .sa-mini-pip, .sa-orbit-core-glow, .sa-roster-row, .sa-wave-path, .sa-serene-ring::after {
+        animation: none !important; transition: none !important;
+      }
+    }
   `
 
   function injectStyles(): void {
@@ -594,6 +741,47 @@ void (function dshSuperAgentClient() {
     return String(n || 0)
   }
 
+  function fmtElapsed(startTs?: number, endTs?: number): string {
+    if (!startTs) return '0s'
+    const end = endTs || Date.now()
+    const sec = Math.max(0, Math.floor((end - startTs) / 1000))
+    if (sec < 60) return `${sec}s`
+    if (sec < 3600) return `${Math.floor(sec / 60)}m`
+    return `${Math.floor(sec / 3600)}h`
+  }
+
+  const ORBIT_CX = 148
+  const ORBIT_CY = 134
+  const ORBIT_FLASH_MS = 4000
+  const ORBIT_STAGE_META: Record<string, { label: string; radius: number | null; vel: number; color: string }> = {
+    routing:   { label: '路由', radius: 42,   vel: 0.90, color: 'var(--sa-route)' },
+    planning:  { label: '规划', radius: 59,   vel: 0.30, color: 'var(--sa-plan)' },
+    executing: { label: '执行', radius: 78,   vel: 0.50, color: 'var(--sa-accent)' },
+    review:    { label: '评审', radius: 97,   vel: 0.24, color: 'var(--sa-iris)' },
+    ask:       { label: 'ASK',  radius: null, vel: 0.0,  color: 'var(--sa-warn-amber)' },
+    error:     { label: '异常', radius: 116,  vel: 0.0,  color: 'var(--sa-err-alert)' },
+    done:      { label: '完成', radius: 124,  vel: 0.06, color: 'var(--sa-ok-fg)' },
+  }
+  const ORBIT_LEGEND = [
+    { id: 'routing', label: '路由', color: 'var(--sa-route)' },
+    { id: 'planning', label: '规划', color: 'var(--sa-plan)' },
+    { id: 'executing', label: '执行', color: 'var(--sa-accent)' },
+    { id: 'review', label: '评审', color: 'var(--sa-iris)' },
+    { id: 'ask', label: 'ASK / PENDING', color: 'var(--sa-warn-amber)' },
+    { id: 'error', label: '异常', color: 'var(--sa-err-alert)' },
+    { id: 'done', label: '完成', color: 'var(--sa-ok-fg)' },
+  ]
+
+  function describeOrbitArc(cx: number, cy: number, r: number, aStart: number, aEnd: number): string {
+    const x1 = cx + Math.cos(aStart) * r
+    const y1 = cy + Math.sin(aStart) * r
+    const x2 = cx + Math.cos(aEnd) * r
+    const y2 = cy + Math.sin(aEnd) * r
+    const large = Math.abs(aEnd - aStart) > Math.PI ? 1 : 0
+    const sweep = aEnd >= aStart ? 1 : 0
+    return `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r.toFixed(1)} ${r.toFixed(1)} 0 ${large} ${sweep} ${x2.toFixed(1)} ${y2.toFixed(1)}`
+  }
+
   loader.load({
     id: PACKAGE,
     factory(req: (spec: string) => any) {
@@ -606,6 +794,383 @@ void (function dshSuperAgentClient() {
           h('circle', { cx: 18, cy: 6, r: 2.5 }),
           h('circle', { cx: 18, cy: 18, r: 2.5 }),
           h('path', { d: 'M8.5 11L15.5 7M8.5 13L15.5 17' }),
+        )
+      }
+
+      function LiveOrbitStage(props: {
+        tasks: any[]
+        activeSlots: number
+        maxSlots: number
+        collapsed: boolean
+        onToggleCollapse: () => void
+        onSelectTask: (task: any) => void
+      }) {
+        const { tasks, activeSlots, maxSlots, collapsed, onToggleCollapse, onSelectTask } = props
+        const [hoverId, setHoverId] = useState('')
+        const [legendFilter, setLegendFilter] = useState('')
+        const [flashingIds, setFlashingIds] = useState({} as Record<string, boolean>)
+
+        const svgRef = useRef(null as any)
+        const pingLayerRef = useRef(null as any)
+        const constLayerRef = useRef(null as any)
+        const tetherLayerRef = useRef(null as any)
+        const satLayerRef = useRef(null as any)
+        const animMapRef = useRef({} as Record<string, any>)
+        const pingsRef = useRef([] as Array<{ born: number }>)
+        const tasksRef = useRef(tasks)
+        const hoverRef = useRef(hoverId)
+        const legendRef = useRef(legendFilter)
+        tasksRef.current = tasks
+        hoverRef.current = hoverId
+        legendRef.current = legendFilter
+
+        // Reconcile physics nodes & detect stage changes for the 4s flashing beacon.
+        useEffect(() => {
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+          const map = animMapRef.current
+          const liveIds = new Set<string>()
+          const count = Math.max(1, tasks.length)
+          let changedFlash = false
+          const nextFlashing: Record<string, boolean> = {}
+
+          tasks.forEach((t, i) => {
+            liveIds.add(t.id)
+            const meta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
+            const existing = map[t.id]
+            if (!existing) {
+              const initR = t.stage === 'routing' ? 32 : (meta.radius ?? 78)
+              map[t.id] = {
+                id: t.id,
+                stage: t.stage,
+                angle: (i / count) * Math.PI * 2 - Math.PI / 4,
+                currentR: initR,
+                targetR: meta.radius ?? initR,
+                vel: meta.vel,
+                targetVel: meta.vel,
+                flashUntil: t.stage === 'routing' ? now + ORBIT_FLASH_MS : 0,
+                localSpin: (i * 1.1) % (Math.PI * 2),
+                opacity: 1,
+                doneAt: t.stage === 'done' ? now : 0,
+              }
+              if (t.stage === 'routing') pingsRef.current.push({ born: now })
+            } else if (existing.stage !== t.stage) {
+              existing.stage = t.stage
+              if (t.stage === 'ask') {
+                existing.targetR = existing.currentR
+                existing.targetVel = 0
+              } else {
+                existing.targetR = meta.radius ?? existing.currentR
+                existing.targetVel = meta.vel
+              }
+              existing.doneAt = t.stage === 'done' ? now : 0
+              existing.opacity = 1
+              existing.flashUntil = now + ORBIT_FLASH_MS
+              if (t.stage === 'routing') pingsRef.current.push({ born: now })
+              changedFlash = true
+            }
+            if (map[t.id].flashUntil > now) nextFlashing[t.id] = true
+          })
+
+          for (const k of Object.keys(map)) {
+            if (!liveIds.has(k)) delete map[k]
+          }
+          if (changedFlash || Object.keys(nextFlashing).length > 0) {
+            setFlashingIds(nextFlashing)
+          }
+        }, [tasks])
+
+        // 60fps SVG rAF loop; auto-stops when collapsed, empty, or unmounted.
+        useEffect(() => {
+          const rafFn = (globalThis as any).requestAnimationFrame
+          const cafFn = (globalThis as any).cancelAnimationFrame
+          if (collapsed || tasks.length === 0 || typeof rafFn !== 'function') return
+          let rafId = 0
+          let active = true
+          let last = typeof performance !== 'undefined' ? performance.now() : Date.now()
+          const prefersReduced = Boolean((globalThis as any).window?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+
+          const tick = (now: number) => {
+            if (!active) return
+            const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000))
+            last = now
+            const satEl = satLayerRef.current
+            const pingEl = pingLayerRef.current
+            const constEl = constLayerRef.current
+            const tetherEl = tetherLayerRef.current
+            if (!satEl) return
+
+            const list = tasksRef.current
+            const map = animMapRef.current
+            const hId = hoverRef.current
+            const lf = legendRef.current
+            let flashCleared = false
+
+            for (const t of list) {
+              const node = map[t.id]
+              if (!node) continue
+              if (!prefersReduced) {
+                const kR = 1 - Math.exp(-5.4 * dt)
+                node.currentR += (node.targetR - node.currentR) * kR
+                const kV = 1 - Math.exp(-8.0 * dt)
+                node.vel += (node.targetVel - node.vel) * kV
+                node.angle += node.vel * dt
+                node.localSpin += dt * 1.6
+              } else {
+                node.currentR = node.targetR
+              }
+              if (node.flashUntil > 0 && now >= node.flashUntil) {
+                node.flashUntil = 0
+                flashCleared = true
+              }
+              if (t.stage === 'done' && node.doneAt > 0) {
+                const age = now - node.doneAt
+                node.opacity = age > 4200 ? Math.max(0, 1 - (age - 4200) / 1000) : 1
+              }
+            }
+            if (flashCleared) {
+              setFlashingIds((prev: Record<string, boolean>) => {
+                const next: Record<string, boolean> = {}
+                for (const k of Object.keys(prev)) {
+                  if (map[k]?.flashUntil > now) next[k] = true
+                }
+                return next
+              })
+            }
+
+            if (pingEl) {
+              pingsRef.current = pingsRef.current.filter((p: any) => now - p.born < 1600)
+              pingEl.innerHTML = pingsRef.current.map((p: any) => {
+                const u = (now - p.born) / 1600
+                const r = 32 + u * 54
+                return `<circle cx="${ORBIT_CX}" cy="${ORBIT_CY}" r="${r.toFixed(1)}" fill="none" stroke="var(--sa-route)" stroke-width="1.6" opacity="${((1 - u) * 0.55).toFixed(2)}"></circle>`
+              }).join('')
+            }
+
+            if (constEl) {
+              const hoveredTask = hId ? list.find((t: any) => t.id === hId) : null
+              let constHtml = ''
+              if (hoveredTask?.trackId) {
+                const siblings = list.filter((t: any) => t.trackId === hoveredTask.trackId)
+                for (let i = 0; i < siblings.length; i++) {
+                  const a = map[siblings[i].id]
+                  const b = map[siblings[(i + 1) % siblings.length].id]
+                  if (!a || !b || a.id === b.id) continue
+                  const ax = ORBIT_CX + Math.cos(a.angle) * a.currentR
+                  const ay = ORBIT_CY + Math.sin(a.angle) * a.currentR
+                  const bx = ORBIT_CX + Math.cos(b.angle) * b.currentR
+                  const by = ORBIT_CY + Math.sin(b.angle) * b.currentR
+                  constHtml += `<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${bx.toFixed(1)}" y2="${by.toFixed(1)}" stroke="var(--sa-iris)" stroke-width="1" stroke-dasharray="3 4" opacity="0.45"></line>`
+                }
+              }
+              constEl.innerHTML = constHtml
+            }
+
+            let tetherHtml = ''
+            let satHtml = ''
+            for (const t of list) {
+              const node = map[t.id]
+              if (!node) continue
+              const meta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
+              const x = ORBIT_CX + Math.cos(node.angle) * node.currentR
+              const y = ORBIT_CY + Math.sin(node.angle) * node.currentR
+              const isHot = hId === t.id
+              const isDim = Boolean(lf && lf !== t.stage)
+              const isFlashing = node.flashUntil > now
+              const op = (isDim ? 0.18 : 1) * node.opacity
+
+              if (t.stage === 'ask') {
+                tetherHtml += `<line x1="${ORBIT_CX}" y1="${ORBIT_CY}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--sa-warn-amber)" stroke-width="1" stroke-dasharray="3 4" opacity="${(0.45 * op).toFixed(2)}"></line>`
+              } else if (t.stage === 'error') {
+                tetherHtml += `<line x1="${ORBIT_CX}" y1="${ORBIT_CY}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--sa-err-alert)" stroke-width="1.1" stroke-dasharray="2 3" opacity="${(0.55 * op).toFixed(2)}"></line>`
+              }
+
+              let extras = ''
+              if (t.stage === 'executing' && node.currentR > 50) {
+                extras += `<path d="${describeOrbitArc(ORBIT_CX, ORBIT_CY, node.currentR, node.angle - 0.38, node.angle)}" fill="none" stroke="${meta.color}" stroke-width="2.6" stroke-linecap="round" opacity="${(0.38 * op).toFixed(2)}"></path>`
+              }
+              if (t.stage === 'planning') {
+                const deg = (node.localSpin * 57.3).toFixed(1)
+                extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="10.5" fill="none" stroke="${meta.color}" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.7" transform="rotate(${deg} ${x.toFixed(1)} ${y.toFixed(1)})"></circle>`
+              }
+              if (t.stage === 'review') {
+                const deg = (-node.localSpin * 40).toFixed(1)
+                extras += `<g transform="rotate(${deg} ${x.toFixed(1)} ${y.toFixed(1)})" opacity="0.82"><path d="${describeOrbitArc(x, y, 11.5, -0.7, 0.7)}" fill="none" stroke="${meta.color}" stroke-width="1.4" stroke-linecap="round"></path><path d="${describeOrbitArc(x, y, 11.5, Math.PI - 0.7, Math.PI + 0.7)}" fill="none" stroke="${meta.color}" stroke-width="1.4" stroke-linecap="round"></path></g>`
+              }
+              if (t.stage === 'ask') {
+                const u1 = (now / 1400) % 1
+                const u2 = ((now + 700) / 1400) % 1
+                extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(7 + u1 * 14).toFixed(1)}" fill="none" stroke="var(--sa-warn-amber)" stroke-width="1.5" opacity="${((1 - u1) * 0.72).toFixed(2)}"></circle>`
+                extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(7 + u2 * 14).toFixed(1)}" fill="none" stroke="var(--sa-warn-amber)" stroke-width="1.2" opacity="${((1 - u2) * 0.5).toFixed(2)}"></circle>`
+              }
+
+              let flashScale = 1
+              if ((isFlashing || t.stage === 'error') && !prefersReduced) {
+                const period = t.stage === 'error' ? 760 : 650
+                const phase = (now % period) / period
+                const ringR = 7.5 + phase * (t.stage === 'error' ? 20 : 18)
+                const ringOp = (1 - phase) * (t.stage === 'error' ? 0.96 : 0.92)
+                const pulse = Math.sin(phase * Math.PI * 2)
+                flashScale = 1 + (t.stage === 'error' ? 0.28 : 0.24) * Math.abs(pulse)
+                extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${ringR.toFixed(1)}" fill="none" stroke="${meta.color}" stroke-width="${t.stage === 'error' ? '2.4' : '2.2'}" opacity="${ringOp.toFixed(2)}"></circle>`
+                extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(10 + 4 * Math.abs(pulse)).toFixed(1)}" fill="${meta.color}" opacity="${(0.28 + 0.22 * Math.abs(pulse)).toFixed(2)}"></circle>`
+              }
+
+              const baseR = isHot ? 7.6 : (t.stage === 'ask' || t.stage === 'error' || t.stage === 'done' ? 7.0 : 5.8)
+              const rDraw = baseR * flashScale
+              const glyph = t.stage === 'ask'
+                ? `<text x="${x.toFixed(1)}" y="${(y + 3.2).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" fill="#FFFFFF" pointer-events="none">?</text>`
+                : (t.stage === 'error'
+                  ? `<text x="${x.toFixed(1)}" y="${(y + 3.2).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#FFFFFF" pointer-events="none">!</text>`
+                  : (t.stage === 'done'
+                    ? `<text x="${x.toFixed(1)}" y="${(y + 3.2).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" fill="#FFFFFF" pointer-events="none">✓</text>`
+                    : ''))
+
+              satHtml += `<g opacity="${op.toFixed(2)}" data-sat="${t.id}">${extras}<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(baseR + 4.5).toFixed(1)}" fill="${meta.color}" opacity="${isHot ? 0.32 : 0.14}"></circle><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rDraw.toFixed(1)}" fill="${meta.color}" stroke="var(--sa-surface)" stroke-width="1.3" class="sa-orbit-sat-body"></circle>${glyph}</g>`
+            }
+            if (tetherEl) tetherEl.innerHTML = tetherHtml
+            satEl.innerHTML = satHtml
+            rafId = rafFn(tick)
+          }
+          rafId = rafFn(tick)
+          return () => {
+            active = false
+            if (rafId && typeof cafFn === 'function') cafFn(rafId)
+          }
+        }, [collapsed, tasks.length])
+
+        const liveCount = tasks.filter(t => t.stage !== 'done').length
+        const askCount = tasks.filter(t => t.stage === 'ask').length
+        const errCount = tasks.filter(t => t.stage === 'error').length
+        const summary = liveCount === 0
+          ? '执行器空闲，静默待命中'
+          : `${liveCount} 个任务活跃${askCount > 0 ? ` · ${askCount} 待回答` : ''}${errCount > 0 ? ` · ${errCount} 异常` : ''}`
+        const circ = 2 * Math.PI * 30
+        const arcOffset = circ * (1 - activeSlots / Math.max(1, maxSlots))
+
+        return h('section', { className: 'sa-section' },
+          h('div', { className: `sa-live-shell ${collapsed ? 'collapsed' : ''}` },
+            h('div', { className: 'sa-live-header' },
+              h('div', { className: 'sa-live-header-left' },
+                h('span', { className: `sa-live-beacon ${liveCount === 0 ? 'idle' : ''}` }),
+                h('span', { className: 'sa-live-title' }, '实时执行动态'),
+                activeSlots > 0
+                  ? h('span', { className: 'sa-tag accent mono' }, `${activeSlots}/${maxSlots} 槽位`)
+                  : h('span', { className: 'sa-tag ok' }, '静默'),
+                collapsed ? h('span', { className: 'sa-mini-pips' },
+                  ...tasks.slice(0, 10).map((t: any) => h('span', { key: t.id, className: `sa-mini-pip ${t.stage}` })),
+                  ...Array.from({ length: Math.max(0, 10 - tasks.length) }).map((_: any, i: number) => h('span', { key: `e${i}`, className: 'sa-mini-pip' })),
+                ) : null,
+                h('span', { className: 'sa-live-sub' }, summary),
+              ),
+              h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: onToggleCollapse }, collapsed ? '展开 ▾' : '折叠 ▴'),
+            ),
+            !collapsed ? h('div', { className: 'sa-live-body' },
+              tasks.length === 0
+                ? h('div', { className: 'sa-idle-serene' },
+                  h('div', { className: 'sa-serene-ring' }, h('span', { className: 'sa-dot inline ok', style: { width: 10, height: 10 } })),
+                  h('div', null, '当前无执行中 Worker · SuperAgent 安静守候新需求'),
+                )
+                : h('div', null,
+                  h('div', { className: 'sa-orbit-layout' },
+                    h('div', { className: 'sa-orbit-canvas' },
+                      h('svg', {
+                        ref: svgRef,
+                        className: 'sa-orbit-svg',
+                        viewBox: '0 0 296 272',
+                        onMouseOver: (e: any) => {
+                          const g = e.target?.closest?.('[data-sat]')
+                          if (g) setHoverId(g.getAttribute('data-sat') || '')
+                        },
+                        onMouseOut: (e: any) => {
+                          if (e.target?.closest?.('[data-sat]')) setHoverId('')
+                        },
+                        onClick: (e: any) => {
+                          const g = e.target?.closest?.('[data-sat]')
+                          const id = g?.getAttribute?.('data-sat')
+                          const hit = id ? tasks.find((t: any) => t.id === id) : null
+                          if (hit) onSelectTask(hit)
+                        },
+                      },
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 116, fill: 'none', stroke: 'var(--sa-err-alert)', strokeOpacity: 0.34, strokeWidth: 1, strokeDasharray: '4 4' }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 99, fill: 'none', stroke: 'var(--sa-iris-border)', strokeWidth: 0.7, opacity: 0.38 }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 95, fill: 'none', stroke: 'var(--sa-iris-border)', strokeWidth: 1, opacity: 0.65 }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 78, fill: 'none', stroke: 'var(--sa-orbit-line)', strokeWidth: 1.3 }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 59, fill: 'none', stroke: 'var(--sa-plan)', strokeOpacity: 0.34, strokeWidth: 1, strokeDasharray: '4 4' }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 42, fill: 'none', stroke: 'var(--sa-route)', strokeOpacity: 0.28, strokeWidth: 0.9, strokeDasharray: '2 5' }),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 62, textAnchor: 'middle', fontSize: 8, fill: 'var(--sa-plan)', opacity: 0.75 }, '规划'),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 81, textAnchor: 'middle', fontSize: 8, fill: 'var(--sa-accent)', opacity: 0.80 }, '执行'),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 101, textAnchor: 'middle', fontSize: 8, fill: 'var(--sa-iris)', opacity: 0.80 }, '评审'),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY - 120, textAnchor: 'middle', fontSize: 8, fontWeight: 600, fill: 'var(--sa-err-alert)', opacity: 0.82 }, '异常'),
+                        h('g', { ref: pingLayerRef }),
+                        h('g', { ref: constLayerRef }),
+                        h('g', { ref: tetherLayerRef }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 35, fill: 'var(--sa-accent-soft)', className: 'sa-orbit-core-glow' }),
+                        h('circle', { cx: ORBIT_CX, cy: ORBIT_CY, r: 30, fill: 'var(--sa-surface)', stroke: 'var(--sa-border)', strokeWidth: 3 }),
+                        h('circle', {
+                          cx: ORBIT_CX, cy: ORBIT_CY, r: 30, fill: 'none', stroke: 'var(--sa-accent)',
+                          strokeWidth: 3, strokeLinecap: 'round',
+                          strokeDasharray: circ.toFixed(1),
+                          strokeDashoffset: arcOffset.toFixed(1),
+                          transform: `rotate(-90 ${ORBIT_CX} ${ORBIT_CY})`,
+                        }),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY + 3, textAnchor: 'middle', fontSize: 16, fontWeight: 700, fill: 'var(--sa-fg)', fontFamily: 'var(--sa-mono)' }, String(liveCount)),
+                        h('text', { x: ORBIT_CX, y: ORBIT_CY + 15, textAnchor: 'middle', fontSize: 8.5, fill: 'var(--sa-muted)' }, '执行中'),
+                        h('g', { ref: satLayerRef }),
+                      ),
+                    ),
+                    h('div', { className: 'sa-roster' },
+                      ...tasks.map((t: any) => {
+                        const meta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
+                        const pausedWave = t.stage === 'ask' || t.stage === 'error' || t.stage === 'done'
+                        const rowCls = [
+                          'sa-roster-row',
+                          t.stage,
+                          hoverId === t.id ? 'hot' : '',
+                          legendFilter && legendFilter !== t.stage ? 'dim' : '',
+                          t.stage === 'error' ? 'error-alert' : (flashingIds[t.id] ? 'flashing' : ''),
+                        ].filter(Boolean).join(' ')
+                        return h('div', {
+                          key: t.id,
+                          className: rowCls,
+                          onMouseEnter: () => setHoverId(t.id),
+                          onMouseLeave: () => setHoverId(''),
+                          onClick: () => onSelectTask(t),
+                        },
+                          h('div', { className: 'sa-roster-left' },
+                            h('span', { className: 'sa-dot inline', style: { background: meta.color } }),
+                            h('span', { className: `sa-state-bracket ${t.stage}` }, `[${meta.label}]`),
+                            h('span', { className: 'sa-roster-repo' }, t.repo),
+                            t.ticketKey ? h('span', { className: 'sa-mono', style: { fontSize: 10.5, color: 'var(--sa-muted)', flexShrink: 0 } }, `#${t.ticketKey}`) : null,
+                          ),
+                          h('div', { className: 'sa-roster-right' },
+                            h('svg', { className: 'sa-wave-svg', viewBox: '0 0 38 14' },
+                              h('path', {
+                                className: `sa-wave-path ${pausedWave ? 'paused' : ''}`,
+                                stroke: meta.color,
+                                d: 'M0,7 Q4.5,1 9,7 T18,7 T27,7 T38,7',
+                              }),
+                            ),
+                            h('span', { className: 'sa-meta-step' }, `${t.steps} 步 · ${t.toolCalls} tools`),
+                            h('span', { className: 'sa-meta-time' }, t.elapsed),
+                          ),
+                        )
+                      }),
+                    ),
+                  ),
+                  h('div', { className: 'sa-orbit-legend' },
+                    ...ORBIT_LEGEND.map(it => h('span', {
+                      key: it.id,
+                      className: `sa-lg-item ${legendFilter === it.id ? 'active' : ''}`,
+                      onMouseEnter: () => setLegendFilter(it.id),
+                      onMouseLeave: () => setLegendFilter(''),
+                    },
+                      h('span', { className: 'sa-lg-dot', style: { background: it.color } }),
+                      it.label,
+                    )),
+                  ),
+                ),
+            ) : null,
+          ),
         )
       }
 
@@ -665,6 +1230,13 @@ void (function dshSuperAgentClient() {
         const [scanningBatch, setScanningBatch] = useState(false)
         const [draftSettings, setDraftSettings] = useState(null as any)
         const [filteredOpen, setFilteredOpen] = useState(false)
+        const [liveCollapsed, setLiveCollapsed] = useState(() => {
+          try {
+            return (globalThis as any).localStorage?.getItem?.('dsh-superagent-orbit-collapsed') === '1'
+          } catch {
+            return false
+          }
+        })
 
         // Shared DSH-matching content width axis & symmetric drag-resize handles
         const [containerWidth, setContainerWidth] = useState(1100)
@@ -888,9 +1460,28 @@ void (function dshSuperAgentClient() {
         const openQuestions = questions.filter((q: any) => q.state === 'queued' || q.state === 'triaging' || q.state === 'pending_human')
         const clarifyReqs = requests.filter((r: any) => r.state === 'clarifying')
         const failedSessions = sessions.filter((s: any) => s.state === 'failed')
-        const reviewSessions = sessions.filter((s: any) => s.awaitingReview && s.state !== 'done')
+        const reviewSessions = sessions.filter((s: any) => s.awaitingReview && s.state !== 'done' && s.state !== 'aborted')
 
-        const attentionCount = clarifyReqs.length + openQuestions.length + failedSessions.length + reviewSessions.length
+        // Aggregate multi-worktree/multi-session Tracks into a single user-level review item.
+        const reviewCardsMeta: Array<{ track?: any; linked?: any[]; session?: any }> = []
+        const seenReviewTracks = new Set<string>()
+        for (const s of reviewSessions) {
+          const tid = s.trackId
+          if (tid) {
+            const track = tracks.find((tr: any) => tr.id === tid)
+            const linked = sessions.filter((x: any) => x.trackId === tid || (track?.sessionIds ?? []).includes(x.id))
+            if (track && linked.length >= 2) {
+              if (seenReviewTracks.has(tid)) continue
+              seenReviewTracks.add(tid)
+              const stillActive = linked.some((x: any) => x.state === 'running' || x.state === 'starting' || x.state === 'queued')
+              if (!stillActive) reviewCardsMeta.push({ track, linked })
+              continue
+            }
+          }
+          reviewCardsMeta.push({ session: s })
+        }
+
+        const attentionCount = clarifyReqs.length + openQuestions.length + failedSessions.length + reviewCardsMeta.length
 
         const settingsDirty = draftSettings && snap?.settings
           ? JSON.stringify(draftSettings) !== JSON.stringify(snap.settings)
@@ -1356,18 +1947,102 @@ void (function dshSuperAgentClient() {
               canFinish: true,
             })
           }
-          for (const s of reviewSessions) {
-            cards.push({
-              key: `s:${s.id}`, tone: 'tone-review', dot: 'ok', badge: '待验收',
-              ticketKey: s.ticketKey, title: s.title, desc: s.lastSummary || '等待验收确认',
-              meta: [s.issue ? `${s.issue.repo}#${s.issue.iid}` : '', fmtTime(s.updatedAt)].filter(Boolean),
-              onDock: () => { setDockedKey(`s:${s.id}`); setTimeout(() => textareaRef.current?.focus?.(), 30) },
-              sessionId: s.id,
-              isReview: true,
-            })
+          for (const rc of reviewCardsMeta) {
+            if (rc.track && rc.linked) {
+              const firstSid = rc.linked[0]?.id
+              const doneCount = rc.linked.filter((x: any) => x.state === 'idle' || x.state === 'done').length
+              cards.push({
+                key: `trk:${rc.track.id}`, tone: 'tone-review', dot: 'ok', badge: '任务已完成 · 待确认',
+                ticketKey: rc.track.id, title: rc.track.title,
+                desc: `共 ${doneCount}/${rc.linked.length} 个子任务已执行完毕，请确认完成或取消`,
+                meta: [fmtTime(rc.track.updatedAt)].filter(Boolean),
+                onDock: () => { if (firstSid) { setSelectedSessionId(firstSid); setTab('execution') } },
+                trackId: rc.track.id,
+                detailSessionId: firstSid,
+                isTrackReview: true,
+              })
+            } else if (rc.session) {
+              const s = rc.session
+              cards.push({
+                key: `s:${s.id}`, tone: 'tone-review', dot: 'ok', badge: '任务已完成 · 待确认',
+                ticketKey: s.ticketKey, title: s.title, desc: s.lastSummary || '等待你确认完成或取消',
+                meta: [s.issue ? `${s.issue.repo}#${s.issue.iid}` : '', fmtTime(s.updatedAt)].filter(Boolean),
+                onDock: () => { setDockedKey(`s:${s.id}`); setTimeout(() => textareaRef.current?.focus?.(), 30) },
+                sessionId: s.id,
+                isReview: true,
+              })
+            }
           }
 
           const warnRepos = gitlabRepos.filter((r: any) => r.enabled && r.status !== 'healthy')
+
+          // Derive real-time orbit tasks from requests, sessions, and open questions.
+          const nowMs = Date.now()
+          const orbitTasks: any[] = []
+          for (const r of requests) {
+            if (r.state === 'routing' || r.state === 'queued') {
+              orbitTasks.push({
+                id: `req:${r.id}`,
+                requestId: r.id,
+                stage: 'routing',
+                repo: (r.targetRepos?.[0] ?? r.text.slice(0, 18)).split('/').pop() || '路由中',
+                ticketKey: '',
+                trackId: r.trackId || '',
+                steps: 0,
+                toolCalls: 0,
+                elapsed: fmtElapsed(r.createdAt),
+              })
+            }
+          }
+          for (const s of sessions) {
+            if (s.state === 'aborted') continue
+            if (s.state === 'done' && !s.awaitingReview && s.endedAt && nowMs - s.endedAt > 10_000) continue
+            const openQ = openQuestions.find((q: any) => q.sessionId === s.id)
+            const wsObj = workspaces.find((w: any) => w.id === s.workspaceId)
+            const phaseText = String(s.phase ?? '')
+            let stage = 'executing'
+            if (openQ || s.state === 'pending') stage = 'ask'
+            else if (s.state === 'failed') stage = 'error'
+            else if (s.state === 'done' || (s.state === 'idle' && s.awaitingReview)) stage = 'done'
+            else if (s.awaitingReview || /review|评审|verify/i.test(phaseText)) stage = 'review'
+            else if (/plan|规划/i.test(phaseText) || s.state === 'queued' || s.state === 'starting') stage = 'planning'
+            const repoName = (s.issue?.repo ? String(s.issue.repo).split('/').pop() : '') || wsObj?.name || s.title.slice(0, 18)
+            orbitTasks.push({
+              id: `sess:${s.id}`,
+              sessionId: s.id,
+              questionId: openQ?.id || '',
+              stage,
+              repo: repoName,
+              ticketKey: s.ticketKey,
+              trackId: s.trackId || '',
+              steps: s.turns || 0,
+              toolCalls: s.toolCalls || 0,
+              elapsed: fmtElapsed(s.startedAt || s.createdAt, s.state === 'done' || s.state === 'failed' ? s.endedAt : undefined),
+            })
+          }
+
+          const handleToggleLiveCollapse = () => {
+            setLiveCollapsed((prev: boolean) => {
+              const next = !prev
+              try { (globalThis as any).localStorage?.setItem?.('dsh-superagent-orbit-collapsed', next ? '1' : '0') } catch { /* ignore */ }
+              return next
+            })
+          }
+
+          const handleSelectOrbitTask = (t: any) => {
+            if (t.stage === 'ask' && t.questionId) {
+              setDockedKey(`q:${t.questionId}`)
+              setTimeout(() => textareaRef.current?.focus?.(), 30)
+            } else if (t.stage === 'error' && t.sessionId) {
+              setDockedKey(`s:${t.sessionId}`)
+              setTimeout(() => textareaRef.current?.focus?.(), 30)
+            } else if (t.sessionId) {
+              setSelectedSessionId(t.sessionId)
+              setTab('execution')
+            } else {
+              setTab('trigger')
+            }
+          }
 
           return h('div', { className: 'sa-section', style: { gap: 20 } },
             h('section', { className: 'sa-section' },
@@ -1397,7 +2072,19 @@ void (function dshSuperAgentClient() {
                       ),
                     ),
                     h('div', { className: 'sa-row-actions', onClick: (e: any) => e.stopPropagation() },
-                      c.disambiguateReq
+                      c.isTrackReview ? h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
+                        onClick: () => void runRpc('track/finish', { trackId: c.trackId }, `已完成 ${c.ticketKey}`),
+                      }, '完成') : null,
+                      c.isTrackReview ? h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-danger sa-btn-sm',
+                        onClick: () => void runRpc('track/cancel', { trackId: c.trackId }, `已取消 ${c.ticketKey}`),
+                      }, '取消') : null,
+                      c.isTrackReview && c.detailSessionId ? h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                        onClick: c.onDock,
+                      }, '查看详情') : null,
+                      !c.isTrackReview && c.disambiguateReq
                         ? h('div', { className: 'sa-row-actions' },
                           ...(c.disambiguateReq.disambiguationOptions ?? []).map((opt: any) => h('button', {
                             key: opt.sessionId, type: 'button', className: 'sa-btn sa-btn-sm',
@@ -1405,7 +2092,7 @@ void (function dshSuperAgentClient() {
                           }, `附着 #${opt.ticketKey}`)),
                           h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: c.onDock }, '新建会话'),
                         )
-                        : h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: c.onDock }, dockedKey === c.key ? '已对接' : '对接处理'),
+                        : (!c.isTrackReview && !c.isReview ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: c.onDock }, dockedKey === c.key ? '已对接' : '对接处理') : null),
                       c.requestId ? h('button', {
                         type: 'button', className: 'sa-btn sa-btn-danger sa-btn-sm',
                         onClick: async () => {
@@ -1421,12 +2108,12 @@ void (function dshSuperAgentClient() {
                         },
                       }, '结束') : null,
                       c.isReview ? h('button', {
-                        type: 'button', className: 'sa-btn sa-btn-sm',
+                        type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
                         onClick: async () => {
-                          const res = await runRpc('session/approve', { sessionId: c.sessionId }, '已结束并验收通过')
+                          const res = await runRpc('session/approve', { sessionId: c.sessionId }, '已确认完成')
                           if (res && dockedKey === c.key) setDockedKey('')
                         },
-                      }, '结束') : null,
+                      }, '完成') : null,
                       c.sessionId ? h('button', {
                         type: 'button', className: 'sa-btn sa-btn-danger sa-btn-sm',
                         onClick: async () => {
@@ -1461,6 +2148,15 @@ void (function dshSuperAgentClient() {
                 )),
               ),
             ) : null,
+
+            h(LiveOrbitStage, {
+              tasks: orbitTasks,
+              activeSlots,
+              maxSlots,
+              collapsed: liveCollapsed,
+              onToggleCollapse: handleToggleLiveCollapse,
+              onSelectTask: handleSelectOrbitTask,
+            }),
 
             h('section', { className: 'sa-section' },
               h('div', { className: 'sa-section-head' },
