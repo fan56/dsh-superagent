@@ -1,6 +1,6 @@
 {
   "name": "@aiwayds/dsh-superagent",
-  "version": "0.3.10",
+  "version": "0.3.11",
   "description": "Single-entry multi-workspace SuperAgent dashboard for DeepSeek Harness Desktop — card router, Orchestrator workers, durable ask_user queue, optional Decision layer, and telemetry.",
   "type": "module",
   "main": "lib/index.js",
@@ -65,6 +65,7 @@
     "postinstall": "node scripts/link-dsh-closure.mjs",
     "build": "tsc -p tsconfig.json && node scripts/build-client.mjs",
     "check": "tsc --noEmit -p tsconfig.json",
+    "lint": "tsc --noEmit -p tsconfig.json",
     "pretest": "npm run build",
     "test": "node --test test/*.test.mjs",
     "smoke": "node scripts/smoke-boot.mjs"

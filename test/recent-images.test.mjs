@@ -41,7 +41,7 @@ function createFakeHost() {
   let seq = 0
   let saved = 0
   const agents = new Map()
-  const calls = { created: [], followedUp: [], steered: [] }
+  const calls = { created: [], followedUp: [], steered: [], promptCalls: [] }
   const ensureAgent = (id) => {
     if (!agents.has(id)) {
       agents.set(id, {
@@ -62,6 +62,7 @@ function createFakeHost() {
     rename: async () => ({}),
     selectModel: async (req) => req,
     resolveAgent: async (id) => ({ agent: ensureAgent(String(id)) }),
+    prompt: async (request) => { calls.promptCalls.push(request); return { accepted: true } },
     cancel: () => {},
   }
   const wsRegistry = { create: async (cwd, name) => ({ id: `hostws_${name}`, title: name, cwd }) }
@@ -86,7 +87,7 @@ function createFakeHost() {
     on: () => () => {},
     logger: { info: () => {} },
   }
-  return { ctx, calls, attachments }
+  return { ctx, calls, attachments, agents }
 }
 
 test('buildRecentCompleted dedupes issues and tracks, and only includes confirmed done work', () => {
@@ -137,6 +138,24 @@ test('completionDedupeKey and store.addCompletion upsert by task/issue key', () 
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('buildRecentCompleted dedupes an issue shared by a complete Track and a non-complete Track', () => {
+  const issue = { repo: 'team-a/web', iid: 18, title: 'Shared issue', url: 'u' }
+  const sessions = [
+    doneSession({ id: 'tx_done', ticketKey: 'T-30', trackId: 'TRK-X', issue, endedAt: 600, updatedAt: 600 }),
+    doneSession({ id: 'ty_done', ticketKey: 'T-31', trackId: 'TRK-Y', issue, endedAt: 700, updatedAt: 700 }),
+    { ...doneSession({ id: 'ty_open', ticketKey: 'T-32', trackId: 'TRK-Y', endedAt: 800 }), state: 'idle', awaitingReview: true },
+  ]
+  const tracks = [
+    { id: 'TRK-X', title: 'Complete track', requirement: 'done', mode: 'single', trackDir: '/tmp/x', trackFile: '/tmp/x/TRACK.md', repos: ['team-a/web'], sessionIds: ['tx_done'], issues: [issue], state: 'done', createdAt: 1, updatedAt: 600 },
+    { id: 'TRK-Y', title: 'Incomplete track', requirement: 'review', mode: 'single', trackDir: '/tmp/y', trackFile: '/tmp/y/TRACK.md', repos: ['team-a/web'], sessionIds: ['ty_done', 'ty_open'], issues: [], state: 'active', createdAt: 1, updatedAt: 800 },
+  ]
+  const items = buildRecentCompleted(sessions, tracks)
+  const shared = items.filter(i => (i.issueRefs ?? [i.issueRef]).filter(Boolean).includes('team-a/web#18'))
+  assert.equal(shared.length, 1)
+  assert.equal(shared[0].key, 'track:TRK-X')
+  assert.equal(items.some(i => i.key === 'issue:team-a/web#18'), false)
 })
 
 test('admitPromptImages validates input and saves durable refs through the host attachment store', async () => {
@@ -256,6 +275,25 @@ test('queued follow-up persists pendingImages and drain sends the image block', 
     assert.equal(host.calls.followedUp.length, 1)
     assert.equal(host.calls.followedUp[0].msg.content[1].type, 'image')
     assert.equal(host.calls.followedUp[0].msg.content[1].attachment.attachmentId, 'att_1')
+    runtime.stop()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sendToAgent falls back to controller.prompt with durable image blocks when the agent has no steer/followup', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-img-prompt-fallback-'))
+  try {
+    const host = createFakeHost()
+    host.agents.set('sess_prompt_only', { id: 'sess_prompt_only' })
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, defaultWorktreeIsolation: false })
+    await runtime.steerSession('sess_prompt_only', 'fallback image', [IMAGE_REF])
+    assert.equal(host.calls.promptCalls.length, 1)
+    const request = host.calls.promptCalls[0]
+    assert.equal(request.sessionId, 'sess_prompt_only')
+    assert.equal(request.mode, 'steer')
+    assert.deepEqual(request.content[0], { type: 'text', text: 'fallback image' })
+    assert.deepEqual(request.content[1], { type: 'image', attachment: IMAGE_REF, encodedBytes: 8 })
     runtime.stop()
   } finally {
     rmSync(dir, { recursive: true, force: true })

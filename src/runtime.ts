@@ -3684,16 +3684,21 @@ export class SuperAgentRuntime {
       return
     }
     const controller = this.ctx.get('sessionController')
-    if (controller?.prompt && images.length === 0) {
+    if (controller?.prompt) {
+      const promptContent = images.length > 0
+        ? [
+            { type: 'text', text },
+            ...images.map(img => ({ type: 'image', attachment: img, encodedBytes: img.bytes })),
+          ]
+        : [{ type: 'text', text }]
       await controller.prompt({
         requestId: newId('prm') as never,
         sessionId: agent.id,
         mode,
-        content: [{ type: 'text', text }],
+        content: promptContent as never,
       }, AbortSignal.timeout(10_000))
       return
     }
-    if (images.length > 0) throw new Error('No prompt delivery path available for image attachments')
     void ReasoningEffortId
     throw new Error('No prompt delivery path available on agent')
   }

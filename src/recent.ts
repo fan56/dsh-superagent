@@ -38,6 +38,7 @@ export function buildRecentCompleted(
 ): RecentCompletedItem[] {
   const items: RecentCompletedItem[] = []
   const completedSessionIds = new Set<string>()
+  const coveredIssueRefs = new Set<string>()
 
   for (const track of tracks) {
     const linked = sessions.filter(s =>
@@ -56,6 +57,7 @@ export function buildRecentCompleted(
       ...linked.map(completedAtOf),
       track.updatedAt || 0,
     )
+    for (const ref of issueRefs) coveredIssueRefs.add(ref)
     items.push({
       id: `completed:track:${track.id}`,
       key: `track:${track.id}`,
@@ -76,6 +78,7 @@ export function buildRecentCompleted(
     if (session.state !== 'done') continue
     if (completedSessionIds.has(session.id)) continue
     const issueRef = issueRefOf(session)
+    if (issueRef && coveredIssueRefs.has(issueRef)) continue
     const key = issueRef
       ? `issue:${issueRef}`
       : (session.ticketKey ? `ticket:${session.ticketKey}` : `session:${session.id}`)

@@ -20,6 +20,7 @@ Restart DSH Desktop after installing. Click **SuperAgent** in the left sidebar.
 
 ```bash
 npm run check   # tsc --noEmit
+npm run lint    # repository static check (tsc --noEmit)
 npm run build   # tsc + classic-script client check
 npm test        # unit + integration tests
 npm run smoke   # host boot smoke against scratch dir
