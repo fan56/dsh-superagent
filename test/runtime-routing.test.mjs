@@ -657,3 +657,156 @@ test('generateTrackSummary deduplicates concurrent calls for the same track', as
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('askTrack auto-dispatches via SUPERAGENT_ACTION, sets pendingFollowUpReport, and appends result turn on summary regen', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ask-auto-'))
+  try {
+    const followedUp = []
+    const steered = []
+    let llmMode = 'dispatch'
+    const ensureAgent = (id) => ({
+      id,
+      steer: async (msg) => { steered.push({ id, msg }) },
+      followup: async (msg) => { followedUp.push({ id, msg }) },
+    })
+    const fakeCtx = {
+      get: (name) => {
+        if (name === 'sessionController') {
+          return {
+            resolveAgent: async (id) => ({ agent: ensureAgent(String(id)) }),
+            cancel: () => {},
+          }
+        }
+        if (name === 'llm') {
+          return {
+            listProviders: () => [{ id: 'mock', name: 'Mock' }],
+            listModels: async () => [{ id: 'm1', name: 'M1' }],
+            stream: async function* () {
+              if (llmMode === 'dispatch') {
+                yield {
+                  type: 'text-delta',
+                  text: '现有报告未覆盖 svc-beta 重启记录，正在自动派单核查。\n<!--SUPERAGENT_ACTION:{"action":"dispatch","targetRepos":["svc-beta"],"mandate":"核查 svc-beta 最近重启记录"}-->',
+                }
+              } else {
+                yield {
+                  type: 'text-delta',
+                  text: '## 总结\n\nsvc-beta 最近 24h 无重启，状态正常。\n\n## 各仓结论速览\n\n| 任务 | 仓库 | 验收状态 | Proof | 真实结论 |\n|---|---|---|---|---|\n| T-41 | svc-beta | 通过 | — | 无重启 |',
+                }
+              }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            },
+          }
+        }
+        return undefined
+      },
+      on: () => () => {},
+      logger: { info: () => {} },
+    }
+
+    const runtime = new SuperAgentRuntime(fakeCtx, {
+      stateDir: dir,
+      routerProvider: 'mock',
+      routerModel: 'm1',
+      maxConcurrentWorkers: 4,
+    })
+    runtime.start()
+    runtime.store.upsertWorkspace({
+      id: 'ws_a', name: 'svc-alpha', cwd: dir, description: '', tags: [],
+      defaultOrchestrator: false, maxConcurrency: 2, createdAt: 1, updatedAt: 1,
+    })
+    runtime.store.upsertWorkspace({
+      id: 'ws_b', name: 'svc-beta', cwd: dir, description: '', tags: [],
+      defaultOrchestrator: false, maxConcurrency: 2, createdAt: 1, updatedAt: 1,
+    })
+    const trkDir = path.join(dir, 'tracks', 'TRK-8')
+    runtime.store.upsertTrack({
+      id: 'TRK-8',
+      title: 'QA check',
+      requirement: 'Check alpha and beta',
+      mode: 'cross-repo',
+      trackDir: trkDir,
+      trackFile: path.join(trkDir, 'TRACK.md'),
+      repos: ['svc-alpha', 'svc-beta'],
+      sessionIds: ['s_a', 's_b'],
+      issues: [],
+      state: 'done',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    runtime.store.upsertSession({
+      id: 's_a', ticketKey: 'T-40', workspaceId: 'ws_a', trackId: 'TRK-8',
+      title: 'alpha check', state: 'idle', orchestratorEnabled: false,
+      lastSummary: 'alpha ok', turns: 1, inputTokens: 0, outputTokens: 0,
+      pendingQuestionCount: 0, holdsSlot: false, createdAt: 1, updatedAt: 1,
+    })
+    runtime.store.upsertSession({
+      id: 's_b', ticketKey: 'T-41', workspaceId: 'ws_b', trackId: 'TRK-8',
+      title: 'beta check', state: 'idle', orchestratorEnabled: false,
+      lastSummary: 'beta ok', turns: 1, inputTokens: 0, outputTokens: 0,
+      pendingQuestionCount: 0, holdsSlot: false, createdAt: 1, updatedAt: 1,
+    })
+
+    // Seed summary first so askTrack skips summary generation LLM call and invokes ask LLM directly.
+    const sumFile = path.join(trkDir, 'SUMMARY.md')
+    execFileSync('mkdir', ['-p', trkDir])
+    writeFileSync(sumFile, '## 总结\n\n初始总结', 'utf8')
+    const trkSeed = runtime.store.getTrack('TRK-8')
+    trkSeed.summaryFile = sumFile
+    trkSeed.summaryModel = 'mock/m1'
+    trkSeed.summaryUpdatedAt = Date.now() + 10_000
+    runtime.store.upsertTrack(trkSeed)
+
+    const askRes = await runtime.askTrack('TRK-8', 'svc-beta 最近有重启吗？', { mode: 'auto' })
+    assert.equal(askRes.dispatched, true)
+    assert.deepEqual(askRes.dispatchedRepos, ['svc-beta'])
+    assert.equal(followedUp.length, 1)
+    assert.equal(followedUp[0].id, 's_b')
+    assert.equal(steered.length, 0)
+    const trkAfter = runtime.store.getTrack('TRK-8')
+    assert.equal(trkAfter.pendingFollowUpReport, true)
+    assert.ok(trkAfter.followUps.length === 1)
+    assert.equal(askRes.qaHistory.at(-1).kind, 'dispatch')
+
+    // Now regenerate summary -> clears pendingFollowUpReport and appends kind:'result' turn.
+    llmMode = 'summary'
+    const sumRes = await runtime.generateTrackSummary('TRK-8', true)
+    assert.equal(runtime.store.getTrack('TRK-8').pendingFollowUpReport, false)
+    const lastTurn = sumRes.qaHistory.at(-1)
+    assert.equal(lastTurn.kind, 'result')
+    assert.ok(lastTurn.content.includes('svc-beta 最近 24h 无重启'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('askSession with mode dispatch wakes idle standalone session via submitRequest instead of raw steer', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ask-sess-'))
+  try {
+    const host = createFakeHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, maxConcurrentWorkers: 2 })
+    runtime.start()
+    runtime.store.upsertWorkspace({
+      id: 'ws_solo', name: 'solo-repo', cwd: dir, description: '', tags: [],
+      defaultOrchestrator: false, maxConcurrency: 2, createdAt: 1, updatedAt: 1,
+    })
+    runtime.store.upsertSession({
+      id: 'sess_solo', ticketKey: 'T-50', workspaceId: 'ws_solo',
+      title: 'Solo check', state: 'idle', awaitingReview: true, orchestratorEnabled: false,
+      lastSummary: 'initial ok', turns: 2, inputTokens: 0, outputTokens: 0,
+      pendingQuestionCount: 0, holdsSlot: false, createdAt: 1, updatedAt: 1,
+    })
+
+    const res = await runtime.askSession('sess_solo', '再确认一下错误日志', { mode: 'dispatch' })
+    assert.equal(res.dispatched, true)
+    assert.equal(host.calls.steered.length, 0)
+    assert.equal(host.calls.followedUp.length, 1)
+    assert.equal(host.calls.followedUp[0].id, 'sess_solo')
+    const sess = runtime.store.getSession('sess_solo')
+    assert.equal(sess.state, 'starting')
+    assert.equal(sess.holdsSlot, true)
+    assert.equal(sess.awaitingReview, false)
+    assert.equal(res.qaHistory.at(-1).kind, 'dispatch')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

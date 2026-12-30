@@ -743,6 +743,47 @@ function buildDeterministicQaFallback(params: {
   return lines.join('\n')
 }
 
+export function parseQaActionDirective(raw: string): {
+  text: string
+  dispatch?: { targetRepos: string[]; mandate: string }
+} {
+  const input = String(raw ?? '')
+  const re = /<!--\s*SUPERAGENT_ACTION\s*:\s*(\{[\s\S]*?\})\s*-->/gi
+  let dispatch: { targetRepos: string[]; mandate: string } | undefined
+  let match: RegExpExecArray | null
+  while ((match = re.exec(input)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1]) as {
+        action?: unknown
+        targetRepos?: unknown
+        mandate?: unknown
+      }
+      if (parsed && parsed.action === 'dispatch') {
+        const mandate = typeof parsed.mandate === 'string' ? parsed.mandate.trim() : ''
+        const targetRepos = Array.isArray(parsed.targetRepos)
+          ? parsed.targetRepos.filter((r): r is string => typeof r === 'string' && r.trim().length > 0).map(r => r.trim())
+          : []
+        if (mandate) {
+          dispatch = { targetRepos, mandate }
+        }
+      }
+    } catch {
+      // Ignore malformed directive JSON and still strip the tag.
+    }
+  }
+  const text = input.replace(re, '').trim()
+  return dispatch ? { text, dispatch } : { text }
+}
+
+export function extractSummaryLead(markdown: string, maxChars = 600): string {
+  const raw = String(markdown ?? '').replace(/\r\n/g, '\n').trim()
+  if (!raw) return ''
+  const secMatch = raw.match(/(?:^|\n)##\s+总结\s*\n([\s\S]*?)(?=\n##\s+|$)/)
+  const body = (secMatch?.[1] ?? raw).trim()
+  if (body.length <= maxChars) return body
+  return `${body.slice(0, maxChars).trim()}…`
+}
+
 export async function answerIssueQuestionWithLlm(params: {
   issueKey: string
   title: string
@@ -751,9 +792,26 @@ export async function answerIssueQuestionWithLlm(params: {
   items: TrackSubReportInput[]
   history: IssueQaTurn[]
   question: string
+  allowDispatch?: boolean
+  availableRepos?: string[]
   callLlm: (prompt: string, systemPrompt?: string) => Promise<{ text: string; model: string } | undefined>
-}): Promise<{ answer: string; model: string }> {
-  const { issueKey, title, requirement, summaryMarkdown, items, history, question, callLlm } = params
+}): Promise<{
+  answer: string
+  model: string
+  dispatch?: { targetRepos: string[]; mandate: string }
+}> {
+  const {
+    issueKey,
+    title,
+    requirement,
+    summaryMarkdown,
+    items,
+    history,
+    question,
+    allowDispatch = true,
+    availableRepos,
+    callLlm,
+  } = params
   const skillRules = loadTalkLikeHumanSkill()
   const subContext = items.map((it) => {
     const proofLink = it.acceptance.proof ? `[查看 Proof](proof://${it.session.id})` : '无'
@@ -774,6 +832,20 @@ export async function answerIssueQuestionWithLlm(params: {
   }).join('\n\n---\n\n')
 
   const recentHistory = history.slice(-6).map(t => `${t.role === 'user' ? '用户' : '助手'}: ${redactMarkdownSecrets(t.content, 600)}`).join('\n\n')
+  const repoList = (availableRepos && availableRepos.length > 0 ? availableRepos : items.map(it => it.repo))
+    .map(r => r.trim())
+    .filter(Boolean)
+
+  const dispatchInstructions = allowDispatch
+    ? [
+      '',
+      '## 自动派单判断（重要）',
+      '- 如果现有子任务报告、总结或 Proof **已经包含**回答问题所需的证据，请直接回答，**不要**输出任何动作指令。',
+      '- 如果现有报告**没有覆盖**用户的问题，或者用户要求核查实时状态、检查代码、修复问题、补充 Proof，请先用 1～2 句简洁说明缺失什么以及正在自动派发跟进任务去核查，然后在回答**最后一行**单独输出：',
+      '  `<!--SUPERAGENT_ACTION:{"action":"dispatch","targetRepos":["repo-from-list"],"mandate":"具体要核查或解决的清晰指令"}-->`',
+      `- 可选仓库列表（targetRepos 请从中精确挑选；如果跨仓或不确定则填 []）：${repoList.length > 0 ? repoList.join(', ') : '（无）'}`,
+    ]
+    : []
 
   const prompt = [
     `你是 SuperAgent 的 Issue 验收助手。用户正在查看 ${issueKey}「${title}」，想通过提问判断是否可以关闭这个 Issue。`,
@@ -785,8 +857,11 @@ export async function answerIssueQuestionWithLlm(params: {
     '1. 第一句直接回答用户问题，给出明确结论（例如可以关闭 / 暂不建议关闭 / 报告里没覆盖）。',
     '2. 只依据下面提供的报告和 Proof 原文作答，严禁编造数据、结论或原因。报告没提到的信息直接说「现有报告里没有」。',
     '3. 引用某个子任务或 Proof 时保留可点击链接 `[T-n](session://<sessionId>)` 和 `[查看 Proof](proof://<sessionId>)`。',
-    '4. 如果发现缺证据、未决风险或未完成项，最后用一句话说明建议切换到「派回执行」补充什么。',
+    allowDispatch
+      ? '4. 如果判断需要派单核查，按下方「自动派单判断」在末尾附上一行动作指令；否则直接收尾。'
+      : '4. 如果发现缺证据、未决风险或未完成项，最后用一句话说明建议切换到「直接派单」补充什么。',
     '5. 不加开场白、客套话或装饰性 emoji。',
+    ...dispatchInstructions,
     '',
     `## 原始需求`,
     requirement || title,
@@ -811,7 +886,13 @@ export async function answerIssueQuestionWithLlm(params: {
     const res = await callLlm(prompt, systemPrompt)
     const text = res?.text?.trim()
     if (text && text.length >= 6) {
-      return { answer: redactMarkdownSecrets(text), model: res?.model || 'llm' }
+      const parsed = parseQaActionDirective(text)
+      const cleaned = parsed.text || (parsed.dispatch ? '现有报告未覆盖该问题，已自动派发子任务前往核查。' : text)
+      return {
+        answer: redactMarkdownSecrets(cleaned),
+        model: res?.model || 'llm',
+        ...(allowDispatch && parsed.dispatch ? { dispatch: parsed.dispatch } : {}),
+      }
     }
   } catch {
     // Fall through to deterministic answer.

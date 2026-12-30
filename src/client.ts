@@ -712,7 +712,7 @@ void (function dshSuperAgentClient() {
       .sa-orbit-layout { grid-template-columns: 1fr; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .sa-live-beacon::after, .sa-mini-pip, .sa-orbit-core-glow, .sa-roster-row, .sa-wave-path, .sa-serene-ring::after {
+      .sa-live-beacon::after, .sa-mini-pip, .sa-orbit-core-glow, .sa-roster-row, .sa-wave-path, .sa-serene-ring::after, .sa-issue-progress-bar, .sa-spin-dot {
         animation: none !important; transition: none !important;
       }
     }
@@ -819,7 +819,72 @@ void (function dshSuperAgentClient() {
       align-self: flex-end; max-width: 88%; font-size: 13px; color: var(--sa-fg);
     }
     .sa-qa-msg.assistant { background: var(--sa-surface); width: 100%; }
-    .sa-qa-meta { font-size: 11px; color: var(--sa-muted); margin-bottom: 5px; display: flex; align-items: center; gap: 6px; }
+    .sa-qa-msg.dispatch { background: var(--sa-warn-soft); border-color: var(--sa-warn-border); }
+    .sa-qa-msg.result { background: var(--sa-ok-bg); border-color: var(--sa-ok-border); }
+    .sa-qa-user-meta {
+      font-size: 11px; color: var(--sa-muted); margin-bottom: 4px;
+      display: flex; align-items: center; justify-content: flex-end; gap: 6px;
+    }
+    .sa-qa-meta { font-size: 11px; color: var(--sa-muted); margin-bottom: 5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .sa-level-bar {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      padding: 7px 12px; border-radius: 10px;
+      border: 1px solid var(--sa-border-l4); background: var(--sa-surface-2);
+      font-size: 12px; color: var(--sa-fg-2);
+    }
+    .sa-level-crumb {
+      border: 0; background: transparent; padding: 0; cursor: pointer;
+      color: var(--sa-accent); font-size: 12px; font-weight: 500;
+    }
+    .sa-level-crumb:hover { text-decoration: underline; }
+    .sa-level-badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+      letter-spacing: 0.02em; white-space: nowrap;
+    }
+    .sa-level-badge.issue {
+      background: var(--sa-accent-soft); color: var(--sa-accent); border: 1px solid var(--sa-border);
+    }
+    .sa-level-badge.task {
+      background: var(--sa-warn-soft); color: var(--sa-warn-fg); border: 1px solid var(--sa-warn-border);
+    }
+    .sa-issue-sub-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 9px 12px; border-radius: 10px;
+      border: 1px solid var(--sa-warn-border); background: var(--sa-warn-soft);
+      font-size: 12.5px; color: var(--sa-warn-fg);
+    }
+    @keyframes saProgressSweep {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(300%); }
+    }
+    @keyframes saSpin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    .sa-issue-progress {
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 11px 13px; border-radius: 10px;
+      border: 1px solid var(--sa-border); background: var(--sa-accent-soft);
+    }
+    .sa-issue-progress-head {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      font-size: 12.5px; color: var(--sa-fg);
+    }
+    .sa-spin-dot {
+      width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+      border: 2px solid var(--sa-border); border-top-color: var(--sa-accent);
+      animation: saSpin 0.85s linear infinite;
+    }
+    .sa-issue-progress-track {
+      position: relative; height: 4px; width: 100%; border-radius: 999px;
+      overflow: hidden; background: var(--sa-surface);
+    }
+    .sa-issue-progress-bar {
+      position: absolute; inset: 0 auto 0 0; width: 38%; border-radius: 999px;
+      background: linear-gradient(90deg, transparent, var(--sa-accent), transparent);
+      animation: saProgressSweep 1.35s ease-in-out infinite;
+    }
     .sa-qa-chips { display: flex; flex-wrap: wrap; gap: 6px; }
     .sa-qa-chip {
       font-size: 11px; padding: 2px 8px; border-radius: 999px;
@@ -1090,6 +1155,17 @@ void (function dshSuperAgentClient() {
     if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`
     if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`
     return `${Math.floor(diff / 86400)} 天前`
+  }
+
+  function fmtClock(ts?: number): string {
+    if (!ts) return ''
+    try {
+      const d = new Date(ts)
+      const pad = (n: number) => String(n).padStart(2, '0')
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+    } catch {
+      return ''
+    }
   }
 
   function fmtTokens(n: number): string {
@@ -1414,7 +1490,7 @@ void (function dshSuperAgentClient() {
             let flashCleared = false
 
             if (!fg && !hId && !prefersReduced) {
-              globalSweepAngleRef.current = (globalSweepAngleRef.current + 0.22 * dt) % (Math.PI * 2)
+              globalSweepAngleRef.current = (globalSweepAngleRef.current + 0.38 * dt) % (Math.PI * 2)
             }
             const dashOff = (-((now / 45) % 12)).toFixed(1)
 
@@ -1471,7 +1547,36 @@ void (function dshSuperAgentClient() {
                 return `<circle cx="${ORBIT_CX}" cy="${ORBIT_CY}" r="${r.toFixed(1)}" fill="none" stroke="var(--sa-route)" stroke-width="1.6" opacity="${((1 - u) * 0.55).toFixed(2)}"></circle>`
               }).join('')
             }
-            if (constEl) constEl.innerHTML = ''
+            if (constEl) {
+              if (!prefersReduced) {
+                const movingStages = new Set<string>()
+                if (!fg) {
+                  for (const g of gList) {
+                    if ((g.activeCount || 0) === 0 || g.errorCount > 0 || g.askCount > 0) continue
+                    for (const t of g.tasks ?? []) {
+                      if (t.stage === 'routing' || t.stage === 'planning' || t.stage === 'executing' || t.stage === 'review') {
+                        movingStages.add(t.stage)
+                      }
+                    }
+                  }
+                } else {
+                  for (const t of tList) {
+                    if (t.stage === 'routing' || t.stage === 'planning' || t.stage === 'executing' || t.stage === 'review') {
+                      movingStages.add(t.stage)
+                    }
+                  }
+                }
+                const ringHtml = [...movingStages].map((st, idx) => {
+                  const meta = ORBIT_STAGE_META[st]
+                  if (!meta || meta.radius === null) return ''
+                  const ringAngle = ((now / 1000) * (meta.vel * 1.15) + idx * 1.4) % (Math.PI * 2)
+                  return `<path d="${describeOrbitArc(ORBIT_CX, ORBIT_CY, meta.radius, ringAngle - 0.95, ringAngle)}" fill="none" stroke="${meta.color}" stroke-width="2.0" stroke-linecap="round" opacity="0.34" pointer-events="none"></path>`
+                }).join('')
+                constEl.innerHTML = ringHtml
+              } else {
+                constEl.innerHTML = ''
+              }
+            }
 
             let tetherHtml = ''
             let satHtml = ''
@@ -1536,7 +1641,7 @@ void (function dshSuperAgentClient() {
                   const cDim = Boolean((hId && hId !== g.id) || (lf && lf !== c.stage))
                   if (!isPausedState && c.stage !== 'done' && c.stage !== 'ask' && c.stage !== 'error' && !prefersReduced) {
                     const cMeta = ORBIT_STAGE_META[c.stage] ?? ORBIT_STAGE_META.executing
-                    tetherHtml += `<path d="${describeOrbitArc(ORBIT_CX, ORBIT_CY, rAvg, spokeAngle - 0.34, spokeAngle)}" fill="none" stroke="${cMeta.color}" stroke-width="${isHot ? 2.8 : 2.1}" stroke-linecap="round" opacity="${cDim ? '0.08' : (isHot ? '0.52' : '0.32')}" pointer-events="none"></path>`
+                    tetherHtml += `<path d="${describeOrbitArc(ORBIT_CX, ORBIT_CY, rAvg, spokeAngle - 0.55, spokeAngle)}" fill="none" stroke="${cMeta.color}" stroke-width="${isHot ? 2.8 : 2.1}" stroke-linecap="round" opacity="${cDim ? '0.08' : (isHot ? '0.62' : '0.42')}" pointer-events="none"></path>`
                   }
                   satHtml += renderBead(bx, by, c.stage, c.count, isHot, cDim, c.isFlashing, c.localSpin, c.maxOp, now, `data-spoke="${g.id}"`)
                 }
@@ -1882,9 +1987,10 @@ void (function dshSuperAgentClient() {
         const [proofViewer, setProofViewer] = useState(null as any)
         const [expandedSubIds, setExpandedSubIds] = useState({} as Record<string, boolean>)
         const [issueInputText, setIssueInputText] = useState('')
-        const [issueInputMode, setIssueInputMode] = useState('ask') // ask | dispatch
+        const [issueInputMode, setIssueInputMode] = useState('auto') // auto | ask_only | dispatch
         const [issueAsking, setIssueAsking] = useState(false)
         const [issueQaTurns, setIssueQaTurns] = useState([] as any[])
+        const prevIssueBusyRef = useRef({ key: '', busy: 0, ts: 0 })
         const [liveCollapsed, setLiveCollapsed] = useState(() => {
           try {
             return (globalThis as any).localStorage?.getItem?.('dsh-superagent-orbit-collapsed') === '1'
@@ -2224,6 +2330,36 @@ void (function dshSuperAgentClient() {
         const paused = Boolean(snap?.runtime?.paused)
         const activeSlots = snap?.activeSlots ?? 0
         const maxSlots = snap?.maxSlots ?? settings.maxConcurrentWorkers ?? 10
+
+        // Auto-refresh Issue report & QA timeline when linked follow-up tasks or summary finish.
+        useEffect(() => {
+          if (selectedTrackId) {
+            const tr = tracks.find((t: any) => t.id === selectedTrackId)
+            const linked = sessions.filter((x: any) => x.trackId === selectedTrackId || (tr?.sessionIds ?? []).includes(x.id))
+            const activeSessCount = linked.filter((x: any) => x.state === 'running' || x.state === 'starting' || x.state === 'queued' || x.state === 'pending').length
+            const activeReqCount = requests.filter((r: any) => r.trackId === selectedTrackId && !r.attachedSessionId && (r.state === 'routing' || r.state === 'queued')).length
+            const curBusy = activeSessCount + activeReqCount + (tr?.summaryGenerating ? 1 : 0)
+            const curTs = Number(tr?.summaryUpdatedAt || 0)
+            const key = `trk:${selectedTrackId}`
+            const prev = prevIssueBusyRef.current
+            if (prev.key === key && ((prev.busy > 0 && curBusy === 0) || (curTs > prev.ts))) {
+              void loadTrackReport(selectedTrackId, false)
+            }
+            prevIssueBusyRef.current = { key, busy: curBusy, ts: curTs }
+          } else if (selectedSessionId) {
+            const s = sessions.find((x: any) => x.id === selectedSessionId)
+            if (s && !s.trackId) {
+              const curBusy = (s.state === 'running' || s.state === 'starting' || s.state === 'queued' || s.state === 'pending') ? 1 : 0
+              const curTs = Number(s.updatedAt || 0)
+              const key = `sess:${selectedSessionId}`
+              const prev = prevIssueBusyRef.current
+              if (prev.key === key && prev.busy > 0 && curBusy === 0) {
+                void loadSessionReport(selectedSessionId)
+              }
+              prevIssueBusyRef.current = { key, busy: curBusy, ts: curTs }
+            }
+          }
+        }, [selectedTrackId, selectedSessionId, tracks, sessions, requests, loadTrackReport, loadSessionReport])
 
         const openQuestions = questions.filter((q: any) => q.state === 'queued' || q.state === 'triaging' || q.state === 'pending_human')
         const clarifyReqs = requests.filter((r: any) => r.state === 'clarifying')
@@ -3321,9 +3457,13 @@ void (function dshSuperAgentClient() {
           )
         }
 
-        const handleIssueAsk = async (questionOverride?: string) => {
+        const handleIssueAsk = async (
+          questionOverride?: string,
+          modeOverride?: 'auto' | 'ask_only' | 'dispatch',
+        ) => {
           const q = (questionOverride ?? issueInputText).trim()
           if (!q || issueAsking) return
+          const activeMode = (modeOverride ?? issueInputMode) as 'auto' | 'ask_only' | 'dispatch'
           const isTrack = Boolean(selectedTrackId)
           setIssueInputText('')
           setIssueAsking(true)
@@ -3331,12 +3471,24 @@ void (function dshSuperAgentClient() {
           setIssueQaTurns((prev: any[]) => [...prev, optimisticUser])
           try {
             const res = isTrack
-              ? await callRpc(connection, 'track/ask', { trackId: selectedTrackId, question: q })
-              : await callRpc(connection, 'session/ask', { sessionId: selectedSessionId, question: q })
+              ? await callRpc(connection, 'track/ask', { trackId: selectedTrackId, question: q, mode: activeMode })
+              : await callRpc(connection, 'session/ask', { sessionId: selectedSessionId, question: q, mode: activeMode })
+            if (res?.snapshot) applySnapshot(res.snapshot)
             if (Array.isArray(res?.qaHistory)) {
               setIssueQaTurns(res.qaHistory)
             } else if (res?.answer) {
-              setIssueQaTurns((prev: any[]) => [...prev, { id: `tmp_a_${Date.now()}`, role: 'assistant', content: res.answer, model: res.model, createdAt: Date.now() }])
+              setIssueQaTurns((prev: any[]) => [...prev, {
+                id: `tmp_a_${Date.now()}`,
+                role: 'assistant',
+                kind: res?.dispatched ? 'dispatch' : 'qa',
+                content: res.answer,
+                model: res.model,
+                dispatchedRepos: res.dispatchedRepos,
+                createdAt: Date.now(),
+              }])
+            }
+            if (res?.dispatched) {
+              showToast('已自动派发跟进任务，完成后将回到「需要你处理」')
             }
           } catch (err) {
             showToast(err instanceof Error ? err.message : String(err))
@@ -3345,53 +3497,59 @@ void (function dshSuperAgentClient() {
           }
         }
 
-        const handleIssueDispatch = async () => {
-          const text = issueInputText.trim()
-          if (!text || issueAsking) return
-          if (selectedTrackId) {
-            const res = await runRpc('submit', { text, targetTrackId: selectedTrackId }, `已附着到 ${selectedTrackId} 并派回执行`)
-            if (res) setIssueInputText('')
-          } else if (selectedSessionId) {
-            const res = await runRpc('session/steer', { sessionId: selectedSessionId, message: text }, '已发送给 Worker 执行')
-            if (res) setIssueInputText('')
-          }
-        }
-
-        const renderQaSection = (subReports: any[] = []) => {
-          if (issueQaTurns.length === 0 && !issueAsking) return null
+        const renderQaSection = (
+          subReports: any[] = [],
+          liveCtx?: { activeSessions?: any[]; activeRequests?: any[]; summaryGenerating?: boolean },
+        ) => {
+          const activeSessions = liveCtx?.activeSessions ?? []
+          const activeRequests = liveCtx?.activeRequests ?? []
+          const summaryGenerating = Boolean(liveCtx?.summaryGenerating)
+          const showProgress = issueAsking || summaryGenerating || activeSessions.length > 0 || activeRequests.length > 0
           let lastUserQ = ''
           return h('div', { className: 'sa-section', style: { gap: 8 } },
             h('div', { className: 'sa-section-head' },
-              h('h3', { className: 'sa-section-title' }, '验收问答（辅助判断是否关闭 Issue）'),
+              h('h3', { className: 'sa-section-title' }, 'Issue 对话与验收记录'),
+              h('span', { className: 'sa-section-sub' }, showProgress ? '正在处理中…' : (issueQaTurns.length > 0 ? `共 ${issueQaTurns.length} 条记录` : '智能问答 / 自动派单')),
             ),
             h('div', { className: 'sa-qa-thread' },
+              issueQaTurns.length === 0 && !showProgress
+                ? h('div', { className: 'sa-quiet' }, '可以直接在下方提问核对报告；如果现有报告没覆盖，SuperAgent 会自动派发子任务去核查，并在完成后回传结论。')
+                : null,
               ...issueQaTurns.map((turn: any) => {
                 if (turn.role === 'user') {
                   lastUserQ = String(turn.content ?? '')
-                  return h('div', { key: turn.id, className: 'sa-qa-msg user' }, turn.content)
+                  return h('div', { key: turn.id, className: 'sa-qa-msg user' },
+                    h('div', { className: 'sa-qa-user-meta' },
+                      h('strong', { style: { color: 'var(--sa-fg-2)' } }, '你'),
+                      turn.createdAt ? h('span', { className: 'sa-mono' }, fmtClock(turn.createdAt)) : null,
+                    ),
+                    h('div', null, turn.content),
+                  )
                 }
                 const userQ = lastUserQ
-                const mandate = `请继续解决以下追问并更新最终结果：\n问题：${userQ || '（见追问记录）'}\n核查背景：${String(turn.content ?? '').slice(0, 260)}`
-                return h('div', { key: turn.id, className: 'sa-qa-msg assistant' },
+                const kind = turn.kind || 'qa'
+                const msgCls = kind === 'dispatch' ? 'dispatch' : (kind === 'result' ? 'result' : '')
+                const mandate = `请继续核查并解决以下追问，完成后更新最终报告：\n问题：${userQ || '（见追问记录）'}\n核查背景：${String(turn.content ?? '').slice(0, 260)}`
+                return h('div', { key: turn.id, className: `sa-qa-msg assistant ${msgCls}` },
                   h('div', { className: 'sa-qa-meta' },
                     h('strong', null, 'SuperAgent'),
-                    turn.model ? h('span', { className: 'sa-tag mono' }, turn.model) : null,
+                    kind === 'dispatch'
+                      ? h('span', { className: 'sa-tag warn' }, '自动派单核查')
+                      : (kind === 'result'
+                        ? h('span', { className: 'sa-tag ok' }, '核查完成回传')
+                        : (turn.model ? h('span', { className: 'sa-tag mono' }, turn.model) : null)),
+                    ...(Array.isArray(turn.dispatchedRepos) && turn.dispatchedRepos.length > 0
+                      ? turn.dispatchedRepos.map((repoName: string) => h('span', { key: repoName, className: 'sa-tag mono accent' }, repoName.split('/').pop() || repoName))
+                      : []),
+                    turn.createdAt ? h('span', { className: 'sa-mono' }, fmtClock(turn.createdAt)) : null,
                     turn.createdAt ? h('span', null, fmtTime(turn.createdAt)) : null,
-                    h('button', {
+                    kind !== 'dispatch' && kind !== 'result' ? h('button', {
                       type: 'button',
                       className: 'sa-btn sa-btn-sm',
                       style: { marginLeft: 'auto', height: 22, padding: '0 8px', fontSize: 11 },
-                      disabled: busy,
-                      onClick: async () => {
-                        if (selectedTrackId) {
-                          const res = await runRpc('submit', { text: mandate, targetTrackId: selectedTrackId }, `已打回 ${selectedTrackId} 继续解决`)
-                          if (res) setTab('overview')
-                        } else if (selectedSessionId) {
-                          const res = await runRpc('session/steer', { sessionId: selectedSessionId, message: mandate }, '已打回 Worker 继续解决')
-                          if (res) setTab('overview')
-                        }
-                      },
-                    }, '↩ 打回继续解决'),
+                      disabled: busy || issueAsking,
+                      onClick: () => void handleIssueAsk(mandate, 'dispatch'),
+                    }, '↩ 派子任务核查') : null,
                   ),
                   renderMarkdown(h, turn.content, {
                     onOpenProof: (sid) => {
@@ -3408,8 +3566,28 @@ void (function dshSuperAgentClient() {
                   }),
                 )
               }),
-              issueAsking ? h('div', { className: 'sa-qa-msg assistant' },
-                h('div', { className: 'sa-section-sub' }, '正在对照全部报告与 Proof 生成说人话回答…'),
+              showProgress ? h('div', { className: 'sa-issue-progress' },
+                h('div', { className: 'sa-issue-progress-head' },
+                  h('span', { className: 'sa-spin-dot' }),
+                  h('strong', null,
+                    activeSessions.length > 0
+                      ? `跟进子任务执行中（${activeSessions.length}）`
+                      : (activeRequests.length > 0
+                        ? `正在路由跟进任务（${activeRequests.length}）`
+                        : (summaryGenerating ? '正在重新汇总综合验收报告…' : '正在对照全部报告与 Proof 思考判断…')),
+                  ),
+                  h('span', { className: 'sa-section-sub', style: { marginLeft: 'auto', fontSize: 11 } },
+                    issueAsking ? '判断是否需要自动派单…' : '完成后将自动在下方回传结果，并重新推回「需要你处理」',
+                  ),
+                ),
+                h('div', { className: 'sa-issue-progress-track' }, h('div', { className: 'sa-issue-progress-bar' })),
+                activeSessions.length > 0 || activeRequests.length > 0 ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+                  ...activeRequests.map((r: any) => h('span', { key: r.id, className: 'sa-tag mono accent' }, `[路由] ${String(r.text || '').slice(0, 24)}`)),
+                  ...activeSessions.map((s: any) => {
+                    const stLabel = s.state === 'pending' ? 'ASK' : (s.state === 'queued' ? '排队' : (/plan|规划/i.test(String(s.phase || '')) ? '规划' : '执行'))
+                    return h('span', { key: s.id, className: 'sa-tag mono' }, `[${stLabel}] ${s.ticketKey} · ${s.turns || 0} 步 · ${s.toolCalls || 0} tools · ${fmtElapsed(s.startedAt || s.createdAt)}`)
+                  }),
+                ) : null,
               ) : null,
             ),
           )
@@ -3420,7 +3598,7 @@ void (function dshSuperAgentClient() {
           const activeTrack = isTrack ? tracks.find((t: any) => t.id === selectedTrackId) : null
           const activeSess = !isTrack ? sessions.find((s: any) => s.id === selectedSessionId) : null
           const targetKey = activeTrack ? activeTrack.id : (activeSess?.ticketKey ?? '')
-          const starterChips = ['现在可以关闭 Issue 吗？', '有没有风险或未完成项？', '为什么缺 Proof？']
+          const starterChips = ['现在可以关闭 Issue 吗？', '有没有风险或未完成项？', '再核查一下最新状态']
           return h('div', { className: 'sa-composer-dock' },
             h('div', { className: 'sa-composer-card' },
               h('div', { className: 'sa-composer-top' },
@@ -3428,17 +3606,22 @@ void (function dshSuperAgentClient() {
                   h('div', { className: 'sa-mode-seg' },
                     h('button', {
                       type: 'button',
-                      className: `sa-mode-btn ${issueInputMode === 'ask' ? 'active' : ''}`,
-                      onClick: () => setIssueInputMode('ask'),
-                    }, '追问报告'),
+                      className: `sa-mode-btn ${issueInputMode === 'auto' ? 'active' : ''}`,
+                      onClick: () => setIssueInputMode('auto'),
+                    }, '智能对话'),
+                    h('button', {
+                      type: 'button',
+                      className: `sa-mode-btn ${issueInputMode === 'ask_only' ? 'active' : ''}`,
+                      onClick: () => setIssueInputMode('ask_only'),
+                    }, '仅问报告'),
                     h('button', {
                       type: 'button',
                       className: `sa-mode-btn ${issueInputMode === 'dispatch' ? 'active' : ''}`,
                       onClick: () => setIssueInputMode('dispatch'),
-                    }, '派回执行'),
+                    }, '直接派单'),
                   ),
                   targetKey ? h('span', { className: 'sa-tag mono accent' }, `#${targetKey}`) : null,
-                  issueInputMode === 'ask' ? h('div', { className: 'sa-qa-chips' },
+                  issueInputMode !== 'dispatch' ? h('div', { className: 'sa-qa-chips' },
                     ...starterChips.map((chip) => h('button', {
                       key: chip, type: 'button', className: 'sa-qa-chip',
                       disabled: issueAsking,
@@ -3452,21 +3635,24 @@ void (function dshSuperAgentClient() {
                 rows: 2,
                 value: issueInputText,
                 disabled: issueAsking,
-                placeholder: issueInputMode === 'ask'
-                  ? `就 #${targetKey} 的报告与 Proof 提问（不唤醒 Worker，Enter 发送）…`
-                  : `向 #${targetKey} 追加修改或补证指令（附着到此 Issue 派回执行，Enter 发送）…`,
+                placeholder: issueInputMode === 'auto'
+                  ? `就 #${targetKey} 提问或提出新需求（报告已覆盖则直接答，否则自动派子任务核查，Enter 发送）…`
+                  : (issueInputMode === 'ask_only'
+                    ? `仅基于 #${targetKey} 现有报告与 Proof 提问（不派单，Enter 发送）…`
+                    : `向 #${targetKey} 直接派发跟进或补证任务（完成后自动汇总回总报告，Enter 发送）…`),
                 onChange: (e: any) => setIssueInputText(e.target.value),
                 onKeyDown: (e: any) => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
                     e.preventDefault()
-                    if (issueInputMode === 'ask') void handleIssueAsk()
-                    else void handleIssueDispatch()
+                    void handleIssueAsk()
                   }
                 },
               }),
               h('div', { className: 'sa-composer-foot' },
                 h('span', { className: 'sa-section-sub', style: { fontSize: 11.5 } },
-                  issueInputMode === 'ask' ? '基于完整报告与 Proof 回答 · talk-like-human' : '将附着到当前 Issue 派回执行，完成后自动汇总回总报告',
+                  issueInputMode === 'auto'
+                    ? '智能对话：报告已覆盖直接回答，未覆盖自动派子任务并在完成后回到「需要你处理」'
+                    : (issueInputMode === 'ask_only' ? '仅基于完整报告与 Proof 回答 · talk-like-human' : '直接派发跟进子任务，完成后自动汇总回总报告'),
                 ),
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
                   h('button', {
@@ -3484,11 +3670,8 @@ void (function dshSuperAgentClient() {
                   h('button', {
                     type: 'button', className: 'sa-send-btn',
                     disabled: issueAsking || busy || !issueInputText.trim(),
-                    onClick: () => {
-                      if (issueInputMode === 'ask') void handleIssueAsk()
-                      else void handleIssueDispatch()
-                    },
-                  }, issueInputMode === 'ask' ? (issueAsking ? '思考中…' : '提问') : '派回执行'),
+                    onClick: () => void handleIssueAsk(),
+                  }, issueAsking ? '处理中…' : (issueInputMode === 'dispatch' ? '派单核查' : '发送')),
                 ),
               ),
             ),
@@ -3501,15 +3684,32 @@ void (function dshSuperAgentClient() {
             if (track) {
               const rep = trackReportState?.trackId === selectedTrackId ? trackReportState : null
               const subReports = rep?.subReports ?? []
+              const linkedSess = sessions.filter((x: any) => x.trackId === track.id || (track.sessionIds ?? []).includes(x.id))
+              const activeTrackSessions = linkedSess.filter((x: any) => x.state === 'running' || x.state === 'starting' || x.state === 'queued' || x.state === 'pending')
+              const activeTrackRequests = requests.filter((r: any) => r.trackId === track.id && !r.attachedSessionId && (r.state === 'routing' || r.state === 'queued'))
+              const issuePill = activeTrackSessions.length > 0 || activeTrackRequests.length > 0
+                ? `执行中 ${activeTrackSessions.length + activeTrackRequests.length}`
+                : (track.state === 'done' ? '已关闭' : '待验收')
               const tVerdict = track.summaryVerdict
               const tLabel = tVerdict === 'pass'
                 ? '已自证 PASS'
                 : (tVerdict === 'fail' ? '门禁未通过' : (tVerdict === 'missing' ? '缺少 Proof' : (tVerdict === 'attention' ? '有关注项' : '待验收')))
               return h('div', { className: 'sa-section', style: { gap: 16 } },
-                h('button', {
-                  type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', style: { width: 'fit-content' },
-                  onClick: () => { setSelectedTrackId(''); setSelectedTrackContent(null); setProofViewer(null) },
-                }, '← 返回执行列表'),
+                h('div', { className: 'sa-level-bar' },
+                  h('button', {
+                    type: 'button', className: 'sa-level-crumb',
+                    onClick: () => { setSelectedTrackId(''); setSelectedTrackContent(null); setProofViewer(null); setTab('overview') },
+                  }, '概览'),
+                  h('span', { style: { opacity: 0.45 } }, '/'),
+                  h('span', { className: 'sa-level-badge issue' }, 'ISSUE · 主验收台'),
+                  h('span', { className: 'sa-row-key' }, `#${track.id}`),
+                  h('span', { className: `sa-tag ${activeTrackSessions.length > 0 ? 'accent' : (track.state === 'done' ? 'ok' : 'warn')}` }, issuePill),
+                  h('button', {
+                    type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                    style: { marginLeft: 'auto', height: 22, padding: '0 8px', fontSize: 11 },
+                    onClick: () => { setSelectedTrackId(''); setSelectedTrackContent(null); setProofViewer(null) },
+                  }, '← 执行列表'),
+                ),
                 h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' } },
                   h('div', { className: 'sa-row-body' },
                     h('div', { className: 'sa-row-title-line' },
@@ -3575,6 +3775,11 @@ void (function dshSuperAgentClient() {
                   ),
                 ),
                 selectedTrackContent?.track?.id === track.id ? h('pre', { className: 'sa-pre' }, selectedTrackContent.content) : null,
+                renderQaSection(subReports, {
+                  activeSessions: activeTrackSessions,
+                  activeRequests: activeTrackRequests,
+                  summaryGenerating: Boolean(track.summaryGenerating),
+                }),
                 h('div', { className: 'sa-section', style: { gap: 8 } },
                   h('div', { className: 'sa-section-head' },
                     h('h3', { className: 'sa-section-title' }, `各子任务完整报告（${subReports.length}）`),
@@ -3621,7 +3826,6 @@ void (function dshSuperAgentClient() {
                     )
                   }),
                 ),
-                renderQaSection(subReports),
               )
             }
           }
@@ -3630,14 +3834,40 @@ void (function dshSuperAgentClient() {
             const s = sessions.find((x: any) => x.id === selectedSessionId)
             if (s) {
               const track = s.trackId ? tracks.find((t: any) => t.id === s.trackId) : null
+              const isChildTask = Boolean(s.trackId)
               const sRep = sessionReportState?.sessionId === s.id ? sessionReportState : null
               const activeAcc = sRep?.acceptance ?? s.acceptance
               const activeMd = sRep?.markdown || s.lastSummary || ''
+              const isSoloBusy = !isChildTask && (s.state === 'running' || s.state === 'starting' || s.state === 'queued' || s.state === 'pending')
               return h('div', { className: 'sa-section', style: { gap: 16 } },
-                h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
-                  h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => { setSelectedSessionId(''); setSelectedTrackContent(null); setProofViewer(null) } }, '← 返回执行列表'),
-                  track ? h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => { setSelectedTrackId(track.id); setSelectedSessionId(''); setProofViewer(null) } }, `← 查看 ${track.id} 总报告`) : null,
+                h('div', { className: 'sa-level-bar' },
+                  h('button', {
+                    type: 'button', className: 'sa-level-crumb',
+                    onClick: () => { setSelectedSessionId(''); setSelectedTrackContent(null); setProofViewer(null); setTab('overview') },
+                  }, '概览'),
+                  h('span', { style: { opacity: 0.45 } }, '/'),
+                  isChildTask
+                    ? h('button', {
+                      type: 'button', className: 'sa-level-crumb',
+                      onClick: () => { setSelectedTrackId(s.trackId); setSelectedSessionId(''); setProofViewer(null) },
+                    }, `Issue #${s.trackId}`)
+                    : null,
+                  isChildTask ? h('span', { style: { opacity: 0.45 } }, '/') : null,
+                  h('span', { className: `sa-level-badge ${isChildTask ? 'task' : 'issue'}` }, isChildTask ? '子任务 · 证据钻取' : 'ISSUE · 主验收台'),
+                  h('span', { className: 'sa-row-key' }, `#${s.ticketKey}`),
+                  h('button', {
+                    type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                    style: { marginLeft: 'auto', height: 22, padding: '0 8px', fontSize: 11 },
+                    onClick: () => { setSelectedSessionId(''); setSelectedTrackContent(null); setProofViewer(null) },
+                  }, '← 执行列表'),
                 ),
+                isChildTask ? h('div', { className: 'sa-issue-sub-banner' },
+                  h('span', null, `当前在子任务详情（归属 Issue #${s.trackId}），仅用于查阅该仓报告与 Proof。追问或派单请返回 Issue 验收台。`),
+                  h('button', {
+                    type: 'button', className: 'sa-btn sa-btn-sm',
+                    onClick: () => { setSelectedTrackId(s.trackId); setSelectedSessionId(''); setProofViewer(null) },
+                  }, `← 返回 Issue #${s.trackId} 对话`),
+                ) : null,
                 h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' } },
                   h('div', { className: 'sa-row-body' },
                     h('div', { className: 'sa-row-title-line' },
@@ -3718,7 +3948,11 @@ void (function dshSuperAgentClient() {
                         : h('div', { className: 'sa-section-sub' }, '暂无完整报告输出。')),
                   ),
                 ),
-                renderQaSection([{ session: s, acceptance: activeAcc }]),
+                !isChildTask ? renderQaSection([{ session: s, acceptance: activeAcc }], {
+                  activeSessions: isSoloBusy ? [s] : [],
+                  activeRequests: [],
+                  summaryGenerating: false,
+                }) : null,
               )
             }
           }
@@ -4592,7 +4826,7 @@ void (function dshSuperAgentClient() {
 
             tab === 'overview'
               ? renderComposerDock()
-              : (tab === 'execution' && (selectedTrackId || selectedSessionId) ? renderIssueComposerDock() : null),
+              : (tab === 'execution' && (selectedTrackId || (selectedSessionId && !sessions.find((x: any) => x.id === selectedSessionId)?.trackId)) ? renderIssueComposerDock() : null),
 
             tab === 'settings' && settingsDirty ? h('div', { className: 'sa-savebar' },
               h('span', { className: 'sa-dot inline warn' }),

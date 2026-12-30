@@ -50,6 +50,7 @@ import {
   answerIssueQuestionWithLlm,
   appendQaTurns,
   evaluateSessionAcceptance,
+  extractSummaryLead,
   getAllowedProofDirsForSession,
   getSessionQaPath,
   getTrackQaPath,
@@ -974,6 +975,9 @@ export class SuperAgentRuntime {
           return card
         }
         if (linked.length > 1) {
+          const wantedRepos = (input.targetRepos ?? [])
+            .map(r => r.trim().toLowerCase())
+            .filter(Boolean)
           const textLower = text.toLowerCase()
           const matched = linked.filter((s) => {
             const ws = this.store.getWorkspace(s.workspaceId)
@@ -983,7 +987,14 @@ export class SuperAgentRuntime {
               ws?.name ?? '',
               s.ticketKey,
             ].map(n => (n ?? '').toLowerCase()).filter(n => n.length >= 3)
-            return names.some(n => textLower.includes(n))
+            if (wantedRepos.length > 0) {
+              const hitWanted = wantedRepos.some((wr) => {
+                const wrBase = wr.split('/').pop() ?? wr
+                return names.some(n => n === wr || n === wrBase || n.includes(wrBase) || wr.includes(n))
+              })
+              if (hitWanted) return true
+            }
+            return wantedRepos.length === 0 && names.some(n => textLower.includes(n))
           })
           if (matched.length > 0) {
             for (const s of matched) {
@@ -1524,6 +1535,7 @@ export class SuperAgentRuntime {
       { id: newId('fu'), text: trimmed, createdAt: Date.now() },
     ].slice(-15)
     track.followUps = next
+    track.pendingFollowUpReport = true
     track.state = 'active'
     track.summaryUpdatedAt = 0
     syncLocalTrackFile(track, this.store.data.sessions, { preserveState: true })
@@ -2665,7 +2677,7 @@ export class SuperAgentRuntime {
         }
       }
 
-      const qaHistory = readQaHistory(getTrackQaPath(track.trackDir))
+      let qaHistory = readQaHistory(getTrackQaPath(track.trackDir))
       const latestSubTs = linked.reduce((max, s) => Math.max(max, s.updatedAt || 0), 0)
       const hasRealLlmCache = Boolean(
         track.summaryModel
@@ -2702,6 +2714,18 @@ export class SuperAgentRuntime {
       track.summaryUpdatedAt = now
       track.summaryModel = result.model
       track.summaryVerdict = result.verdict
+      if (track.pendingFollowUpReport) {
+        track.pendingFollowUpReport = false
+        const lead = extractSummaryLead(result.markdown, 600)
+        qaHistory = appendQaTurns(getTrackQaPath(track.trackDir), [{
+          id: newId('qa'),
+          role: 'assistant',
+          kind: 'result',
+          model: result.model,
+          content: `核查与跟进已完成，综合验收总结已更新（可直接在上方查阅或关闭 Issue）：\n\n${lead}`,
+          createdAt: now,
+        }])
+      }
       syncLocalTrackFile(track, this.store.data.sessions)
       this.store.upsertTrack(track)
       this.store.save()
@@ -2727,13 +2751,46 @@ export class SuperAgentRuntime {
     return await this.generateTrackSummary(trackId, regenerate)
   }
 
-  async askTrack(trackId: string, question: string): Promise<{ answer: string; model: string; qaHistory: IssueQaTurn[] } | undefined> {
+  async askTrack(
+    trackId: string,
+    question: string,
+    opts?: { mode?: 'auto' | 'ask_only' | 'dispatch' },
+  ): Promise<{
+    answer: string
+    model: string
+    dispatched: boolean
+    dispatchedRepos?: string[]
+    requestId?: string
+    qaHistory: IssueQaTurn[]
+  } | undefined> {
     const qText = question.trim()
     if (!qText) throw new Error('question is required')
+    const mode = opts?.mode ?? 'auto'
     const rep = await this.getTrackReport(trackId, false)
     if (!rep) return undefined
     const qaFile = getTrackQaPath(rep.track.trackDir)
+    const now = Date.now()
+
+    if (mode === 'dispatch') {
+      const card = await this.submitRequest({ text: qText, targetTrackId: trackId })
+      const answer = `已将你的要求派发为跟进任务（#${trackId}），执行完成后会自动更新总结并重新推回「需要你处理」。`
+      const qaHistory = appendQaTurns(qaFile, [
+        { id: newId('qa'), role: 'user', content: qText, createdAt: now },
+        {
+          id: newId('qa'),
+          role: 'assistant',
+          kind: 'dispatch',
+          model: 'dispatch',
+          dispatchedRequestId: card.id,
+          content: answer,
+          createdAt: now + 1,
+        },
+      ])
+      return { answer, model: 'dispatch', dispatched: true, requestId: card.id, qaHistory }
+    }
+
     const history = readQaHistory(qaFile)
+    const allowDispatch = mode !== 'ask_only'
     const res = await answerIssueQuestionWithLlm({
       issueKey: rep.track.id,
       title: rep.track.title,
@@ -2742,25 +2799,89 @@ export class SuperAgentRuntime {
       items: rep.subReports,
       history,
       question: qText,
+      allowDispatch,
+      availableRepos: rep.subReports.map(x => x.repo),
       callLlm: (prompt, systemPrompt) => this.callSummaryLlm(prompt, systemPrompt),
     })
-    const now = Date.now()
+
+    if (allowDispatch && res.dispatch) {
+      const card = await this.submitRequest({
+        text: res.dispatch.mandate || qText,
+        targetTrackId: trackId,
+        targetRepos: res.dispatch.targetRepos,
+      })
+      const qaHistory = appendQaTurns(qaFile, [
+        { id: newId('qa'), role: 'user', content: qText, createdAt: now },
+        {
+          id: newId('qa'),
+          role: 'assistant',
+          kind: 'dispatch',
+          model: res.model,
+          ...(res.dispatch.targetRepos.length > 0 ? { dispatchedRepos: res.dispatch.targetRepos } : {}),
+          dispatchedRequestId: card.id,
+          content: res.answer,
+          createdAt: now + 1,
+        },
+      ])
+      return {
+        answer: res.answer,
+        model: res.model,
+        dispatched: true,
+        ...(res.dispatch.targetRepos.length > 0 ? { dispatchedRepos: res.dispatch.targetRepos } : {}),
+        requestId: card.id,
+        qaHistory,
+      }
+    }
+
     const qaHistory = appendQaTurns(qaFile, [
       { id: newId('qa'), role: 'user', content: qText, createdAt: now },
-      { id: newId('qa'), role: 'assistant', content: res.answer, model: res.model, createdAt: now + 1 },
+      { id: newId('qa'), role: 'assistant', kind: 'qa', content: res.answer, model: res.model, createdAt: now + 1 },
     ])
-    return { answer: res.answer, model: res.model, qaHistory }
+    return { answer: res.answer, model: res.model, dispatched: false, qaHistory }
   }
 
-  async askSession(sessionId: string, question: string): Promise<{ answer: string; model: string; qaHistory: IssueQaTurn[] } | undefined> {
+  async askSession(
+    sessionId: string,
+    question: string,
+    opts?: { mode?: 'auto' | 'ask_only' | 'dispatch' },
+  ): Promise<{
+    answer: string
+    model: string
+    dispatched: boolean
+    dispatchedRepos?: string[]
+    requestId?: string
+    qaHistory: IssueQaTurn[]
+  } | undefined> {
     const qText = question.trim()
     if (!qText) throw new Error('question is required')
+    const mode = opts?.mode ?? 'auto'
     const rep = await this.getSessionReport(sessionId)
     if (!rep) return undefined
     const ws = this.store.getWorkspace(rep.session.workspaceId)
     const repo = (rep.session.issue?.repo ? String(rep.session.issue.repo) : '') || ws?.name || rep.session.title.slice(0, 28)
     const qaFile = getSessionQaPath(this.settings.stateDir, rep.session.ticketKey)
+    const now = Date.now()
+
+    if (mode === 'dispatch') {
+      const card = await this.submitRequest({ text: qText, targetSessionId: sessionId })
+      const answer = `已将你的要求派发回 #${rep.session.ticketKey} 继续执行，完成后会自动回传结果并重新推回「需要你处理」。`
+      const qaHistory = appendQaTurns(qaFile, [
+        { id: newId('qa'), role: 'user', content: qText, createdAt: now },
+        {
+          id: newId('qa'),
+          role: 'assistant',
+          kind: 'dispatch',
+          model: 'dispatch',
+          dispatchedRequestId: card.id,
+          content: answer,
+          createdAt: now + 1,
+        },
+      ])
+      return { answer, model: 'dispatch', dispatched: true, requestId: card.id, qaHistory }
+    }
+
     const history = readQaHistory(qaFile)
+    const allowDispatch = mode !== 'ask_only'
     const res = await answerIssueQuestionWithLlm({
       issueKey: rep.session.ticketKey,
       title: rep.session.title,
@@ -2768,14 +2889,44 @@ export class SuperAgentRuntime {
       items: [{ session: rep.session, repo, markdown: rep.markdown, acceptance: rep.acceptance }],
       history,
       question: qText,
+      allowDispatch,
+      availableRepos: [repo],
       callLlm: (prompt, systemPrompt) => this.callSummaryLlm(prompt, systemPrompt),
     })
-    const now = Date.now()
+
+    if (allowDispatch && res.dispatch) {
+      const card = await this.submitRequest({
+        text: res.dispatch.mandate || qText,
+        targetSessionId: sessionId,
+      })
+      const qaHistory = appendQaTurns(qaFile, [
+        { id: newId('qa'), role: 'user', content: qText, createdAt: now },
+        {
+          id: newId('qa'),
+          role: 'assistant',
+          kind: 'dispatch',
+          model: res.model,
+          dispatchedRepos: [repo],
+          dispatchedRequestId: card.id,
+          content: res.answer,
+          createdAt: now + 1,
+        },
+      ])
+      return {
+        answer: res.answer,
+        model: res.model,
+        dispatched: true,
+        dispatchedRepos: [repo],
+        requestId: card.id,
+        qaHistory,
+      }
+    }
+
     const qaHistory = appendQaTurns(qaFile, [
       { id: newId('qa'), role: 'user', content: qText, createdAt: now },
-      { id: newId('qa'), role: 'assistant', content: res.answer, model: res.model, createdAt: now + 1 },
+      { id: newId('qa'), role: 'assistant', kind: 'qa', content: res.answer, model: res.model, createdAt: now + 1 },
     ])
-    return { answer: res.answer, model: res.model, qaHistory }
+    return { answer: res.answer, model: res.model, dispatched: false, qaHistory }
   }
 
   private async syncSessionTrackAndNotify(managed: ManagedSession): Promise<void> {
@@ -2803,6 +2954,22 @@ export class SuperAgentRuntime {
       }
     } else {
       this.pushCompletionIfAllowed(managed, managed.lastSummary || `${managed.title} 已完成`)
+      if (managed.state === 'idle') {
+        const qaFile = getSessionQaPath(this.settings.stateDir, managed.ticketKey)
+        const hist = readQaHistory(qaFile)
+        const last = hist[hist.length - 1]
+        if (last && last.kind === 'dispatch') {
+          const lead = extractSummaryLead(managed.lastSummary || '已完成执行，请查看上方完整报告。', 500)
+          appendQaTurns(qaFile, [{
+            id: newId('qa'),
+            role: 'assistant',
+            kind: 'result',
+            model: managed.modelLabel || 'worker',
+            content: `核查与跟进已完成，最新结果：\n\n${lead}`,
+            createdAt: Date.now(),
+          }])
+        }
+      }
     }
 
     if (managed.issue && this.settings.notifyGitlabComment && this.isGitLabConfigured()) {

@@ -8,8 +8,10 @@ import {
   appendQaTurns,
   discoverProofForSession,
   evaluateSessionAcceptance,
+  extractSummaryLead,
   getTrackQaPath,
   loadTalkLikeHumanSkill,
+  parseQaActionDirective,
   readProofArtifactFile,
   readQaHistory,
   readSessionReportFile,
@@ -347,4 +349,74 @@ test('discoverProofForSession discovers ticket-matched proofs under extra global
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('parseQaActionDirective strips trailing action comment and extracts valid dispatch payload', () => {
+  const plain = parseQaActionDirective('一切正常，可以关闭 Issue。')
+  assert.equal(plain.text, '一切正常，可以关闭 Issue。')
+  assert.equal(plain.dispatch, undefined)
+
+  const withAction = parseQaActionDirective(
+    '现有报告未覆盖重启次数，正在派发子任务核查。\n<!--SUPERAGENT_ACTION:{"action":"dispatch","targetRepos":["svc-beta"],"mandate":"检查 svc-beta 最近 24 小时重启次数"}-->',
+  )
+  assert.equal(withAction.text, '现有报告未覆盖重启次数，正在派发子任务核查。')
+  assert.deepEqual(withAction.dispatch, {
+    targetRepos: ['svc-beta'],
+    mandate: '检查 svc-beta 最近 24 小时重启次数',
+  })
+})
+
+test('extractSummaryLead extracts the ## 总结 section cleanly up to the next heading', () => {
+  const md = [
+    '## 总结',
+    '',
+    '所有服务运行正常，没有阻塞项。',
+    'svc-beta 内存偏高已记录。',
+    '',
+    '## 重点风险与关注项',
+    '',
+    '- 内存略高',
+  ].join('\n')
+  const lead = extractSummaryLead(md, 600)
+  assert.equal(lead, '所有服务运行正常，没有阻塞项。\nsvc-beta 内存偏高已记录。')
+})
+
+test('answerIssueQuestionWithLlm returns dispatch directive only when allowDispatch is true', async () => {
+  const items = [
+    {
+      session: makeSession({ id: 's1', ticketKey: 'T-12', lastSummary: 'svc-a running' }),
+      repo: 'svc-a',
+      markdown: 'svc-a healthy',
+      acceptance: { verdict: 'pass', verdictLabel: '已自证 PASS', verdictReason: 'ok', evaluatedAt: 1 },
+    },
+  ]
+  const rawReply = '现有报告未检查 Redis 连接数，正在派发核查。\n<!--SUPERAGENT_ACTION:{"action":"dispatch","targetRepos":["svc-a"],"mandate":"检查 Redis 连接数"}-->'
+
+  const autoRes = await answerIssueQuestionWithLlm({
+    issueKey: 'TRK-1',
+    title: 'Check',
+    requirement: 'Check services',
+    items,
+    history: [],
+    question: 'Redis 连接数正常吗？',
+    allowDispatch: true,
+    availableRepos: ['svc-a'],
+    callLlm: async () => ({ text: rawReply, model: 'mock/m1' }),
+  })
+  assert.equal(autoRes.answer, '现有报告未检查 Redis 连接数，正在派发核查。')
+  assert.deepEqual(autoRes.dispatch, { targetRepos: ['svc-a'], mandate: '检查 Redis 连接数' })
+
+  const askOnlyRes = await answerIssueQuestionWithLlm({
+    issueKey: 'TRK-1',
+    title: 'Check',
+    requirement: 'Check services',
+    items,
+    history: [],
+    question: 'Redis 连接数正常吗？',
+    allowDispatch: false,
+    availableRepos: ['svc-a'],
+    callLlm: async () => ({ text: rawReply, model: 'mock/m1' }),
+  })
+  assert.equal(askOnlyRes.answer, '现有报告未检查 Redis 连接数，正在派发核查。')
+  assert.equal(askOnlyRes.dispatch, undefined)
 })

@@ -73,6 +73,8 @@ export {
   getSessionQaPath,
   readQaHistory,
   appendQaTurns,
+  parseQaActionDirective,
+  extractSummaryLead,
   answerIssueQuestionWithLlm,
 } from './reports.ts'
 

@@ -290,10 +290,11 @@ export async function dispatchRpc(
     case 'track/ask': {
       const trackId = typeof body.trackId === 'string' ? body.trackId.trim() : ''
       const question = typeof body.question === 'string' ? body.question.trim() : ''
+      const mode = body.mode === 'ask_only' || body.mode === 'dispatch' ? body.mode : 'auto'
       if (!trackId || !question) throw new Error('trackId and question are required')
-      const res = await runtime.askTrack(trackId, question)
+      const res = await runtime.askTrack(trackId, question, { mode })
       if (!res) throw new Error(`Track ${trackId} not found`)
-      return res
+      return { ...res, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'track/finish': {
@@ -363,10 +364,11 @@ export async function dispatchRpc(
     case 'session/ask': {
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
       const question = typeof body.question === 'string' ? body.question.trim() : ''
+      const mode = body.mode === 'ask_only' || body.mode === 'dispatch' ? body.mode : 'auto'
       if (!sessionId || !question) throw new Error('sessionId and question are required')
-      const res = await runtime.askSession(sessionId, question)
+      const res = await runtime.askSession(sessionId, question, { mode })
       if (!res) throw new Error(`Session ${sessionId} not found`)
-      return res
+      return { ...res, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'session/proof-file': {
