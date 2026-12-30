@@ -760,7 +760,7 @@ void (function dshSuperAgentClient() {
     review:    { label: '评审', radius: 97,   vel: 0.24, color: 'var(--sa-iris)' },
     ask:       { label: 'ASK',  radius: null, vel: 0.0,  color: 'var(--sa-warn-amber)' },
     error:     { label: '异常', radius: 116,  vel: 0.0,  color: 'var(--sa-err-alert)' },
-    done:      { label: '完成', radius: 124,  vel: 0.06, color: 'var(--sa-ok-fg)' },
+    done:      { label: '完成', radius: 124,  vel: 0.0,  color: 'var(--sa-ok-fg)' },
   }
   const ORBIT_LEGEND = [
     { id: 'routing', label: '路由', color: 'var(--sa-route)' },
@@ -922,9 +922,13 @@ void (function dshSuperAgentClient() {
                 node.flashUntil = 0
                 flashCleared = true
               }
-              if (t.stage === 'done' && node.doneAt > 0) {
-                const age = now - node.doneAt
-                node.opacity = age > 4200 ? Math.max(0, 1 - (age - 4200) / 1000) : 1
+              if (t.stage === 'done') {
+                if (t.fadeOut && node.doneAt > 0) {
+                  const age = now - node.doneAt
+                  node.opacity = age > 4200 ? Math.max(0, 1 - (age - 4200) / 1000) : 1
+                } else {
+                  node.opacity = 0.88
+                }
               }
             }
             if (flashCleared) {
@@ -1480,6 +1484,18 @@ void (function dshSuperAgentClient() {
           }
           reviewCardsMeta.push({ session: s })
         }
+        // Fallback for multi-session Tracks whose sub-tasks finished under pre-0.2.1 (idle with awaitingReview === undefined).
+        for (const track of tracks) {
+          if (seenReviewTracks.has(track.id)) continue
+          const linked = sessions.filter((x: any) => x.trackId === track.id || (track.sessionIds ?? []).includes(x.id))
+          if (linked.length < 2) continue
+          const stillActive = linked.some((x: any) => x.state === 'running' || x.state === 'starting' || x.state === 'queued')
+          const hasPendingReview = linked.some((x: any) => (x.state === 'idle' && x.awaitingReview !== false) || (x.awaitingReview && x.state !== 'done' && x.state !== 'aborted'))
+          if (!stillActive && hasPendingReview) {
+            seenReviewTracks.add(track.id)
+            reviewCardsMeta.push({ track, linked })
+          }
+        }
 
         const attentionCount = clarifyReqs.length + openQuestions.length + failedSessions.length + reviewCardsMeta.length
 
@@ -1978,6 +1994,7 @@ void (function dshSuperAgentClient() {
 
           // Derive real-time orbit tasks from requests, sessions, and open questions.
           const nowMs = Date.now()
+          const activeTrackIds = new Set(tracks.filter((tr: any) => tr.state === 'active').map((tr: any) => tr.id))
           const orbitTasks: any[] = []
           for (const r of requests) {
             if (r.state === 'routing' || r.state === 'queued') {
@@ -1997,13 +2014,16 @@ void (function dshSuperAgentClient() {
           for (const s of sessions) {
             if (s.state === 'aborted') continue
             if (s.state === 'done' && !s.awaitingReview && s.endedAt && nowMs - s.endedAt > 10_000) continue
+            const inActiveTrack = Boolean(s.trackId && activeTrackIds.has(s.trackId))
+            const idleRefTs = s.endedAt || s.updatedAt
+            if (s.state === 'idle' && !s.awaitingReview && !inActiveTrack && idleRefTs && nowMs - idleRefTs > 10_000) continue
             const openQ = openQuestions.find((q: any) => q.sessionId === s.id)
             const wsObj = workspaces.find((w: any) => w.id === s.workspaceId)
             const phaseText = String(s.phase ?? '')
             let stage = 'executing'
             if (openQ || s.state === 'pending') stage = 'ask'
             else if (s.state === 'failed') stage = 'error'
-            else if (s.state === 'done' || (s.state === 'idle' && s.awaitingReview)) stage = 'done'
+            else if (s.state === 'done' || s.state === 'idle') stage = 'done'
             else if (s.awaitingReview || /review|评审|verify/i.test(phaseText)) stage = 'review'
             else if (/plan|规划/i.test(phaseText) || s.state === 'queued' || s.state === 'starting') stage = 'planning'
             const repoName = (s.issue?.repo ? String(s.issue.repo).split('/').pop() : '') || wsObj?.name || s.title.slice(0, 18)
@@ -2017,7 +2037,8 @@ void (function dshSuperAgentClient() {
               trackId: s.trackId || '',
               steps: s.turns || 0,
               toolCalls: s.toolCalls || 0,
-              elapsed: fmtElapsed(s.startedAt || s.createdAt, s.state === 'done' || s.state === 'failed' ? s.endedAt : undefined),
+              elapsed: fmtElapsed(s.startedAt || s.createdAt, s.state === 'done' || s.state === 'idle' || s.state === 'failed' ? (s.endedAt || s.updatedAt) : undefined),
+              fadeOut: s.state === 'done' && !s.awaitingReview,
             })
           }
 

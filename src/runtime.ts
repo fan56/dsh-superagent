@@ -107,6 +107,7 @@ export class SuperAgentRuntime {
   private disposers: Array<() => void> = []
   private gitlabPollTimer?: ReturnType<typeof setInterval>
   private gitlabPolling = false
+  private reconcilingSessions = false
   private cachedGlabStatus?: GlabStatus
 
   constructor(ctx: Context, initialConfig: Partial<SuperAgentSettings>) {
@@ -211,7 +212,53 @@ export class SuperAgentRuntime {
     ]
     void gcOrphanWorktrees(this.settings.stateDir, this.store.data.sessions, repoDirs).catch(() => {})
     try { gcExpiredScratchDirs(this.settings.scratchRoot, this.settings.scratchRetentionDays, this.store.data.sessions) } catch { /* ignore */ }
+    void this.reconcileRunningSessions({ includeStarting: true }).catch(() => {})
     void this.getGlabStatus().catch(() => {})
+  }
+
+  /** Reconcile persisted running/starting sessions against host Agent status. */
+  async reconcileRunningSessions(options: { includeStarting?: boolean; minSilentMs?: number } = {}): Promise<number> {
+    if (this.reconcilingSessions) return 0
+    this.reconcilingSessions = true
+    try {
+      const controller = this.ctx.get('sessionController')
+      if (!controller) return 0
+      const now = Date.now()
+      let reconciled = 0
+      for (const s of this.store.data.sessions) {
+        const inspect = s.state === 'running' || (options.includeStarting === true && s.state === 'starting')
+        if (!inspect) continue
+        if (options.minSilentMs && now - s.updatedAt < options.minSilentMs) continue
+        let resolved: Awaited<ReturnType<typeof controller.resolveAgent>> | undefined
+        try {
+          resolved = await controller.resolveAgent(s.id as SessionId)
+        } catch {
+          continue
+        }
+        const isGone = !resolved || 'error' in resolved
+        const agentStatus = !isGone ? (resolved.agent as { status?: string }).status : undefined
+        if (isGone || (agentStatus && agentStatus !== 'running')) {
+          s.state = 'idle'
+          s.awaitingReview = true
+          s.holdsSlot = false
+          s.endedAt ??= now
+          s.currentTool = undefined
+          s.updatedAt = now
+          this.store.upsertSession(s)
+          void this.syncSessionTrackAndNotify(s).catch(() => {})
+          if (s.worktree?.state === 'active' || s.worktree?.state === 'dirty_retained') {
+            void this.cleanupSessionWorktree(s.id, false).catch(() => {})
+          }
+          reconciled++
+        }
+      }
+      if (reconciled > 0) {
+        void this.drainQueuedSessions()
+      }
+      return reconciled
+    } finally {
+      this.reconcilingSessions = false
+    }
   }
 
   stop(): void {
@@ -2528,6 +2575,10 @@ export class SuperAgentRuntime {
   }
 
   async snapshotAsync(): Promise<DashboardSnapshot> {
+    const staleNow = Date.now()
+    if (this.store.data.sessions.some(s => s.state === 'running' && staleNow - s.updatedAt > 15_000)) {
+      await this.reconcileRunningSessions({ includeStarting: false, minSilentMs: 15_000 }).catch(() => 0)
+    }
     const base = this.snapshot()
     const [{ combos, available }, llmCatalog] = await Promise.all([
       this.listOrchestratorCombos(),

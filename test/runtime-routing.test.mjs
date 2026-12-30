@@ -465,3 +465,76 @@ test('dispatchTask with worktreeIsolation uses cwd directly without creating DSH
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('reconcileRunningSessions marks idle host agents as idle awaitingReview and leaves running agents alone', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-reconcile-'))
+  try {
+    const statuses = {
+      sess_idle: 'idle',
+      sess_busy: 'running',
+    }
+    const fakeCtx = {
+      get: (name) => {
+        if (name === 'sessionController') {
+          return {
+            resolveAgent: async (id) => {
+              const sid = String(id)
+              if (!(sid in statuses)) return { error: { code: 'session/not-found', message: 'missing' } }
+              return { agent: { id: sid, status: statuses[sid], steer: async () => {}, followup: async () => {} } }
+            },
+          }
+        }
+        return undefined
+      },
+      on: () => () => {},
+      logger: { info: () => {} },
+    }
+
+    const runtime = new SuperAgentRuntime(fakeCtx, { stateDir: dir, defaultWorktreeIsolation: false })
+    runtime.store.upsertSession({
+      id: 'sess_idle',
+      ticketKey: 'T-1',
+      workspaceId: 'ws_1',
+      title: 'Finished while host restarted',
+      state: 'running',
+      phase: 'planner',
+      holdsSlot: true,
+      turns: 10,
+      inputTokens: 0,
+      outputTokens: 0,
+      createdAt: 1000,
+      startedAt: 1000,
+      updatedAt: 1000,
+    })
+    runtime.store.upsertSession({
+      id: 'sess_busy',
+      ticketKey: 'T-2',
+      workspaceId: 'ws_1',
+      title: 'Still working',
+      state: 'running',
+      phase: 'executor R1',
+      holdsSlot: true,
+      turns: 5,
+      inputTokens: 0,
+      outputTokens: 0,
+      createdAt: 1000,
+      startedAt: 1000,
+      updatedAt: 1000,
+    })
+
+    const count = await runtime.reconcileRunningSessions({ includeStarting: true })
+    assert.equal(count, 1)
+
+    const sIdle = runtime.store.getSession('sess_idle')
+    assert.equal(sIdle.state, 'idle')
+    assert.equal(sIdle.awaitingReview, true)
+    assert.equal(sIdle.holdsSlot, false)
+    assert.ok(sIdle.endedAt > 0)
+
+    const sBusy = runtime.store.getSession('sess_busy')
+    assert.equal(sBusy.state, 'running')
+    assert.equal(sBusy.holdsSlot, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
