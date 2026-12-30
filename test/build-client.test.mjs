@@ -147,6 +147,7 @@ test('lib/client.js loads as classic script and registers sidebar + main slots',
   assert.equal(code.includes('重新总结'), true)
   assert.equal(code.includes('talk-like-human'), true)
   assert.equal(code.includes('ORBIT_MAX_ISSUES'), true)
+  assert.equal(code.includes('ORBIT_FLAT_TASK_LIMIT'), true)
   assert.equal(code.includes('distributeSpokeAngles'), true)
   assert.equal(code.includes('sa-roster-children'), true)
   assert.equal(code.includes('height: 286px'), true)

@@ -1184,6 +1184,7 @@ void (function dshSuperAgentClient() {
   }
 
   const ORBIT_MAX_ISSUES = 10
+  const ORBIT_FLAT_TASK_LIMIT = 12
   const ORBIT_CX = 148
   const ORBIT_CY = 143
   const ORBIT_FLASH_MS = 4000
@@ -1288,6 +1289,8 @@ void (function dshSuperAgentClient() {
 
         const focusedGroup = focusedGroupId ? groups.find((g: any) => g.id === focusedGroupId) ?? null : null
         const allTasks = groups.flatMap((g: any) => g.tasks ?? [])
+        const isFlatMode = !focusedGroup && allTasks.length < ORBIT_FLAT_TASK_LIMIT
+        const isTaskOrbit = Boolean(focusedGroup || isFlatMode)
         const activeTasks = focusedGroup ? (focusedGroup.tasks ?? []) : allTasks
 
         const svgRef = useRef(null as any)
@@ -1300,10 +1303,12 @@ void (function dshSuperAgentClient() {
         const globalSweepAngleRef = useRef(0)
         const groupsRef = useRef(groups)
         const focusedRef = useRef(focusedGroup)
+        const flatRef = useRef(isFlatMode)
         const hoverRef = useRef(hoverId)
         const legendRef = useRef(legendFilter)
         groupsRef.current = groups
         focusedRef.current = focusedGroup
+        flatRef.current = isFlatMode
         hoverRef.current = hoverId
         legendRef.current = legendFilter
 
@@ -1329,9 +1334,9 @@ void (function dshSuperAgentClient() {
           const angleByTask = new Map<string, number>()
           const isParkedByTask = new Map<string, boolean>()
 
-          if (focusedGroup) {
-            const doneTasks = (focusedGroup.tasks ?? []).filter((t: any) => t.stage === 'done')
-            const runningTasks = (focusedGroup.tasks ?? []).filter((t: any) => t.stage !== 'done')
+          if (isTaskOrbit) {
+            const doneTasks = activeTasks.filter((t: any) => t.stage === 'done')
+            const runningTasks = activeTasks.filter((t: any) => t.stage !== 'done')
             const doneTaskAngles = computeDoneAngles(doneTasks)
             const subAngles = distributeSpokeAngles(runningTasks.length)
             doneTasks.forEach((t: any) => {
@@ -1407,7 +1412,7 @@ void (function dshSuperAgentClient() {
           if (changedFlash || Object.keys(nextFlashing).length > 0) {
             setFlashingIds(nextFlashing)
           }
-        }, [groups, focusedGroupId])
+        }, [groups, focusedGroupId, isFlatMode])
 
         // 60fps SVG rAF loop; tasks slide radially along their Issue/sub-task dashed pointer.
         useEffect(() => {
@@ -1482,6 +1487,7 @@ void (function dshSuperAgentClient() {
             if (!satEl) return
 
             const fg = focusedRef.current
+            const isTaskOrbitNow = Boolean(fg || flatRef.current)
             const gList = groupsRef.current
             const tList = fg ? (fg.tasks ?? []) : gList.flatMap((g: any) => g.tasks ?? [])
             const map = animMapRef.current
@@ -1489,7 +1495,7 @@ void (function dshSuperAgentClient() {
             const lf = legendRef.current
             let flashCleared = false
 
-            if (!fg && !hId && !prefersReduced) {
+            if (!isTaskOrbitNow && !hId && !prefersReduced) {
               globalSweepAngleRef.current = (globalSweepAngleRef.current + 0.38 * dt) % (Math.PI * 2)
             }
             const dashOff = (-((now / 45) % 12)).toFixed(1)
@@ -1501,7 +1507,7 @@ void (function dshSuperAgentClient() {
               if (!prefersReduced) {
                 const kR = 1 - Math.exp(-6.2 * dt)
                 node.currentR += (node.targetR - node.currentR) * kR
-                if (fg && meta.vel > 0 && t.stage !== 'done' && t.stage !== 'ask' && t.stage !== 'error') {
+                if (isTaskOrbitNow && meta.vel > 0 && t.stage !== 'done' && t.stage !== 'ask' && t.stage !== 'error') {
                   if (hId !== t.id) {
                     node.angle = (node.angle + meta.vel * dt) % (Math.PI * 2)
                   }
@@ -1550,7 +1556,7 @@ void (function dshSuperAgentClient() {
             if (constEl) {
               if (!prefersReduced) {
                 const movingStages = new Set<string>()
-                if (!fg) {
+                if (!isTaskOrbitNow) {
                   for (const g of gList) {
                     if ((g.activeCount || 0) === 0 || g.errorCount > 0 || g.askCount > 0) continue
                     for (const t of g.tasks ?? []) {
@@ -1582,7 +1588,7 @@ void (function dshSuperAgentClient() {
             let satHtml = ''
             const doneArcStart = -Math.PI / 2 + 0.30
 
-            if (!fg) {
+            if (!isTaskOrbitNow) {
               // Global Issue Mode: active running Issues orbit smoothly with flowing pointers & motion trails;
               // completed Issues park chronologically clockwise on r=104 just right of 12 o'clock.
               const doneGroupList = gList.filter((g: any) => (g.activeCount || 0) === 0)
@@ -1687,7 +1693,8 @@ void (function dshSuperAgentClient() {
                 if (isHot) {
                   const lx = Math.max(26, Math.min(270, ORBIT_CX + cosA * (node.currentR + 18)))
                   const ly = Math.max(14, Math.min(274, ORBIT_CY + sinA * (node.currentR + 18)))
-                  satHtml += `<text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" font-family="var(--sa-mono)" fill="${meta.color}" pointer-events="none">${escapeSvgText(t.ticketKey || t.repo)}</text>`
+                  const label = gList.length > 1 && !fg ? `${t.groupKey} · ${t.ticketKey || t.repo}` : (t.ticketKey || t.repo)
+                  satHtml += `<text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" font-family="var(--sa-mono)" fill="${meta.color}" pointer-events="none">${escapeSvgText(label)}</text>`
                 }
               }
             }
@@ -1701,20 +1708,25 @@ void (function dshSuperAgentClient() {
             active = false
             if (rafId && typeof cafFn === 'function') cafFn(rafId)
           }
-        }, [collapsed, groups.length, focusedGroupId])
+        }, [collapsed, groups.length, focusedGroupId, isFlatMode])
 
         const liveIssueCount = groups.filter((g: any) => g.activeCount > 0).length
+        const liveTaskCount = allTasks.filter((t: any) => t.stage !== 'done').length
         const askTotal = groups.reduce((acc: number, g: any) => acc + (g.askCount || 0), 0)
         const errTotal = groups.reduce((acc: number, g: any) => acc + (g.errorCount || 0), 0)
         const otherAsk = focusedGroup ? groups.some((g: any) => g.id !== focusedGroup.id && g.askCount > 0) : false
         const otherErr = focusedGroup ? groups.some((g: any) => g.id !== focusedGroup.id && g.errorCount > 0) : false
-        const summary = liveIssueCount === 0
-          ? '执行器空闲，静默待命中'
-          : `${liveIssueCount} 个 Issue 活跃${askTotal > 0 ? ` · ${askTotal} 待回答` : ''}${errTotal > 0 ? ` · ${errTotal} 异常` : ''}`
+        const summary = isFlatMode
+          ? (liveTaskCount === 0
+            ? '执行器空闲，静默待命中'
+            : `${liveTaskCount} 个任务活跃${askTotal > 0 ? ` · ${askTotal} 待回答` : ''}${errTotal > 0 ? ` · ${errTotal} 异常` : ''}`)
+          : (liveIssueCount === 0
+            ? '执行器空闲，静默待命中'
+            : `${liveIssueCount} 个 Issue 活跃${askTotal > 0 ? ` · ${askTotal} 待回答` : ''}${errTotal > 0 ? ` · ${errTotal} 异常` : ''}`)
         const circ = 2 * Math.PI * 30
         const arcOffset = circ * (1 - activeSlots / Math.max(1, maxSlots))
-        const hubCount = focusedGroup ? focusedGroup.activeCount : liveIssueCount
-        const hubLabel = focusedGroup ? '子任务活跃' : '活跃 Issue'
+        const hubCount = focusedGroup ? focusedGroup.activeCount : (isFlatMode ? liveTaskCount : liveIssueCount)
+        const hubLabel = focusedGroup ? '子任务活跃' : (isFlatMode ? '任务活跃' : '活跃 Issue')
 
         return h('section', { className: 'sa-section' },
           h('div', { className: `sa-live-shell ${collapsed ? 'collapsed' : ''}` },
@@ -1756,17 +1768,17 @@ void (function dshSuperAgentClient() {
                         className: 'sa-orbit-svg',
                         viewBox: '0 0 296 286',
                         onMouseOver: (e: any) => {
-                          const target = e.target?.closest?.(focusedGroup ? '[data-sat]' : '[data-spoke]')
-                          if (target) setHoverId(target.getAttribute(focusedGroup ? 'data-sat' : 'data-spoke') || '')
+                          const target = e.target?.closest?.(isTaskOrbit ? '[data-sat]' : '[data-spoke]')
+                          if (target) setHoverId(target.getAttribute(isTaskOrbit ? 'data-sat' : 'data-spoke') || '')
                         },
                         onMouseOut: (e: any) => {
-                          if (e.target?.closest?.(focusedGroup ? '[data-sat]' : '[data-spoke]')) setHoverId('')
+                          if (e.target?.closest?.(isTaskOrbit ? '[data-sat]' : '[data-spoke]')) setHoverId('')
                         },
                         onClick: (e: any) => {
-                          if (focusedGroup) {
+                          if (isTaskOrbit) {
                             const g = e.target?.closest?.('[data-sat]')
                             const id = g?.getAttribute?.('data-sat')
-                            const hit = id ? focusedGroup.tasks.find((t: any) => t.id === id) : null
+                            const hit = id ? activeTasks.find((t: any) => t.id === id) : null
                             if (hit) onSelectTask(hit)
                           } else {
                             const sp = e.target?.closest?.('[data-spoke]')
@@ -1806,7 +1818,7 @@ void (function dshSuperAgentClient() {
                     ),
                     h('div', { className: 'sa-roster' },
                       ...groups.map((g: any) => {
-                        const isExpanded = focusedGroup?.id === g.id
+                        const isExpanded = isFlatMode || focusedGroup?.id === g.id
                         const meta = ORBIT_STAGE_META[g.primaryStage] ?? ORBIT_STAGE_META.executing
                         const pausedWave = g.activeCount === 0 || g.primaryStage === 'ask' || g.primaryStage === 'error'
                         const anyFlash = (g.tasks ?? []).some((t: any) => flashingIds[t.id])
@@ -1814,7 +1826,7 @@ void (function dshSuperAgentClient() {
                           'sa-roster-row',
                           g.primaryStage,
                           isExpanded ? 'expanded' : '',
-                          !focusedGroup && hoverId === g.id ? 'hot' : '',
+                          !isTaskOrbit && hoverId === g.id ? 'hot' : '',
                           legendFilter && !g.tasks.some((t: any) => t.stage === legendFilter) ? 'dim' : '',
                           g.primaryStage === 'error' ? 'error-alert' : (anyFlash ? 'flashing' : ''),
                         ].filter(Boolean).join(' ')
@@ -1824,9 +1836,16 @@ void (function dshSuperAgentClient() {
                         return h('div', { key: g.id, className: 'sa-roster-group' },
                           h('div', {
                             className: rowCls,
-                            onMouseEnter: () => { if (!focusedGroup) setHoverId(g.id) },
-                            onMouseLeave: () => { if (!focusedGroup) setHoverId('') },
-                            onClick: () => selectFocus(isExpanded ? '' : g.id),
+                            onMouseEnter: () => { if (!isTaskOrbit) setHoverId(g.id) },
+                            onMouseLeave: () => { if (!isTaskOrbit) setHoverId('') },
+                            onClick: () => {
+                              if (isFlatMode && groups.length === 1) {
+                                if (g.trackId) onOpenTrack(g.trackId)
+                                else if (g.tasks?.[0]) onSelectTask(g.tasks[0])
+                              } else {
+                                selectFocus(focusedGroup?.id === g.id ? '' : g.id)
+                              }
+                            },
                           },
                             h('div', { className: 'sa-roster-left' },
                               h('span', { className: 'sa-dot inline', style: { background: meta.color } }),
