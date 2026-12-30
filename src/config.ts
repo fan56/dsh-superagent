@@ -11,6 +11,9 @@ import z from '@deepseek-ai/schemastery'
 import type { SuperAgentSettings } from './types.ts'
 
 export const DEFAULT_STATE_DIR = path.join(homedir(), '.dsh', 'superagent')
+export const DEFAULT_TRACKS_DIR = path.join(DEFAULT_STATE_DIR, 'tracks')
+export const DEFAULT_SCRATCH_ROOT = path.join(DEFAULT_STATE_DIR, 'scratch')
+export const DEFAULT_NEW_PROJECT_ROOT = path.join(homedir(), 'workspace', 'projects')
 export const DEFAULT_ORCHESTRATOR_PROVIDER = 'dsh-orchestrator'
 export const DEFAULT_ORCHESTRATOR_COMBO = 'orchestrator'
 export const DEFAULT_WORKSPACE_CONCURRENCY = 10
@@ -57,6 +60,25 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   decisionMarginThreshold: 0.15,
   telemetryEnabled: true,
   telemetryRetentionDays: 30,
+  gitlabEnabled: false,
+  gitlabHost: '',
+  gitlabAuthMode: 'token',
+  gitlabUsername: '',
+  gitlabAllowInsecureTls: false,
+  gitlabPollIntervalSec: 30,
+  gitlabWatchIssueCreate: true,
+  gitlabWatchIssueComment: true,
+  gitlabRequireLabelOrMention: true,
+  gitlabIssueLabels: 'superagent',
+  newProjectRoot: DEFAULT_NEW_PROJECT_ROOT,
+  scratchRoot: DEFAULT_SCRATCH_ROOT,
+  tracksDir: DEFAULT_TRACKS_DIR,
+  scratchRetentionDays: 7,
+  prepareCommand: 'cd "$DSH_SUPERAGENT_DIR" && echo "mode=$DSH_SUPERAGENT_MODE ticket=$DSH_SUPERAGENT_TICKET"',
+  notifyScope: 'with_done',
+  notifyDesktop: true,
+  notifyGitlabComment: true,
+  notifyFeishuPush: false,
 }
 
 export const Config = z.object({
@@ -89,6 +111,25 @@ export const Config = z.object({
   decisionMarginThreshold: z.number().default(0.15),
   telemetryEnabled: z.boolean().default(true),
   telemetryRetentionDays: z.number().default(30),
+  gitlabEnabled: z.boolean().default(false),
+  gitlabHost: z.string().default(''),
+  gitlabAuthMode: z.union(['token', 'glab']).default('token'),
+  gitlabUsername: z.string().default(''),
+  gitlabAllowInsecureTls: z.boolean().default(false),
+  gitlabPollIntervalSec: z.number().default(30),
+  gitlabWatchIssueCreate: z.boolean().default(true),
+  gitlabWatchIssueComment: z.boolean().default(true),
+  gitlabRequireLabelOrMention: z.boolean().default(true),
+  gitlabIssueLabels: z.string().default('superagent'),
+  newProjectRoot: z.string().default(DEFAULT_NEW_PROJECT_ROOT),
+  scratchRoot: z.string().default(DEFAULT_SCRATCH_ROOT),
+  tracksDir: z.string().default(DEFAULT_TRACKS_DIR),
+  scratchRetentionDays: z.number().default(7),
+  prepareCommand: z.string().default('cd "$DSH_SUPERAGENT_DIR" && echo "mode=$DSH_SUPERAGENT_MODE ticket=$DSH_SUPERAGENT_TICKET"'),
+  notifyScope: z.union(['attention_only', 'with_done', 'mute']).default('with_done'),
+  notifyDesktop: z.boolean().default(true),
+  notifyGitlabComment: z.boolean().default(true),
+  notifyFeishuPush: z.boolean().default(false),
 })
 
 export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSettings {
@@ -109,5 +150,14 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.decisionConfidenceThreshold = Math.max(0, Math.min(1, Number(merged.decisionConfidenceThreshold ?? 0.75)))
   merged.decisionMarginThreshold = Math.max(0, Math.min(1, Number(merged.decisionMarginThreshold ?? 0.15)))
   merged.telemetryRetentionDays = Math.max(1, Math.min(365, Math.floor(merged.telemetryRetentionDays || 30)))
+  merged.gitlabHost = String(merged.gitlabHost ?? '').trim()
+  merged.gitlabUsername = String(merged.gitlabUsername ?? '').trim().replace(/^@/, '')
+  merged.gitlabIssueLabels = String(merged.gitlabIssueLabels ?? 'superagent').trim()
+  merged.gitlabPollIntervalSec = Math.max(10, Math.min(600, Math.floor(merged.gitlabPollIntervalSec || 30)))
+  merged.scratchRetentionDays = Math.max(1, Math.min(90, Math.floor(merged.scratchRetentionDays || 7)))
+  merged.newProjectRoot = path.resolve(expandHome(merged.newProjectRoot || DEFAULT_NEW_PROJECT_ROOT))
+  merged.scratchRoot = path.resolve(expandHome(merged.scratchRoot || DEFAULT_SCRATCH_ROOT))
+  merged.tracksDir = path.resolve(expandHome(merged.tracksDir || DEFAULT_TRACKS_DIR))
+  merged.prepareCommand = String(merged.prepareCommand ?? '')
   return merged
 }

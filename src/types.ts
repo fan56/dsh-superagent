@@ -76,6 +76,97 @@ export type DecisionSite =
   | 'session_matcher'
   | 'delivery_gate'
 
+export type GitLabAuthMode = 'token' | 'glab'
+export type IssuePolicy = 'auto' | 'force_new' | 'issue_only'
+export type ExecutionTargetMode = 'worktree' | 'new-project' | 'scratch' | 'local'
+export type NotifyScope = 'attention_only' | 'with_done' | 'mute'
+
+export interface GitLabRepoMonitor {
+  repo: string
+  localPath: string
+  branch: string
+  enabled: boolean
+  status: 'healthy' | 'warn' | 'error'
+  statusNote?: string
+  lastPollAt?: number
+  cursorIso?: string
+  arrived24h: number
+  filtered24h: number
+  labelOverride?: string
+  aliases: string[]
+}
+
+export interface GitLabFilteredItem {
+  id: string
+  repo: string
+  title: string
+  reason: string
+  createdAt: number
+}
+
+export interface GitLabIssueLink {
+  repo: string
+  iid: number
+  title: string
+  url: string
+}
+
+export interface GitLabDeliverableMr {
+  iid: string
+  title: string
+  status: 'Draft' | 'Open' | 'Merged' | 'Closed'
+  commits: number
+  url?: string
+}
+
+export interface LocalTrackRecord {
+  id: string
+  title: string
+  requirement: string
+  mode: 'single' | 'cross-repo' | 'new-project' | 'scratch' | 'local'
+  trackDir: string
+  trackFile: string
+  repos: string[]
+  sessionIds: string[]
+  issues: GitLabIssueLink[]
+  state: 'active' | 'done' | 'failed'
+  createdAt: number
+  updatedAt: number
+}
+
+export interface EvalRecord {
+  id: string
+  decision: 'accept' | 'attach' | 'ignore' | 'stop' | 'pending'
+  rule: string
+  reason: string
+  requestId?: string
+  sessionId?: string
+  trackId?: string
+  issueRef?: string
+  createdAt: number
+}
+
+export interface CompletionNotice {
+  id: string
+  ticketKey: string
+  sessionId?: string
+  trackId?: string
+  issueRef?: string
+  repo: string
+  summary: string
+  read?: boolean
+  createdAt: number
+}
+
+export interface GlabStatus {
+  installed: boolean
+  version?: string
+  path?: string
+  authenticated?: boolean
+  authHost?: string
+  authMessage?: string
+}
+
 export interface TimelineProgressSnapshot {
   treeTitle?: string
   activeTask?: string
@@ -154,6 +245,15 @@ export interface UserRequestCard {
   attachedSessionId?: string
   attachedToRequestId?: string
   explicitTicketKey?: string
+  targetSpec?: string
+  targetRepos?: string[]
+  issuePolicy?: IssuePolicy
+  projectSlug?: string
+  issueTitle?: string
+  issueLabels?: string[]
+  repoClarifyCandidates?: string[]
+  trackId?: string
+  issueRefs?: string[]
   candidateMatches?: CandidateMatchSnapshot[]
   disambiguationOptions?: DisambiguationOption[]
   dispatchIds: string[]
@@ -184,6 +284,11 @@ export interface ManagedSession {
   touchedFiles?: string[]
   timeline?: TimelineProgressSnapshot
   worktree?: WorktreeInfo
+  targetMode?: ExecutionTargetMode
+  trackId?: string
+  issue?: GitLabIssueLink
+  deliverables?: { mrs: GitLabDeliverableMr[]; commitCount: number }
+  awaitingReview?: boolean
   state: SessionState
   /** Sub-stage label read from dsh-orchestrator projection or turn events. */
   phase?: string
@@ -324,17 +429,43 @@ export interface SuperAgentSettings {
   decisionMarginThreshold: number
   telemetryEnabled: boolean
   telemetryRetentionDays: number
+  gitlabEnabled: boolean
+  gitlabHost: string
+  gitlabAuthMode: GitLabAuthMode
+  gitlabUsername: string
+  gitlabAllowInsecureTls: boolean
+  gitlabPollIntervalSec: number
+  gitlabWatchIssueCreate: boolean
+  gitlabWatchIssueComment: boolean
+  gitlabRequireLabelOrMention: boolean
+  gitlabIssueLabels: string
+  newProjectRoot: string
+  scratchRoot: string
+  tracksDir: string
+  scratchRetentionDays: number
+  prepareCommand: string
+  notifyScope: NotifyScope
+  notifyDesktop: boolean
+  notifyGitlabComment: boolean
+  notifyFeishuPush: boolean
 }
 
 export interface SuperAgentStateData {
   version: 1
   nextTicketSeq?: number
+  nextTrackSeq?: number
   workspaces: WorkspaceConfig[]
   requests: UserRequestCard[]
   dispatches: DispatchRecord[]
   sessions: ManagedSession[]
   questions: QueuedQuestion[]
   routerInbox: RouterInboxItem[]
+  gitlabRepos: GitLabRepoMonitor[]
+  gitlabFiltered: GitLabFilteredItem[]
+  gitlabSeenNoteIds: string[]
+  tracks: LocalTrackRecord[]
+  evals: EvalRecord[]
+  completions: CompletionNotice[]
   runtime: RuntimeMeta
 }
 
@@ -382,6 +513,14 @@ export interface DashboardSnapshot {
   sessions: ManagedSession[]
   questions: QueuedQuestion[]
   routerInbox: RouterInboxItem[]
+  gitlabRepos: GitLabRepoMonitor[]
+  gitlabFiltered: GitLabFilteredItem[]
+  tracks: LocalTrackRecord[]
+  evals: EvalRecord[]
+  completions: CompletionNotice[]
+  gitlabTokenConfigured: boolean
+  gitlabTokenMask: string
+  glabStatus?: GlabStatus
   settings: Omit<SuperAgentSettings, 'stateDir'> & { stateDir: string }
   decisionHealth: {
     enabled: boolean

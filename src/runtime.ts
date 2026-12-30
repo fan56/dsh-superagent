@@ -23,15 +23,45 @@ import {
   resolveSettings,
 } from './config.ts'
 import { DecisionClient } from './decision.ts'
+import {
+  BOT_MARKER,
+  commentGitLabIssue,
+  createGitLabIssue,
+  detectGlab,
+  discoverLocalGitLabRepos,
+  installGlab,
+  maskToken,
+  matchGitLabReposFuzzy,
+  normalizeGitLabHost,
+  pollGitLabRepo,
+  readGitLabToken,
+  testGitLabConnection,
+  writeGitLabToken,
+} from './gitlab.ts'
 import { extractEntities, extractExplicitTicketKey, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
 import { QuestionQueue } from './question-queue.ts'
 import { isQuestionOpen, sortQuestions, SuperAgentStore } from './store.ts'
 import { redactText, TelemetryCollector } from './telemetry.ts'
+import {
+  createLocalTrack,
+  gcExpiredScratchDirs,
+  provisionNewProjectDir,
+  provisionScratchDir,
+  readLocalTrackFile,
+  slugifyProjectName,
+  syncLocalTrackFile,
+} from './tracks.ts'
 import { cleanupWorktree, createTicketWorktree, gcOrphanWorktrees, inspectWorktree, isGitRepo } from './worktree.ts'
 import type {
   DashboardSnapshot,
   DisambiguationOption,
+  ExecutionTargetMode,
+  GitLabIssueLink,
+  GitLabRepoMonitor,
+  GlabStatus,
+  IssuePolicy,
   LlmCatalogProvider,
+  LocalTrackRecord,
   ManagedSession,
   OrchestratorComboOption,
   QuestionAnswerPayload,
@@ -69,6 +99,9 @@ export class SuperAgentRuntime {
   private lastRouterReply = ''
   private draining = false
   private disposers: Array<() => void> = []
+  private gitlabPollTimer?: ReturnType<typeof setInterval>
+  private gitlabPolling = false
+  private cachedGlabStatus?: GlabStatus
 
   constructor(ctx: Context, initialConfig: Partial<SuperAgentSettings>) {
     this.ctx = ctx
@@ -134,6 +167,13 @@ export class SuperAgentRuntime {
       this.store.data.runtime.lastTickAt = Date.now()
       this.store.save()
     }
+    if (
+      patch.gitlabEnabled !== undefined
+      || patch.gitlabPollIntervalSec !== undefined
+      || patch.gitlabHost !== undefined
+    ) {
+      this.restartGitLabPoller()
+    }
     return this.settings
   }
 
@@ -158,14 +198,34 @@ export class SuperAgentRuntime {
     }
     this.disposers.push(this.questions.install(this.ctx))
     this.installHostListeners()
+    this.restartGitLabPoller()
     void gcOrphanWorktrees(this.settings.stateDir, this.store.data.sessions).catch(() => {})
+    try { gcExpiredScratchDirs(this.settings.scratchRoot, this.settings.scratchRetentionDays, this.store.data.sessions) } catch { /* ignore */ }
+    void this.getGlabStatus().catch(() => {})
   }
 
   stop(): void {
+    if (this.gitlabPollTimer) {
+      clearInterval(this.gitlabPollTimer)
+      this.gitlabPollTimer = undefined
+    }
     for (const d of this.disposers) {
       try { d() } catch { /* ignore */ }
     }
     this.disposers = []
+  }
+
+  private restartGitLabPoller(): void {
+    if (this.gitlabPollTimer) {
+      clearInterval(this.gitlabPollTimer)
+      this.gitlabPollTimer = undefined
+    }
+    if (!this.settings.gitlabEnabled || !normalizeGitLabHost(this.settings.gitlabHost)) return
+    const ms = Math.max(10, this.settings.gitlabPollIntervalSec) * 1000
+    this.gitlabPollTimer = setInterval(() => {
+      void this.pollGitLabNow().catch(() => {})
+    }, ms)
+    this.gitlabPollTimer.unref?.()
   }
 
   private installHostListeners(): void {
@@ -250,6 +310,7 @@ export class SuperAgentRuntime {
             createdAt: now,
           })
           void this.notifyRouterWorkerFinished(managed)
+          void this.syncSessionTrackAndNotify(managed).catch(() => {})
           if (managed.worktree?.state === 'active' || managed.worktree?.state === 'dirty_retained') {
             void this.cleanupSessionWorktree(managed.id, false).catch(() => {})
           }
@@ -701,6 +762,12 @@ export class SuperAgentRuntime {
     text: string
     workspaceId?: string
     targetSessionId?: string
+    targetSpec?: string
+    targetRepos?: string[]
+    issuePolicy?: IssuePolicy
+    projectSlug?: string
+    issueTitle?: string
+    issueLabels?: string[]
     forceNew?: boolean
     forceOrchestrator?: boolean
     mode?: 'fast' | 'wayfinder'
@@ -708,10 +775,19 @@ export class SuperAgentRuntime {
     const text = input.text.trim()
     if (!text) throw new Error('Request text cannot be empty')
     const now = Date.now()
+    const targetRepos = Array.isArray(input.targetRepos)
+      ? input.targetRepos.map(r => r.trim()).filter(Boolean)
+      : undefined
     const card: UserRequestCard = {
       id: newId('req'),
       text,
       ...(input.workspaceId ? { requestedWorkspaceId: input.workspaceId } : {}),
+      ...(input.targetSpec ? { targetSpec: input.targetSpec } : {}),
+      ...(targetRepos && targetRepos.length > 0 ? { targetRepos } : {}),
+      ...(input.issuePolicy ? { issuePolicy: input.issuePolicy } : {}),
+      ...(input.projectSlug ? { projectSlug: input.projectSlug } : {}),
+      ...(input.issueTitle ? { issueTitle: input.issueTitle } : {}),
+      ...(input.issueLabels ? { issueLabels: input.issueLabels } : {}),
       ...(input.forceOrchestrator !== undefined ? { forceOrchestrator: input.forceOrchestrator } : {}),
       mode: input.mode === 'wayfinder' ? 'wayfinder' : 'fast',
       state: 'queued',
@@ -724,7 +800,7 @@ export class SuperAgentRuntime {
       event: 'request.created',
       requestId: card.id,
       workerId: input.workspaceId,
-      data: { mode: card.mode, length: text.length },
+      data: { mode: card.mode, length: text.length, targetSpec: input.targetSpec },
     })
 
     // L0 explicit anchor: pinned session or `#T-n` directly attaches to that ticket.
@@ -747,15 +823,311 @@ export class SuperAgentRuntime {
       }
     }
 
+    const firstLine = text.split('\n')[0].slice(0, 64)
+
+    // Greenfield new project: local mkdir + git init + local Track (zero external dependency).
+    if (input.targetSpec === 'new-project') {
+      const { cwd, slug } = await provisionNewProjectDir(
+        this.settings.newProjectRoot,
+        input.projectSlug || firstLine,
+        `project-${this.store.data.nextTicketSeq ?? 1}`,
+      )
+      const ws = this.ensureWorkspaceForPath(cwd, slug, false)
+      const track = createLocalTrack(this.settings.tracksDir, {
+        id: this.store.allocateTrackId(),
+        title: firstLine,
+        requirement: text,
+        mode: 'new-project',
+        repos: [],
+      })
+      this.store.upsertTrack(track)
+      card.requestedWorkspaceId = ws.id
+      card.trackId = track.id
+      card.updatedAt = Date.now()
+      this.store.addEval({
+        id: newId('ev'),
+        decision: 'accept',
+        rule: 'greenfield-init',
+        reason: `新建空白项目 ${cwd}（git init），绑定本地 ${track.id}`,
+        requestId: card.id,
+        trackId: track.id,
+        createdAt: Date.now(),
+      })
+      await this.routeRequestCard(card, true)
+      return card
+    }
+
+    // Temporary scratch sandbox: isolated dir without git repo + local Track.
+    if (input.targetSpec === 'scratch') {
+      const scratchKey = `SCRATCH-${this.store.data.nextTicketSeq ?? 1}`
+      const { cwd } = provisionScratchDir(this.settings.scratchRoot, scratchKey)
+      const ws = this.ensureWorkspaceForPath(cwd, `scratch-${scratchKey.toLowerCase()}`, false)
+      const track = createLocalTrack(this.settings.tracksDir, {
+        id: this.store.allocateTrackId(),
+        title: firstLine,
+        requirement: text,
+        mode: 'scratch',
+        repos: [],
+      })
+      this.store.upsertTrack(track)
+      card.requestedWorkspaceId = ws.id
+      card.trackId = track.id
+      card.updatedAt = Date.now()
+      this.store.addEval({
+        id: newId('ev'),
+        decision: 'accept',
+        rule: 'scratch-init',
+        reason: `分配临时沙箱 ${cwd}（无 Git 仓），绑定本地 ${track.id}`,
+        requestId: card.id,
+        trackId: track.id,
+        createdAt: Date.now(),
+      })
+      await this.routeRequestCard(card, true)
+      return card
+    }
+
+    // Cross-repo multi-workspace demand: coordinate via ONE local Track (no external Epic required).
+    if (targetRepos && targetRepos.length >= 2) {
+      await this.executeCrossRepoLocalTrack(card, targetRepos)
+      return card
+    }
+
+    // Single GitLab repo explicitly selected via targetSpec or targetRepos.
+    const explicitRepo = input.targetSpec?.startsWith('gl:')
+      ? input.targetSpec.slice(3)
+      : (targetRepos && targetRepos.length === 1 ? targetRepos[0] : undefined)
+    if (explicitRepo) {
+      await this.handleSingleGitLabRepoRequest(card, explicitRepo)
+      return card
+    }
+
+    // Natural-language fuzzy repo matching (only when user has configured enabled GitLab repos and no explicit workspaceId).
+    const enabledRepos = this.store.data.gitlabRepos.filter(r => r.enabled)
+    if (!input.workspaceId && (!input.targetSpec || input.targetSpec === 'auto') && enabledRepos.length > 0 && !input.forceNew) {
+      const hits = matchGitLabReposFuzzy(text, enabledRepos)
+      if (hits.length === 1) {
+        await this.handleSingleGitLabRepoRequest(card, hits[0].repo)
+        return card
+      }
+      card.state = 'clarifying'
+      card.routerNote = hits.length > 1
+        ? `自然语言同时命中 ${hits.map(h => h.repo).join(' / ')}，请点选确认（支持多选跨仓）`
+        : '自然语言未唯一命中已监控仓库，请点选确认（支持多选跨仓）或选择新建项目/沙箱'
+      card.repoClarifyCandidates = hits.length > 1 ? hits.map(h => h.repo) : enabledRepos.map(r => r.repo)
+      card.updatedAt = Date.now()
+      this.store.addEval({
+        id: newId('ev'),
+        decision: 'pending',
+        rule: 'clarify-repo',
+        reason: `需求仓库模糊，已挂起等待人工确认（候选 ${card.repoClarifyCandidates.length} 个）`,
+        requestId: card.id,
+        createdAt: Date.now(),
+      })
+      this.store.save()
+      return card
+    }
+
     await this.routeRequestCard(card, input.forceNew === true)
     return card
   }
 
-  private async routeRequestCard(card: UserRequestCard, forceNew: boolean): Promise<void> {
+  private ensureWorkspaceForPath(cwd: string, name: string, worktreeIsolation: boolean): WorkspaceConfig {
+    const existing = this.store.getWorkspaceByCwd(cwd)
+    if (existing) return existing
+    const now = Date.now()
+    return this.store.upsertWorkspace({
+      id: `ws_${randomUUID().slice(0, 8)}`,
+      name,
+      cwd,
+      description: '',
+      tags: [],
+      defaultOrchestrator: this.settings.defaultWorkerOrchestrator,
+      orchestratorCombo: this.settings.defaultOrchestratorCombo,
+      maxConcurrency: this.settings.maxConcurrentWorkers,
+      worktreeIsolation,
+      createdAt: now,
+      updatedAt: now,
+    })
+  }
+
+  private async executeCrossRepoLocalTrack(card: UserRequestCard, repos: string[]): Promise<void> {
+    const firstLine = card.text.split('\n')[0].slice(0, 64)
+    const track = createLocalTrack(this.settings.tracksDir, {
+      id: this.store.allocateTrackId(),
+      title: firstLine,
+      requirement: card.text,
+      mode: 'cross-repo',
+      repos,
+    })
+    this.store.upsertTrack(track)
+    card.trackId = track.id
+    card.targetRepos = repos
+    card.updatedAt = Date.now()
+    this.store.addEval({
+      id: newId('ev'),
+      decision: 'accept',
+      rule: 'cross-repo-local-track',
+      reason: `跨仓需求创建本地主追踪 ${track.id}（${repos.join(', ')}），零外部 Epic 依赖`,
+      requestId: card.id,
+      trackId: track.id,
+      createdAt: Date.now(),
+    })
+
+    let dispatchedCount = 0
+    for (const repoName of repos) {
+      const monitor = this.store.data.gitlabRepos.find(r => r.repo.toLowerCase() === repoName.toLowerCase())
+      if (!monitor?.localPath) continue
+      const ws = this.ensureWorkspaceForPath(monitor.localPath, repoName.split('/').pop() ?? repoName, this.settings.defaultWorktreeIsolation)
+      const res = await this.dispatchTask({
+        requestId: card.id,
+        workspaceId: ws.id,
+        title: `[${track.id}] ${firstLine}`,
+        goal: firstLine,
+        mandate: `Cross-repo local track: ${track.id}\nShared Track file: ${track.trackFile}\nAll target repos: ${repos.join(', ')}\nYour repo: ${repoName}\n\nRequirement:\n${card.text}`,
+        mode: 'new',
+        trackId: track.id,
+        targetMode: 'worktree',
+      })
+      if (res.ok) dispatchedCount++
+    }
+    card.routerNote = dispatchedCount > 0
+      ? `本地跨仓追踪 ${track.id}：已派发 ${dispatchedCount}/${repos.length} 个仓库子任务`
+      : `已创建本地跨仓追踪 ${track.id}（未找到可派工本地路径）`
+    if (dispatchedCount === 0) card.state = 'failed'
+    this.store.save()
+  }
+
+  private async handleSingleGitLabRepoRequest(card: UserRequestCard, repoName: string): Promise<void> {
+    const monitor = this.store.data.gitlabRepos.find(r => r.repo.toLowerCase() === repoName.toLowerCase())
+    const firstLine = card.text.split('\n')[0].slice(0, 64)
+    const track = createLocalTrack(this.settings.tracksDir, {
+      id: this.store.allocateTrackId(),
+      title: firstLine,
+      requirement: card.text,
+      mode: 'single',
+      repos: [repoName],
+    })
+    this.store.upsertTrack(track)
+    card.trackId = track.id
+    card.targetRepos = [repoName]
+
+    let createdIssue: GitLabIssueLink | undefined
+    const wantsIssue = card.issuePolicy === 'force_new' || card.issuePolicy === 'issue_only'
+    if (wantsIssue && this.isGitLabConfigured()) {
+      try {
+        const created = await createGitLabIssue(this.getGitLabClientOptions(), repoName, {
+          title: card.issueTitle?.trim() || firstLine,
+          description: `${card.text}\n\nLocal Track: \`${track.id}\``,
+          labels: card.issueLabels ?? this.settings.gitlabIssueLabels.split(',').map(s => s.trim()).filter(Boolean),
+        })
+        createdIssue = { repo: repoName, iid: created.iid, title: created.title, url: created.webUrl }
+        track.issues.push(createdIssue)
+        syncLocalTrackFile(track, this.store.data.sessions)
+        this.store.upsertTrack(track)
+        card.issueRefs = [`${repoName}#${created.iid}`]
+        this.store.markNoteSeen(`gl:${repoName}#${created.iid}:issue`)
+      } catch (err) {
+        this.ctx.logger?.warn?.(`dsh-superagent: createGitLabIssue failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+
+    if (card.issuePolicy === 'issue_only') {
+      card.state = 'done'
+      card.completedAt = Date.now()
+      card.routerNote = createdIssue
+        ? `仅创建 GitLab Issue ${repoName}#${createdIssue.iid}（未自动执行）`
+        : `已记录本地 ${track.id}（GitLab 未配置或创建失败）`
+      this.store.addEval({
+        id: newId('ev'),
+        decision: 'pending',
+        rule: 'issue-only',
+        reason: card.routerNote,
+        requestId: card.id,
+        trackId: track.id,
+        issueRef: createdIssue ? `${repoName}#${createdIssue.iid}` : undefined,
+        createdAt: Date.now(),
+      })
+      this.store.save()
+      return
+    }
+
+    if (monitor?.localPath) {
+      const ws = this.ensureWorkspaceForPath(monitor.localPath, repoName.split('/').pop() ?? repoName, this.settings.defaultWorktreeIsolation)
+      card.requestedWorkspaceId = ws.id
+    }
+    this.store.addEval({
+      id: newId('ev'),
+      decision: 'accept',
+      rule: 'local-track',
+      reason: `本地追踪 ${track.id} → ${repoName}${createdIssue ? ` (Issue #${createdIssue.iid})` : ''}`,
+      requestId: card.id,
+      trackId: track.id,
+      issueRef: createdIssue ? `${repoName}#${createdIssue.iid}` : undefined,
+      createdAt: Date.now(),
+    })
+    await this.routeRequestCard(card, true, createdIssue)
+  }
+
+  /** Resolve a user's single or multi-select repo clarification click. */
+  async confirmRepoForRequest(params: {
+    requestId: string
+    targets: string[]
+  }): Promise<Record<string, unknown>> {
+    const req = this.store.data.requests.find(r => r.id === params.requestId)
+    if (!req) return { ok: false, error: `Request ${params.requestId} not found` }
+    const cleaned = params.targets.map(t => t.trim()).filter(Boolean)
+    if (cleaned.length === 0) return { ok: false, error: 'Select at least one target' }
+    req.repoClarifyCandidates = undefined
+    req.updatedAt = Date.now()
+
+    if (cleaned.length === 1 && cleaned[0] === 'new-project') {
+      const firstLine = req.text.split('\n')[0].slice(0, 64)
+      const { cwd, slug } = await provisionNewProjectDir(this.settings.newProjectRoot, firstLine)
+      const ws = this.ensureWorkspaceForPath(cwd, slug, false)
+      const track = createLocalTrack(this.settings.tracksDir, { id: this.store.allocateTrackId(), title: firstLine, requirement: req.text, mode: 'new-project', repos: [] })
+      this.store.upsertTrack(track)
+      req.requestedWorkspaceId = ws.id
+      req.trackId = track.id
+      this.store.addEval({ id: newId('ev'), decision: 'accept', rule: 'repo-confirmed', reason: `确认新建空白项目 ${cwd} (${track.id})`, requestId: req.id, trackId: track.id, createdAt: Date.now() })
+      await this.routeRequestCard(req, true)
+      return { ok: true, trackId: track.id }
+    }
+
+    if (cleaned.length === 1 && cleaned[0] === 'scratch') {
+      const firstLine = req.text.split('\n')[0].slice(0, 64)
+      const scratchKey = `SCRATCH-${this.store.data.nextTicketSeq ?? 1}`
+      const { cwd } = provisionScratchDir(this.settings.scratchRoot, scratchKey)
+      const ws = this.ensureWorkspaceForPath(cwd, `scratch-${scratchKey.toLowerCase()}`, false)
+      const track = createLocalTrack(this.settings.tracksDir, { id: this.store.allocateTrackId(), title: firstLine, requirement: req.text, mode: 'scratch', repos: [] })
+      this.store.upsertTrack(track)
+      req.requestedWorkspaceId = ws.id
+      req.trackId = track.id
+      this.store.addEval({ id: newId('ev'), decision: 'accept', rule: 'repo-confirmed', reason: `确认分配临时沙箱 ${cwd} (${track.id})`, requestId: req.id, trackId: track.id, createdAt: Date.now() })
+      await this.routeRequestCard(req, true)
+      return { ok: true, trackId: track.id }
+    }
+
+    const repos = cleaned.map(t => (t.startsWith('gl:') ? t.slice(3) : t))
+    if (repos.length >= 2) {
+      await this.executeCrossRepoLocalTrack(req, repos)
+      return { ok: true, trackId: req.trackId, repos }
+    }
+    await this.handleSingleGitLabRepoRequest(req, repos[0])
+    return { ok: true, trackId: req.trackId, repo: repos[0] }
+  }
+
+  private async routeRequestCard(card: UserRequestCard, forceNew: boolean, issue?: GitLabIssueLink): Promise<void> {
     const text = card.text
     this.store.data.runtime.routerState = 'triaging'
     card.state = 'routing'
     card.updatedAt = Date.now()
+    const trackHint = card.trackId
+      ? (() => {
+        const tr = this.store.getTrack(card.trackId)
+        return tr ? `Local Track: ${tr.id} (${tr.trackFile})` : ''
+      })()
+      : ''
+    const issueHint = issue ? `Linked GitLab Issue: ${issue.repo}#${issue.iid} (${issue.url})` : ''
 
     // L1 deterministic candidate recall (zero LLM cost).
     const ranked = forceNew ? [] : rankSessionCandidates(text, this.store.data.sessions)
@@ -845,6 +1217,8 @@ export class SuperAgentRuntime {
       const prompt = [
         `New Request Card: id=${card.id}`,
         `Mode: ${card.mode}`,
+        ...(trackHint ? [trackHint] : []),
+        ...(issueHint ? [issueHint] : []),
         targetHint,
         orchHint,
         ...(forceNewHint ? [forceNewHint] : []),
@@ -1135,6 +1509,9 @@ export class SuperAgentRuntime {
     mode: 'new' | 'continue'
     sessionId?: string
     useOrchestrator?: boolean
+    trackId?: string
+    targetMode?: ExecutionTargetMode
+    issue?: GitLabIssueLink
   }): Promise<Record<string, unknown>> {
     if (params.mode === 'continue' && params.sessionId && this.store.getSession(params.sessionId)) {
       return await this.attachToSession({
@@ -1243,16 +1620,28 @@ export class SuperAgentRuntime {
       createdAt: now,
     })
 
+    const reqForTrack = this.store.data.requests.find(r => r.id === params.requestId)
+    const effectiveTrackId = params.trackId ?? reqForTrack?.trackId
+    const trackRecord = effectiveTrackId ? this.store.getTrack(effectiveTrackId) : undefined
+    const trackNote = trackRecord
+      ? `\n\n[Local Track]\nTrack ID: ${trackRecord.id}\nShared Track file: ${trackRecord.trackFile}`
+      : ''
     const wtNote = worktree?.state === 'active'
       ? `\n\n[Worktree Isolation]\nWorking in isolated git worktree ${worktree.path} on branch ${worktree.branch} (base ${worktree.baseRepo}).`
       : ''
-    const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}${wtNote}\n\n# Mandate (${ticketKey})\n${params.mandate}`
+    const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}${wtNote}${trackNote}\n\n# Mandate (${ticketKey})\n${params.mandate}`
     const existing = this.store.getSession(sessionId)
+    const targetMode: ExecutionTargetMode = params.targetMode
+      ?? (reqForTrack?.targetSpec === 'new-project' ? 'new-project'
+        : reqForTrack?.targetSpec === 'scratch' ? 'scratch'
+          : (worktree?.state === 'active' ? 'worktree' : 'local'))
     const managed: ManagedSession = existing
       ? {
         ...existing,
         requestId: params.requestId,
         dispatchId,
+        ...(effectiveTrackId ? { trackId: effectiveTrackId } : {}),
+        ...(params.issue ? { issue: params.issue } : {}),
         state: hasSlot ? 'starting' : 'queued',
         holdsSlot: hasSlot,
         ...(hasSlot ? { pendingPrompt: undefined } : { pendingPrompt: fullPrompt }),
@@ -1264,6 +1653,9 @@ export class SuperAgentRuntime {
         workspaceId: ws.id,
         requestId: params.requestId,
         dispatchId,
+        ...(effectiveTrackId ? { trackId: effectiveTrackId } : {}),
+        ...(params.issue ? { issue: params.issue } : {}),
+        targetMode,
         title: params.title.slice(0, 64),
         goal,
         entities,
@@ -1281,6 +1673,14 @@ export class SuperAgentRuntime {
         updatedAt: now,
       }
     this.store.upsertSession(managed)
+    if (trackRecord) {
+      if (!trackRecord.sessionIds.includes(sessionId)) trackRecord.sessionIds.push(sessionId)
+      if (params.issue && !trackRecord.issues.some(i => i.repo === params.issue?.repo && i.iid === params.issue.iid)) {
+        trackRecord.issues.push(params.issue)
+      }
+      syncLocalTrackFile(trackRecord, this.store.data.sessions)
+      this.store.upsertTrack(trackRecord)
+    }
 
     const req = this.store.data.requests.find(r => r.id === params.requestId)
     if (req) {
@@ -1535,9 +1935,198 @@ export class SuperAgentRuntime {
     }
   }
 
+  approveSession(sessionId: string): ManagedSession | undefined {
+    const managed = this.store.getSession(sessionId)
+    if (!managed) return undefined
+    managed.awaitingReview = false
+    managed.state = 'done'
+    managed.endedAt ??= Date.now()
+    managed.updatedAt = Date.now()
+    this.store.upsertSession(managed)
+    if (managed.trackId) {
+      const tr = this.store.getTrack(managed.trackId)
+      if (tr) {
+        syncLocalTrackFile(tr, this.store.data.sessions)
+        this.store.upsertTrack(tr)
+      }
+    }
+    this.pushCompletionIfAllowed(managed, `验收通过：${managed.lastSummary || managed.title}`)
+    return managed
+  }
+
+  private pushCompletionIfAllowed(managed: ManagedSession, summary: string): void {
+    if (this.settings.notifyScope === 'mute') return
+    const ws = this.store.getWorkspace(managed.workspaceId)
+    this.store.addCompletion({
+      id: newId('cmp'),
+      ticketKey: managed.ticketKey,
+      sessionId: managed.id,
+      ...(managed.trackId ? { trackId: managed.trackId } : {}),
+      ...(managed.issue ? { issueRef: `${managed.issue.repo}#${managed.issue.iid}` } : {}),
+      repo: managed.issue?.repo ?? ws?.name ?? managed.workspaceId,
+      summary: redactText(summary, 180),
+      createdAt: Date.now(),
+    })
+  }
+
+  private async syncSessionTrackAndNotify(managed: ManagedSession): Promise<void> {
+    if (managed.trackId) {
+      const tr = this.store.getTrack(managed.trackId)
+      if (tr) {
+        syncLocalTrackFile(tr, this.store.data.sessions)
+        this.store.upsertTrack(tr)
+        if (tr.mode === 'cross-repo' && tr.state === 'done') {
+          this.pushCompletionIfAllowed(managed, `跨仓追踪 ${tr.id} 已全部完成（${tr.repos.length} 个仓库）`)
+        } else if (tr.mode !== 'cross-repo') {
+          this.pushCompletionIfAllowed(managed, managed.lastSummary || `${managed.title} 已完成`)
+        }
+      }
+    } else {
+      this.pushCompletionIfAllowed(managed, managed.lastSummary || `${managed.title} 已完成`)
+    }
+
+    if (managed.issue && this.settings.notifyGitlabComment && this.isGitLabConfigured()) {
+      try {
+        const note = await commentGitLabIssue(
+          this.getGitLabClientOptions(),
+          managed.issue.repo,
+          managed.issue.iid,
+          `SuperAgent (${managed.ticketKey}) 已完成本轮执行：\n\n${managed.lastSummary || managed.title}\n\n${BOT_MARKER}`,
+        )
+        this.store.markNoteSeen(`gl:${managed.issue.repo}#${managed.issue.iid}:note-${note.id}`)
+        this.store.save()
+      } catch {
+        // Non-fatal optional回写.
+      }
+    }
+  }
+
+  private isGitLabConfigured(): boolean {
+    if (!this.settings.gitlabEnabled || !normalizeGitLabHost(this.settings.gitlabHost)) return false
+    if (this.settings.gitlabAuthMode === 'glab') return true
+    return Boolean(readGitLabToken(this.settings.stateDir))
+  }
+
+  private getGitLabClientOptions() {
+    return {
+      host: this.settings.gitlabHost,
+      authMode: this.settings.gitlabAuthMode,
+      token: readGitLabToken(this.settings.stateDir),
+      allowInsecureTls: this.settings.gitlabAllowInsecureTls,
+    }
+  }
+
+  setGitLabToken(token: string): { configured: boolean; mask: string } {
+    writeGitLabToken(this.settings.stateDir, token)
+    const current = readGitLabToken(this.settings.stateDir)
+    return { configured: Boolean(current), mask: maskToken(current) }
+  }
+
+  async testGitLabConnection() {
+    const res = await testGitLabConnection(this.getGitLabClientOptions())
+    if (res.ok && res.username && !this.settings.gitlabUsername) {
+      this.updateSettings({ gitlabUsername: res.username })
+    }
+    return res
+  }
+
+  async getGlabStatus(): Promise<GlabStatus> {
+    const status = await detectGlab(this.settings.gitlabHost)
+    this.cachedGlabStatus = status
+    return status
+  }
+
+  async installGlabCli(syncLogin = false) {
+    const token = syncLogin ? readGitLabToken(this.settings.stateDir) : undefined
+    const res = await installGlab({
+      syncLogin,
+      host: this.settings.gitlabHost,
+      token,
+    })
+    this.cachedGlabStatus = res.status
+    return res
+  }
+
+  async discoverGitLabRepos() {
+    const candidates = [
+      ...this.listDshWorkspaces().map(w => ({ cwd: w.cwd, label: w.title })),
+      ...this.store.data.workspaces.map(w => ({ cwd: w.cwd, label: w.name })),
+    ]
+    return await discoverLocalGitLabRepos(candidates, this.settings.gitlabHost || undefined)
+  }
+
+  async pollGitLabNow(repoFilter?: string): Promise<{ pulled: number; filtered: number; errors: string[] }> {
+    if (this.gitlabPolling) return { pulled: 0, filtered: 0, errors: [] }
+    if (!this.isGitLabConfigured()) return { pulled: 0, filtered: 0, errors: ['GitLab 未启用或未配置地址/认证'] }
+    this.gitlabPolling = true
+    let pulled = 0
+    let filteredCount = 0
+    const errors: string[] = []
+    try {
+      const targets = this.store.data.gitlabRepos.filter(r => r.enabled && (!repoFilter || r.repo === repoFilter))
+      for (const monitor of targets) {
+        try {
+          const res = await pollGitLabRepo(
+            this.getGitLabClientOptions(),
+            monitor,
+            {
+              watchIssueCreate: this.settings.gitlabWatchIssueCreate,
+              watchIssueComment: this.settings.gitlabWatchIssueComment,
+              requireLabelOrMention: this.settings.gitlabRequireLabelOrMention,
+              globalLabels: this.settings.gitlabIssueLabels,
+              username: this.settings.gitlabUsername,
+            },
+            (k) => this.store.hasSeenNote(k),
+          )
+          for (const k of res.seenKeysToMark) this.store.markNoteSeen(k)
+          for (const f of res.filtered) {
+            this.store.addGitLabFiltered({ id: newId('flt'), repo: f.repo, title: f.title, reason: f.reason, createdAt: Date.now() })
+            filteredCount++
+          }
+          monitor.lastPollAt = Date.now()
+          monitor.cursorIso = res.nextCursorIso
+          monitor.status = 'healthy'
+          monitor.statusNote = undefined
+          monitor.arrived24h += res.accepted.length
+          monitor.filtered24h += res.filtered.length
+          for (const trg of res.accepted) {
+            pulled++
+            await this.submitRequest({
+              text: `[GitLab ${trg.repo}#${trg.issueIid}] ${trg.body}`,
+              targetSpec: `gl:${trg.repo}`,
+              issueTitle: trg.issueTitle,
+              issuePolicy: 'auto',
+            })
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          monitor.lastPollAt = Date.now()
+          monitor.status = 'warn'
+          monitor.statusNote = redactText(msg, 120)
+          errors.push(`${monitor.repo}: ${msg}`)
+        }
+      }
+      this.store.save()
+    } finally {
+      this.gitlabPolling = false
+    }
+    return { pulled, filtered: filteredCount, errors }
+  }
+
+  markCompletionsRead(): number {
+    return this.store.markCompletionsRead()
+  }
+
+  readTrack(trackId: string): { track: LocalTrackRecord; content: string } | undefined {
+    const track = this.store.getTrack(trackId)
+    if (!track) return undefined
+    return { track, content: readLocalTrackFile(track) }
+  }
+
   snapshot(): DashboardSnapshot {
     const sortedQs = sortQuestions(this.store.data.questions)
     const pendingQuestionsTotal = sortedQs.filter(q => isQuestionOpen(q.state)).length
+    const token = readGitLabToken(this.settings.stateDir)
     return {
       now: Date.now(),
       runtime: { ...this.store.data.runtime },
@@ -1550,6 +2139,14 @@ export class SuperAgentRuntime {
       sessions: [...this.store.data.sessions].reverse(),
       questions: sortedQs,
       routerInbox: [...this.store.data.routerInbox].reverse(),
+      gitlabRepos: [...this.store.data.gitlabRepos],
+      gitlabFiltered: [...this.store.data.gitlabFiltered].reverse(),
+      tracks: [...this.store.data.tracks].reverse(),
+      evals: [...this.store.data.evals].reverse(),
+      completions: [...this.store.data.completions].reverse(),
+      gitlabTokenConfigured: Boolean(token),
+      gitlabTokenMask: maskToken(token),
+      ...(this.cachedGlabStatus ? { glabStatus: this.cachedGlabStatus } : {}),
       settings: { ...this.settings },
       decisionHealth: this.decision.health(),
       dshWorkspaces: this.listDshWorkspaces(),

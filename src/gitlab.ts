@@ -1,0 +1,633 @@
+/**
+ * Optional self-hosted GitLab integration (REST API v4 + `glab` CLI detection/install).
+ *
+ * - Supports any company GitLab host (http/https, custom port).
+ * - Stores Personal/Project Access Tokens separately at `<stateDir>/gitlab-token.secret`
+ *   with `0600` permissions; UI only receives a masked hint.
+ * - TLS opt-out (`allowInsecureTls`) is scoped strictly per HTTPS request and never
+ *   mutates process-wide `NODE_TLS_REJECT_UNAUTHORIZED`.
+ * - Outbound Issues and comments carry `BOT_MARKER` so the poller suppresses self-echoes.
+ */
+
+import { execFile, spawn } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import https from 'node:https'
+import { homedir } from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import type {
+  GitLabAuthMode,
+  GitLabDeliverableMr,
+  GitLabRepoMonitor,
+  GlabStatus,
+} from './types.ts'
+
+const execFileAsync = promisify(execFile)
+
+export const BOT_MARKER = '<!-- superagent:bot -->'
+const TOKEN_FILE_NAME = 'gitlab-token.secret'
+
+const EXTRA_BIN_DIRS = ['/opt/homebrew/bin', '/usr/local/bin', path.join(homedir(), '.local', 'bin')]
+
+function augmentedPath(): string {
+  const parts = new Set((process.env.PATH ?? '').split(':').filter(Boolean))
+  for (const d of EXTRA_BIN_DIRS) parts.add(d)
+  return [...parts].join(':')
+}
+
+export interface GitLabClientOptions {
+  host: string
+  authMode: GitLabAuthMode
+  token?: string
+  allowInsecureTls?: boolean
+  timeoutMs?: number
+}
+
+export interface GitLabConnectionResult {
+  ok: boolean
+  host: string
+  username?: string
+  name?: string
+  error?: string
+}
+
+export interface GitLabCreatedIssue {
+  iid: number
+  title: string
+  webUrl: string
+}
+
+export interface GitLabCreatedNote {
+  id: number
+  body: string
+}
+
+export interface GitLabPolledTrigger {
+  kind: 'issue_created' | 'issue_comment'
+  repo: string
+  issueIid: number
+  issueTitle: string
+  issueUrl: string
+  noteId?: number
+  author: string
+  body: string
+  createdAt: string
+}
+
+export interface GitLabPolledFiltered {
+  repo: string
+  title: string
+  reason: string
+}
+
+export function tokenFilePath(stateDir: string): string {
+  return path.join(stateDir, TOKEN_FILE_NAME)
+}
+
+export function readGitLabToken(stateDir: string): string {
+  const fp = tokenFilePath(stateDir)
+  if (!existsSync(fp)) return ''
+  try {
+    return readFileSync(fp, 'utf8').trim()
+  } catch {
+    return ''
+  }
+}
+
+export function writeGitLabToken(stateDir: string, token: string): void {
+  const fp = tokenFilePath(stateDir)
+  const trimmed = String(token ?? '').trim()
+  if (!trimmed) {
+    if (existsSync(fp)) rmSync(fp, { force: true })
+    return
+  }
+  mkdirSync(stateDir, { recursive: true })
+  writeFileSync(fp, `${trimmed}\n`, { encoding: 'utf8', mode: 0o600 })
+  try { chmodSync(fp, 0o600) } catch { /* ignore on non-POSIX */ }
+}
+
+export function maskToken(token: string): string {
+  const t = String(token ?? '').trim()
+  if (!t) return ''
+  if (t.length <= 8) return `${t.slice(0, 2)}***`
+  return `${t.slice(0, 6)}...${t.slice(-4)}`
+}
+
+export function normalizeGitLabHost(raw: string): string {
+  let s = String(raw ?? '').trim().replace(/\/+$/, '')
+  if (!s) return ''
+  if (!/^https?:\/\//i.test(s)) s = `https://${s}`
+  try {
+    const u = new URL(s)
+    return `${u.protocol}//${u.host}`
+  } catch {
+    return ''
+  }
+}
+
+function hostOnly(normalizedHost: string): string {
+  try {
+    return new URL(normalizedHost).host
+  } catch {
+    return normalizedHost.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
+  }
+}
+
+export function parseGitLabRemoteUrl(remoteUrl: string): { host: string; repo: string } | undefined {
+  const s = String(remoteUrl ?? '').trim()
+  if (!s) return undefined
+
+  // SSH SCP-like: git@gitlab.corp.internal:group/subgroup/repo.git
+  const scp = /^[^@]+@([^:]+):(.+?)(?:\.git)?\/?$/i.exec(s)
+  if (scp && !s.includes('://')) {
+    return {
+      host: scp[1].toLowerCase(),
+      repo: scp[2].replace(/^\/+/, '').replace(/\.git$/i, ''),
+    }
+  }
+
+  try {
+    const u = new URL(s)
+    const repo = u.pathname.replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/i, '')
+    if (!u.hostname || !repo.includes('/')) return undefined
+    return {
+      host: u.host.toLowerCase(),
+      repo,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+export async function discoverLocalGitLabRepos(
+  candidates: readonly { cwd: string; label?: string }[],
+  hostFilter?: string,
+): Promise<Array<{ host: string; repo: string; localPath: string; branch: string }>> {
+  const filterHost = hostFilter ? hostOnly(normalizeGitLabHost(hostFilter)).toLowerCase() : ''
+  const seen = new Set<string>()
+  const out: Array<{ host: string; repo: string; localPath: string; branch: string }> = []
+  for (const c of candidates) {
+    if (!c.cwd || !existsSync(c.cwd)) continue
+    try {
+      const { stdout: remote } = await execFileAsync('git', ['-C', c.cwd, 'remote', 'get-url', 'origin'], { timeout: 5_000 })
+      const parsed = parseGitLabRemoteUrl(remote)
+      if (!parsed) continue
+      if (filterHost && parsed.host !== filterHost && !parsed.host.includes(filterHost)) continue
+      const key = `${parsed.host}/${parsed.repo}`.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      let branch = 'main'
+      try {
+        const { stdout: b } = await execFileAsync('git', ['-C', c.cwd, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 5_000 })
+        if (b.trim() && b.trim() !== 'HEAD') branch = b.trim()
+      } catch { /* default main */ }
+      out.push({ host: parsed.host, repo: parsed.repo, localPath: c.cwd, branch })
+    } catch {
+      // Not a git repo or no origin remote.
+    }
+  }
+  return out
+}
+
+export function matchGitLabReposFuzzy(text: string, repos: readonly GitLabRepoMonitor[]): GitLabRepoMonitor[] {
+  const lq = String(text ?? '').toLowerCase()
+  return repos.filter(r => {
+    const segs = r.repo.toLowerCase().split(/[/_-]+/).filter(w => w.length >= 2)
+    const aliases = (r.aliases ?? []).map(a => a.toLowerCase()).filter(Boolean)
+    return segs.some(w => lq.includes(w)) || aliases.some(a => lq.includes(a))
+  })
+}
+
+async function resolveGlabBinary(): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync('which', ['glab'], {
+      env: { ...process.env, PATH: augmentedPath() },
+      timeout: 5_000,
+    })
+    const found = stdout.trim().split('\n')[0]
+    if (found && existsSync(found)) return found
+  } catch { /* check fallback dirs */ }
+  for (const dir of EXTRA_BIN_DIRS) {
+    const candidate = path.join(dir, 'glab')
+    if (existsSync(candidate)) return candidate
+  }
+  return undefined
+}
+
+async function resolveBrewBinary(): Promise<string | undefined> {
+  for (const p of ['/opt/homebrew/bin/brew', '/usr/local/bin/brew']) {
+    if (existsSync(p)) return p
+  }
+  try {
+    const { stdout } = await execFileAsync('which', ['brew'], {
+      env: { ...process.env, PATH: augmentedPath() },
+      timeout: 5_000,
+    })
+    const found = stdout.trim().split('\n')[0]
+    if (found && existsSync(found)) return found
+  } catch { /* unavailable */ }
+  return undefined
+}
+
+export async function detectGlab(host?: string): Promise<GlabStatus> {
+  const bin = await resolveGlabBinary()
+  if (!bin) return { installed: false }
+  let version = ''
+  try {
+    const { stdout, stderr } = await execFileAsync(bin, ['--version'], {
+      env: { ...process.env, PATH: augmentedPath() },
+      timeout: 8_000,
+    })
+    version = (stdout || stderr).trim().split('\n')[0] ?? ''
+  } catch {
+    version = 'unknown'
+  }
+  const status: GlabStatus = { installed: true, path: bin, version }
+  const normalized = host ? normalizeGitLabHost(host) : ''
+  if (normalized) {
+    const h = hostOnly(normalized)
+    status.authHost = h
+    try {
+      const { stdout, stderr } = await execFileAsync(bin, ['auth', 'status', '--hostname', h], {
+        env: { ...process.env, PATH: augmentedPath() },
+        timeout: 10_000,
+      })
+      status.authenticated = true
+      status.authMessage = (stdout || stderr).trim().split('\n')[0] ?? 'ok'
+    } catch (err) {
+      status.authenticated = false
+      status.authMessage = (err instanceof Error ? err.message : String(err)).split('\n')[0]?.slice(0, 160)
+    }
+  }
+  return status
+}
+
+export async function installGlab(opts?: {
+  syncLogin?: boolean
+  host?: string
+  token?: string
+}): Promise<{ ok: boolean; status: GlabStatus; log: string; error?: string }> {
+  const existing = await resolveGlabBinary()
+  let log = ''
+  if (existing) {
+    log = `glab already installed at ${existing}`
+  } else {
+    const brew = await resolveBrewBinary()
+    if (!brew) {
+      return {
+        ok: false,
+        status: { installed: false },
+        log: '',
+        error: 'Homebrew not found on this machine. Install Homebrew or place `glab` in ~/.local/bin/glab.',
+      }
+    }
+    try {
+      const { stdout, stderr } = await execFileAsync(brew, ['install', 'glab'], {
+        env: { ...process.env, PATH: augmentedPath(), HOMEBREW_NO_AUTO_UPDATE: '1' },
+        timeout: 180_000,
+        maxBuffer: 4 * 1024 * 1024,
+      })
+      log = `${stdout}\n${stderr}`.trim().slice(-2000)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return {
+        ok: false,
+        status: await detectGlab(opts?.host),
+        log: msg.slice(-1500),
+        error: `brew install glab failed: ${msg.split('\n')[0]?.slice(0, 180)}`,
+      }
+    }
+  }
+
+  const bin = await resolveGlabBinary()
+  if (opts?.syncLogin && bin && opts.host && opts.token) {
+    const normalized = normalizeGitLabHost(opts.host)
+    if (normalized) {
+      const h = hostOnly(normalized)
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(bin, ['auth', 'login', '--hostname', h, '--stdin'], {
+          env: { ...process.env, PATH: augmentedPath() },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+        let stderr = ''
+        child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8') })
+        child.on('error', reject)
+        child.on('close', (code) => {
+          if (code === 0) resolve()
+          else reject(new Error(stderr.trim() || `glab auth login exited ${code}`))
+        })
+        child.stdin.write(`${opts.token}\n`)
+        child.stdin.end()
+      }).then(() => {
+        log = `${log}\nglab auth login configured for ${h}`.trim()
+      }).catch((err) => {
+        log = `${log}\nglab auth login warning: ${err instanceof Error ? err.message : String(err)}`.trim()
+      })
+    }
+  }
+
+  const status = await detectGlab(opts?.host)
+  return { ok: status.installed, status, log }
+}
+
+function redactSecret(text: string, token?: string): string {
+  if (!token) return text
+  return text.split(token).join('***')
+}
+
+export async function gitlabApiRequest<T>(
+  opts: GitLabClientOptions,
+  method: 'GET' | 'POST' | 'PUT',
+  apiPath: string,
+  body?: unknown,
+): Promise<T> {
+  const normalized = normalizeGitLabHost(opts.host)
+  if (!normalized) throw new Error('GitLab Host is not configured')
+  const timeoutMs = opts.timeoutMs ?? 15_000
+
+  if (opts.authMode === 'glab') {
+    const bin = await resolveGlabBinary()
+    if (!bin) throw new Error('glab CLI is not installed')
+    const h = hostOnly(normalized)
+    const args = ['api', '--hostname', h, '--method', method, apiPath]
+    const payload = body !== undefined ? JSON.stringify(body) : undefined
+    if (payload !== undefined) args.push('--input', '-', '-H', 'Content-Type: application/json')
+    return await new Promise<T>((resolve, reject) => {
+      const child = spawn(bin, args, {
+        env: { ...process.env, PATH: augmentedPath() },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      const timer = setTimeout(() => { child.kill('SIGTERM'); reject(new Error('glab api timed out')) }, timeoutMs)
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (c: Buffer) => { stdout += c.toString('utf8') })
+      child.stderr.on('data', (c: Buffer) => { stderr += c.toString('utf8') })
+      child.on('error', (err) => { clearTimeout(timer); reject(err) })
+      child.on('close', (code) => {
+        clearTimeout(timer)
+        if (code !== 0) {
+          reject(new Error(`glab api failed (${code}): ${redactSecret(stderr.trim() || stdout.trim(), opts.token).slice(0, 200)}`))
+          return
+        }
+        try {
+          resolve((stdout.trim() ? JSON.parse(stdout) : {}) as T)
+        } catch (err) {
+          reject(new Error(`Invalid JSON from glab api: ${err instanceof Error ? err.message : String(err)}`))
+        }
+      })
+      if (payload !== undefined) child.stdin.write(payload)
+      child.stdin.end()
+    })
+  }
+
+  const url = new URL(`/api/v4/${apiPath.replace(/^\/+/, '')}`, normalized)
+  const payload = body !== undefined ? JSON.stringify(body) : undefined
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'User-Agent': 'dsh-superagent/0.2',
+  }
+  if (opts.token) headers['PRIVATE-TOKEN'] = opts.token
+  if (payload !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    headers['Content-Length'] = String(Buffer.byteLength(payload, 'utf8'))
+  }
+
+  const isHttps = url.protocol === 'https:'
+  const transport = isHttps ? https : http
+
+  return await new Promise<T>((resolve, reject) => {
+    const req = transport.request(url, {
+      method,
+      headers,
+      timeout: timeoutMs,
+      ...(isHttps ? { rejectUnauthorized: !opts.allowInsecureTls } : {}),
+    }, (res) => {
+      let data = ''
+      res.setEncoding('utf8')
+      res.on('data', (chunk) => { data += chunk })
+      res.on('end', () => {
+        const status = res.statusCode ?? 0
+        if (status >= 200 && status < 300) {
+          try {
+            resolve((data.trim() ? JSON.parse(data) : {}) as T)
+          } catch (err) {
+            reject(new Error(`Invalid JSON from GitLab API: ${err instanceof Error ? err.message : String(err)}`))
+          }
+          return
+        }
+        const safe = redactSecret(data.trim().slice(0, 220), opts.token)
+        reject(new Error(`GitLab API HTTP ${status}: ${safe || res.statusMessage || 'error'}`))
+      })
+    })
+    req.on('timeout', () => { req.destroy(new Error(`GitLab API timed out after ${Math.round(timeoutMs / 1000)}s`)) })
+    req.on('error', (err) => { reject(new Error(redactSecret(err.message, opts.token))) })
+    if (payload !== undefined) req.write(payload)
+    req.end()
+  })
+}
+
+export async function testGitLabConnection(opts: GitLabClientOptions): Promise<GitLabConnectionResult> {
+  const host = normalizeGitLabHost(opts.host)
+  if (!host) return { ok: false, host: opts.host, error: '请先填写 GitLab 地址' }
+  try {
+    const user = await gitlabApiRequest<{ username?: string; name?: string }>(opts, 'GET', 'user')
+    return { ok: true, host, username: user.username, name: user.name }
+  } catch (err) {
+    return { ok: false, host, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+export async function createGitLabIssue(
+  opts: GitLabClientOptions,
+  repo: string,
+  params: { title: string; description: string; labels?: string[] },
+): Promise<GitLabCreatedIssue> {
+  const enc = encodeURIComponent(repo)
+  const desc = params.description.includes(BOT_MARKER)
+    ? params.description
+    : `${params.description.trim()}\n\n${BOT_MARKER}`
+  const created = await gitlabApiRequest<{ iid: number; title: string; web_url?: string }>(
+    opts,
+    'POST',
+    `projects/${enc}/issues`,
+    {
+      title: params.title.trim().slice(0, 200),
+      description: desc,
+      ...(params.labels && params.labels.length > 0 ? { labels: params.labels.join(',') } : {}),
+    },
+  )
+  return {
+    iid: created.iid,
+    title: created.title,
+    webUrl: created.web_url ?? `${normalizeGitLabHost(opts.host)}/${repo}/-/issues/${created.iid}`,
+  }
+}
+
+export async function commentGitLabIssue(
+  opts: GitLabClientOptions,
+  repo: string,
+  iid: number,
+  body: string,
+): Promise<GitLabCreatedNote> {
+  const enc = encodeURIComponent(repo)
+  const marked = body.includes(BOT_MARKER) ? body : `${body.trim()}\n\n${BOT_MARKER}`
+  return await gitlabApiRequest<GitLabCreatedNote>(
+    opts,
+    'POST',
+    `projects/${enc}/issues/${iid}/notes`,
+    { body: marked },
+  )
+}
+
+export async function fetchIssueRelatedMrs(
+  opts: GitLabClientOptions,
+  repo: string,
+  iid: number,
+): Promise<GitLabDeliverableMr[]> {
+  const enc = encodeURIComponent(repo)
+  const list = await gitlabApiRequest<Array<{ iid: number; title: string; state: string; draft?: boolean; web_url?: string }>>(
+    opts,
+    'GET',
+    `projects/${enc}/issues/${iid}/related_merge_requests`,
+  )
+  if (!Array.isArray(list)) return []
+  return list.map(mr => ({
+    iid: `!${mr.iid}`,
+    title: mr.title,
+    status: mr.state === 'merged' ? 'Merged' : (mr.state === 'closed' ? 'Closed' : (mr.draft ? 'Draft' : 'Open')),
+    commits: 0,
+    url: mr.web_url,
+  }))
+}
+
+interface RawGitLabIssue {
+  iid: number
+  title: string
+  description?: string
+  labels?: string[]
+  web_url?: string
+  created_at?: string
+  updated_at?: string
+  author?: { username?: string; bot?: boolean }
+}
+
+interface RawGitLabNote {
+  id: number
+  body?: string
+  system?: boolean
+  created_at?: string
+  author?: { username?: string; bot?: boolean }
+}
+
+export async function pollGitLabRepo(
+  opts: GitLabClientOptions,
+  monitor: GitLabRepoMonitor,
+  rules: {
+    watchIssueCreate: boolean
+    watchIssueComment: boolean
+    requireLabelOrMention: boolean
+    globalLabels: string
+    username?: string
+  },
+  hasSeenNote: (key: string) => boolean,
+): Promise<{
+  accepted: GitLabPolledTrigger[]
+  filtered: GitLabPolledFiltered[]
+  seenKeysToMark: string[]
+  nextCursorIso: string
+}> {
+  const enc = encodeURIComponent(monitor.repo)
+  const afterParam = monitor.cursorIso ? `&updated_after=${encodeURIComponent(monitor.cursorIso)}` : ''
+  const issues = await gitlabApiRequest<RawGitLabIssue[]>(
+    opts,
+    'GET',
+    `projects/${enc}/issues?state=opened&order_by=updated_at&sort=desc&per_page=15${afterParam}`,
+  )
+  const effectiveLabels = (monitor.labelOverride?.trim() || rules.globalLabels || '')
+    .split(',')
+    .map(l => l.trim().toLowerCase())
+    .filter(Boolean)
+  const mentionToken = rules.username ? `@${rules.username.toLowerCase()}` : ''
+  const accepted: GitLabPolledTrigger[] = []
+  const filtered: GitLabPolledFiltered[] = []
+  const seenKeysToMark: string[] = []
+  const nextCursorIso = new Date().toISOString()
+
+  if (!Array.isArray(issues)) {
+    return { accepted, filtered, seenKeysToMark, nextCursorIso }
+  }
+
+  for (const iss of issues) {
+    const issueKey = `gl:${monitor.repo}#${iss.iid}:issue`
+    const issueUrl = iss.web_url ?? `${normalizeGitLabHost(opts.host)}/${monitor.repo}/-/issues/${iss.iid}`
+    const issueLabels = (iss.labels ?? []).map(l => l.toLowerCase())
+    const hasLabel = effectiveLabels.length > 0 && effectiveLabels.some(l => issueLabels.includes(l))
+    const desc = String(iss.description ?? '')
+    const hasMentionInDesc = Boolean(mentionToken && desc.toLowerCase().includes(mentionToken))
+    const isBotIssue = desc.includes(BOT_MARKER) || Boolean(iss.author?.bot)
+
+    if (rules.watchIssueCreate && !hasSeenNote(issueKey)) {
+      seenKeysToMark.push(issueKey)
+      if (isBotIssue) {
+        filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} ${iss.title}`, reason: '忽略 SuperAgent/机器人创建' })
+      } else if (rules.requireLabelOrMention && !hasLabel && !hasMentionInDesc) {
+        filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} ${iss.title}`, reason: '未命中 label 或 @提及' })
+      } else {
+        accepted.push({
+          kind: 'issue_created',
+          repo: monitor.repo,
+          issueIid: iss.iid,
+          issueTitle: iss.title,
+          issueUrl,
+          author: iss.author?.username ?? 'unknown',
+          body: `${iss.title}\n\n${desc}`.trim(),
+          createdAt: iss.created_at ?? nextCursorIso,
+        })
+      }
+    }
+
+    if (rules.watchIssueComment) {
+      let notes: RawGitLabNote[] = []
+      try {
+        notes = await gitlabApiRequest<RawGitLabNote[]>(
+          opts,
+          'GET',
+          `projects/${enc}/issues/${iss.iid}/notes?sort=asc&per_page=20`,
+        )
+      } catch {
+        continue
+      }
+      if (!Array.isArray(notes)) continue
+      for (const note of notes) {
+        if (note.system) continue
+        const noteKey = `gl:${monitor.repo}#${iss.iid}:note-${note.id}`
+        if (hasSeenNote(noteKey)) continue
+        seenKeysToMark.push(noteKey)
+        const body = String(note.body ?? '')
+        if (body.includes(BOT_MARKER) || note.author?.bot) {
+          filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} 评论 #${note.id}`, reason: '忽略自身回声/机器人评论' })
+          continue
+        }
+        const mentioned = Boolean(mentionToken && body.toLowerCase().includes(mentionToken))
+        if (rules.requireLabelOrMention && !hasLabel && !mentioned) {
+          filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} 评论 #${note.id}`, reason: '未命中 label 或 @提及' })
+          continue
+        }
+        accepted.push({
+          kind: 'issue_comment',
+          repo: monitor.repo,
+          issueIid: iss.iid,
+          issueTitle: iss.title,
+          issueUrl,
+          noteId: note.id,
+          author: note.author?.username ?? 'unknown',
+          body,
+          createdAt: note.created_at ?? nextCursorIso,
+        })
+      }
+    }
+  }
+
+  return { accepted, filtered, seenKeysToMark, nextCursorIso }
+}

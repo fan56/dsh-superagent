@@ -9,7 +9,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { DEFAULT_WORKSPACE_CONCURRENCY, normalizeOrchestratorCombo } from './config.ts'
 import type { SuperAgentRuntime } from './runtime.ts'
-import type { QuestionAnswerPayload, SuperAgentSettings, WorkspaceConfig } from './types.ts'
+import type { GitLabRepoMonitor, IssuePolicy, QuestionAnswerPayload, SuperAgentSettings, WorkspaceConfig } from './types.ts'
 
 export const API_PREFIX = '/api/superagent'
 
@@ -17,15 +17,28 @@ export const API_ENDPOINTS = [
   'snapshot',
   'submit',
   'request/disambiguate',
+  'request/confirm-repo',
   'question/answer',
   'session/steer',
   'session/stop',
+  'session/approve',
   'worktree/inspect',
   'worktree/cleanup',
   'workspace/upsert',
   'workspace/remove',
   'workspace/import',
   'config/update',
+  'completions/mark-read',
+  'gitlab/test',
+  'gitlab/glab/status',
+  'gitlab/glab/install',
+  'gitlab/token/set',
+  'gitlab/repo/upsert',
+  'gitlab/repo/toggle',
+  'gitlab/repo/remove',
+  'gitlab/repo/discover',
+  'gitlab/poll',
+  'track/read',
   'metrics',
   'metrics/export',
 ] as const
@@ -64,10 +77,118 @@ export async function dispatchRpc(
       const text = typeof body.text === 'string' ? body.text : ''
       const workspaceId = typeof body.workspaceId === 'string' && body.workspaceId ? body.workspaceId : undefined
       const targetSessionId = typeof body.targetSessionId === 'string' && body.targetSessionId ? body.targetSessionId : undefined
+      const targetSpec = typeof body.targetSpec === 'string' && body.targetSpec ? body.targetSpec : undefined
+      const targetRepos = Array.isArray(body.targetRepos) ? body.targetRepos.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : undefined
+      const issuePolicy: IssuePolicy | undefined = (body.issuePolicy === 'auto' || body.issuePolicy === 'force_new' || body.issuePolicy === 'issue_only') ? body.issuePolicy : undefined
+      const projectSlug = typeof body.projectSlug === 'string' && body.projectSlug.trim() ? body.projectSlug.trim() : undefined
+      const issueTitle = typeof body.issueTitle === 'string' && body.issueTitle.trim() ? body.issueTitle.trim() : undefined
+      const issueLabels = Array.isArray(body.issueLabels) ? body.issueLabels.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : undefined
       const forceOrchestrator = typeof body.forceOrchestrator === 'boolean' ? body.forceOrchestrator : undefined
       const mode = body.mode === 'wayfinder' ? 'wayfinder' : 'fast'
-      const card = await runtime.submitRequest({ text, workspaceId, targetSessionId, forceOrchestrator, mode })
+      const card = await runtime.submitRequest({ text, workspaceId, targetSessionId, targetSpec, targetRepos, issuePolicy, projectSlug, issueTitle, issueLabels, forceOrchestrator, mode })
       return { card, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'request/confirm-repo': {
+      const requestId = typeof body.requestId === 'string' ? body.requestId : ''
+      const targets = Array.isArray(body.targets) ? body.targets.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : []
+      const res = await runtime.confirmRepoForRequest({ requestId, targets })
+      if (!res.ok) throw new Error(String(res.error ?? 'confirm-repo failed'))
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'session/approve': {
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+      if (!sessionId) throw new Error('sessionId is required')
+      const session = runtime.approveSession(sessionId)
+      return { session, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'completions/mark-read': {
+      const count = runtime.markCompletionsRead()
+      return { count, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'gitlab/test': {
+      const result = await runtime.testGitLabConnection()
+      return { result, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'gitlab/glab/status': {
+      const status = await runtime.getGlabStatus()
+      return { status, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'gitlab/glab/install': {
+      const syncLogin = body.syncLogin === true
+      const result = await runtime.installGlabCli(syncLogin)
+      return { result, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'gitlab/token/set': {
+      const token = typeof body.token === 'string' ? body.token : ''
+      const status = runtime.setGitLabToken(token)
+      return { status, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'gitlab/repo/upsert': {
+      const repo = typeof body.repo === 'string' ? body.repo.trim() : ''
+      const localPath = typeof body.localPath === 'string' ? body.localPath.trim() : ''
+      if (!repo) throw new Error('repo is required')
+      const existing = runtime.store.data.gitlabRepos.find(r => r.repo.toLowerCase() === repo.toLowerCase())
+      const aliases = Array.isArray(body.aliases)
+        ? body.aliases.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : (existing?.aliases ?? repo.split(/[/_-]+/).filter(Boolean))
+      const monitor: GitLabRepoMonitor = {
+        repo,
+        localPath: localPath || existing?.localPath || '',
+        branch: (typeof body.branch === 'string' && body.branch.trim()) ? body.branch.trim() : (existing?.branch ?? 'main'),
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : (existing?.enabled ?? true),
+        status: existing?.status ?? 'healthy',
+        ...(existing?.statusNote ? { statusNote: existing.statusNote } : {}),
+        ...(existing?.lastPollAt ? { lastPollAt: existing.lastPollAt } : {}),
+        ...(existing?.cursorIso ? { cursorIso: existing.cursorIso } : {}),
+        arrived24h: existing?.arrived24h ?? 0,
+        filtered24h: existing?.filtered24h ?? 0,
+        ...(typeof body.labelOverride === 'string' ? { labelOverride: body.labelOverride.trim() } : (existing?.labelOverride ? { labelOverride: existing.labelOverride } : {})),
+        aliases,
+      }
+      runtime.store.upsertGitLabRepo(monitor)
+      return { repo: monitor, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'gitlab/repo/toggle': {
+      const repo = typeof body.repo === 'string' ? body.repo.trim() : ''
+      const existing = runtime.store.data.gitlabRepos.find(r => r.repo.toLowerCase() === repo.toLowerCase())
+      if (!existing) throw new Error(`GitLab repo ${repo} not found`)
+      existing.enabled = typeof body.enabled === 'boolean' ? body.enabled : !existing.enabled
+      runtime.store.upsertGitLabRepo(existing)
+      return { repo: existing, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'gitlab/repo/remove': {
+      const repo = typeof body.repo === 'string' ? body.repo.trim() : ''
+      runtime.store.removeGitLabRepo(repo)
+      return { ok: true, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'gitlab/repo/discover': {
+      const discovered = await runtime.discoverGitLabRepos()
+      return { discovered, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'gitlab/poll': {
+      const repo = typeof body.repo === 'string' && body.repo.trim() ? body.repo.trim() : undefined
+      const result = await runtime.pollGitLabNow(repo)
+      return { result, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'track/read': {
+      const trackId = typeof body.trackId === 'string' ? body.trackId.trim() : ''
+      if (!trackId) throw new Error('trackId is required')
+      const res = runtime.readTrack(trackId)
+      if (!res) throw new Error(`Track ${trackId} not found`)
+      return res
     }
 
     case 'request/disambiguate': {
@@ -204,6 +325,25 @@ export async function dispatchRpc(
         'decisionConfidenceThreshold',
         'decisionMarginThreshold',
         'telemetryEnabled',
+        'gitlabEnabled',
+        'gitlabHost',
+        'gitlabAuthMode',
+        'gitlabUsername',
+        'gitlabAllowInsecureTls',
+        'gitlabPollIntervalSec',
+        'gitlabWatchIssueCreate',
+        'gitlabWatchIssueComment',
+        'gitlabRequireLabelOrMention',
+        'gitlabIssueLabels',
+        'newProjectRoot',
+        'scratchRoot',
+        'tracksDir',
+        'scratchRetentionDays',
+        'prepareCommand',
+        'notifyScope',
+        'notifyDesktop',
+        'notifyGitlabComment',
+        'notifyFeishuPush',
       ]
       for (const k of keys) {
         if (k in body && body[k] !== undefined) {

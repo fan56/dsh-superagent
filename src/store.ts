@@ -10,7 +10,12 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type {
+  CompletionNotice,
   DispatchRecord,
+  EvalRecord,
+  GitLabFilteredItem,
+  GitLabRepoMonitor,
+  LocalTrackRecord,
   ManagedSession,
   QuestionCategory,
   QuestionItemSnapshot,
@@ -31,17 +36,29 @@ const MAX_DISPATCHES = 400
 const MAX_SESSIONS = 400
 const MAX_QUESTIONS = 500
 const MAX_INBOX = 200
+const MAX_FILTERED = 200
+const MAX_SEEN_NOTES = 1000
+const MAX_EVALS = 300
+const MAX_COMPLETIONS = 100
+const MAX_TRACKS = 200
 
 export function createEmptyState(): SuperAgentStateData {
   return {
     version: 1,
     nextTicketSeq: 1,
+    nextTrackSeq: 1,
     workspaces: [],
     requests: [],
     dispatches: [],
     sessions: [],
     questions: [],
     routerInbox: [],
+    gitlabRepos: [],
+    gitlabFiltered: [],
+    gitlabSeenNoteIds: [],
+    tracks: [],
+    evals: [],
+    completions: [],
     runtime: {
       routerState: 'idle',
       paused: false,
@@ -142,15 +159,31 @@ export class SuperAgentStore {
       const nextTicketSeq = typeof raw.nextTicketSeq === 'number' && raw.nextTicketSeq > maxSeq
         ? Math.floor(raw.nextTicketSeq)
         : Math.max(1, maxSeq + 1)
+      const tracks = Array.isArray(raw.tracks) ? raw.tracks : []
+      let maxTrackSeq = 0
+      for (const tr of tracks) {
+        const m = typeof tr.id === 'string' ? /^TRK-(\d+)$/i.exec(tr.id.trim()) : null
+        if (m) maxTrackSeq = Math.max(maxTrackSeq, Number.parseInt(m[1], 10))
+      }
+      const nextTrackSeq = typeof raw.nextTrackSeq === 'number' && raw.nextTrackSeq > maxTrackSeq
+        ? Math.floor(raw.nextTrackSeq)
+        : Math.max(1, maxTrackSeq + 1)
       return {
         version: 1,
         nextTicketSeq,
+        nextTrackSeq,
         workspaces: Array.isArray(raw.workspaces) ? raw.workspaces : [],
         requests: Array.isArray(raw.requests) ? raw.requests : [],
         dispatches: Array.isArray(raw.dispatches) ? raw.dispatches : [],
         sessions,
         questions: Array.isArray(raw.questions) ? raw.questions : [],
         routerInbox: Array.isArray(raw.routerInbox) ? raw.routerInbox : [],
+        gitlabRepos: Array.isArray(raw.gitlabRepos) ? raw.gitlabRepos : [],
+        gitlabFiltered: Array.isArray(raw.gitlabFiltered) ? raw.gitlabFiltered : [],
+        gitlabSeenNoteIds: Array.isArray(raw.gitlabSeenNoteIds) ? raw.gitlabSeenNoteIds : [],
+        tracks,
+        evals: Array.isArray(raw.evals) ? raw.evals : [],
+        completions: Array.isArray(raw.completions) ? raw.completions : [],
         runtime: {
           routerState: raw.runtime?.routerState ?? 'idle',
           paused: raw.runtime?.paused ?? false,
@@ -194,6 +227,23 @@ export class SuperAgentStore {
     }
     if (this.data.routerInbox.length > MAX_INBOX) {
       this.data.routerInbox = this.data.routerInbox.slice(-MAX_INBOX)
+    }
+    if (this.data.gitlabFiltered.length > MAX_FILTERED) {
+      this.data.gitlabFiltered = this.data.gitlabFiltered.slice(-MAX_FILTERED)
+    }
+    if (this.data.gitlabSeenNoteIds.length > MAX_SEEN_NOTES) {
+      this.data.gitlabSeenNoteIds = this.data.gitlabSeenNoteIds.slice(-MAX_SEEN_NOTES)
+    }
+    if (this.data.evals.length > MAX_EVALS) {
+      this.data.evals = this.data.evals.slice(-MAX_EVALS)
+    }
+    if (this.data.completions.length > MAX_COMPLETIONS) {
+      this.data.completions = this.data.completions.slice(-MAX_COMPLETIONS)
+    }
+    if (this.data.tracks.length > MAX_TRACKS) {
+      const keepActive = this.data.tracks.filter(t => t.state === 'active')
+      const rest = this.data.tracks.filter(t => t.state !== 'active').slice(-(MAX_TRACKS - keepActive.length))
+      this.data.tracks = [...rest, ...keepActive]
     }
   }
 
@@ -283,6 +333,79 @@ export class SuperAgentStore {
     this.data.routerInbox.push(item)
     this.save()
     return item
+  }
+
+  allocateTrackId(): string {
+    const seq = Math.max(1, Math.floor(this.data.nextTrackSeq ?? 1))
+    this.data.nextTrackSeq = seq + 1
+    return `TRK-${seq}`
+  }
+
+  upsertGitLabRepo(monitor: GitLabRepoMonitor): GitLabRepoMonitor {
+    const idx = this.data.gitlabRepos.findIndex(r => r.repo.toLowerCase() === monitor.repo.toLowerCase())
+    if (idx >= 0) this.data.gitlabRepos[idx] = monitor
+    else this.data.gitlabRepos.push(monitor)
+    this.save()
+    return monitor
+  }
+
+  removeGitLabRepo(repo: string): boolean {
+    const before = this.data.gitlabRepos.length
+    this.data.gitlabRepos = this.data.gitlabRepos.filter(r => r.repo.toLowerCase() !== repo.toLowerCase())
+    if (this.data.gitlabRepos.length !== before) {
+      this.save()
+      return true
+    }
+    return false
+  }
+
+  addGitLabFiltered(item: GitLabFilteredItem): GitLabFilteredItem {
+    this.data.gitlabFiltered.push(item)
+    this.save()
+    return item
+  }
+
+  hasSeenNote(noteKey: string): boolean {
+    return this.data.gitlabSeenNoteIds.includes(noteKey)
+  }
+
+  markNoteSeen(noteKey: string): void {
+    if (!this.data.gitlabSeenNoteIds.includes(noteKey)) {
+      this.data.gitlabSeenNoteIds.push(noteKey)
+    }
+  }
+
+  upsertTrack(track: LocalTrackRecord): LocalTrackRecord {
+    const idx = this.data.tracks.findIndex(t => t.id === track.id)
+    if (idx >= 0) this.data.tracks[idx] = track
+    else this.data.tracks.push(track)
+    this.save()
+    return track
+  }
+
+  getTrack(trackId: string): LocalTrackRecord | undefined {
+    return this.data.tracks.find(t => t.id === trackId)
+  }
+
+  addEval(record: EvalRecord): EvalRecord {
+    this.data.evals.push(record)
+    this.save()
+    return record
+  }
+
+  addCompletion(notice: CompletionNotice): CompletionNotice {
+    this.data.completions.push(notice)
+    this.save()
+    return notice
+  }
+
+  markCompletionsRead(): number {
+    let count = 0
+    for (const c of this.data.completions) {
+      if (!c.read) { c.read = true; count++ }
+    }
+    if (count > 0) this.save()
+    return count
   }
 
   recomputeRollups(): void {

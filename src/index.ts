@@ -23,6 +23,32 @@ export { DecisionClient, extractConfidenceAndMargin } from './decision.ts'
 export { QuestionQueue } from './question-queue.ts'
 export { extractExplicitTicketKey, extractEntities, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
 export { isGitRepo, createTicketWorktree, inspectWorktree, cleanupWorktree, gcOrphanWorktrees } from './worktree.ts'
+export {
+  BOT_MARKER,
+  readGitLabToken,
+  writeGitLabToken,
+  maskToken,
+  normalizeGitLabHost,
+  parseGitLabRemoteUrl,
+  discoverLocalGitLabRepos,
+  matchGitLabReposFuzzy,
+  detectGlab,
+  installGlab,
+  testGitLabConnection,
+  createGitLabIssue,
+  commentGitLabIssue,
+  fetchIssueRelatedMrs,
+  pollGitLabRepo,
+} from './gitlab.ts'
+export {
+  slugifyProjectName,
+  createLocalTrack,
+  syncLocalTrackFile,
+  readLocalTrackFile,
+  provisionNewProjectDir,
+  provisionScratchDir,
+  gcExpiredScratchDirs,
+} from './tracks.ts'
 export { dispatchRpc, API_PREFIX, API_ENDPOINTS } from './panel-rpc.ts'
 
 export function apply(ctx: Context, config?: Partial<SuperAgentSettings>): void {

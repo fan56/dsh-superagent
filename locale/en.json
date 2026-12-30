@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "SuperAgent",
-    "description": "One entry for many workspaces: a router turns requests into tasks, Orchestrator workers run them, and ask-user questions queue up for you.",
+    "description": "Local-track-first control plane with optional self-hosted GitLab multi-repo polling, one-click glab installer, bottom dock composer, greenfield/scratch sandboxes, and completion notifications.",
     "detail": "detail/DETAIL.md"
   }
 }

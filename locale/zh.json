@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "SuperAgent",
-    "description": "多工作区统一入口：Router 把需求转成任务，Orchestrator Worker 并行执行，提问进入队列不丢失。",
+    "description": "本地 Track 优先、可选自建 GitLab 多仓监控与一键安装 glab 的静默控制面：需求对接底部浮岛输入框、跨仓追踪、全新项目与临时沙箱。",
     "detail": "detail/DETAIL.zh-CN.md"
   }
 }

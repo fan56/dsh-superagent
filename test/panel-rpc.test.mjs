@@ -108,6 +108,46 @@ test('panel rpc handles workspace CRUD, config updates, orchestrator combos, and
     const exp = await dispatchRpc(runtime, 'metrics/export', { windowDays: 7, format: 'csv' })
     assert.equal(exp.format, 'csv')
 
+    // v0.2 GitLab token, repo monitor, local track, and completion endpoints
+    const tokRes = await dispatchRpc(runtime, 'gitlab/token/set', { token: 'glpat-abcdef123456' })
+    assert.equal(tokRes.status.configured, true)
+    assert.equal(tokRes.snapshot.gitlabTokenConfigured, true)
+    assert.equal(tokRes.snapshot.gitlabTokenMask.includes('glpat-abcdef123456'), false)
+
+    const repoUp = await dispatchRpc(runtime, 'gitlab/repo/upsert', {
+      repo: 'team-a/alert-service',
+      localPath: dir,
+      aliases: ['告警', 'alert'],
+    })
+    assert.equal(repoUp.snapshot.gitlabRepos.length, 1)
+
+    const toggled = await dispatchRpc(runtime, 'gitlab/repo/toggle', { repo: 'team-a/alert-service' })
+    assert.equal(toggled.repo.enabled, false)
+    await dispatchRpc(runtime, 'gitlab/repo/toggle', { repo: 'team-a/alert-service', enabled: true })
+
+    // Fuzzy ambiguous requirement triggers clarify-repo without spawning worker
+    const amb = await dispatchRpc(runtime, 'submit', { text: '优化一下整体链路追踪', targetSpec: 'auto' })
+    assert.equal(amb.card.state, 'clarifying')
+    assert.deepEqual(amb.card.repoClarifyCandidates, ['team-a/alert-service'])
+
+    const v2Cfg = await dispatchRpc(runtime, 'config/update', {
+      gitlabHost: 'https://gitlab.corp.internal',
+      gitlabAllowInsecureTls: true,
+      gitlabPollIntervalSec: 45,
+      notifyScope: 'with_done',
+    })
+    assert.equal(v2Cfg.settings.gitlabHost, 'https://gitlab.corp.internal')
+    assert.equal(v2Cfg.settings.gitlabAllowInsecureTls, true)
+    assert.equal(v2Cfg.settings.gitlabPollIntervalSec, 45)
+    assert.equal(v2Cfg.settings.notifyScope, 'with_done')
+
+    // Mark completions read
+    runtime.store.addCompletion({ id: 'c1', ticketKey: 'T-1', repo: 'demo-ws', summary: 'done', createdAt: Date.now() })
+    const readRes = await dispatchRpc(runtime, 'completions/mark-read', {})
+    assert.equal(readRes.count, 1)
+
+    await dispatchRpc(runtime, 'gitlab/repo/remove', { repo: 'team-a/alert-service' })
+
     const removed = await dispatchRpc(runtime, 'workspace/remove', { id: added.workspace.id })
     assert.equal(removed.snapshot.workspaces.length, 0)
   } finally {
