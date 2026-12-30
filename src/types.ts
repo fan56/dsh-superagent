@@ -172,6 +172,7 @@ export interface LocalTrackRecord {
   repos: string[]
   sessionIds: string[]
   issues: GitLabIssueLink[]
+  followUps?: Array<{ id: string; text: string; createdAt: number }>
   state: 'active' | 'done' | 'failed'
   summaryFile?: string
   summaryUpdatedAt?: number

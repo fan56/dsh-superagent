@@ -529,10 +529,20 @@ export function buildDeterministicTrackSummary(
     `针对「${(track.requirement || track.title).replace(/\s+/g, ' ').slice(0, 100)}」：${items.length} 个子任务已完成执行（${leadParts.join('，')}）。`,
     '',
     ...summaryBullets,
+  ]
+
+  if (track.followUps && track.followUps.length > 0) {
+    lines.push('', '### 追加跟进与追问结果', '')
+    for (const fu of track.followUps) {
+      lines.push(`- ${fu.text.replace(/\s+/g, ' ').trim()}`)
+    }
+  }
+
+  lines.push(
     '',
     '## 重点风险与关注项',
     '',
-  ]
+  )
 
   const flaggedLines: string[] = []
   for (const { it, facts } of factsByItem) {
@@ -604,13 +614,22 @@ export async function synthesizeTrackSummaryWithLlm(params: {
     skillRules,
   ].join('\n')
 
+  const followUps = track.followUps ?? []
+  const recentQa = readQaHistory(getTrackQaPath(track.trackDir)).slice(-6)
+  const qaBlock = recentQa
+    .map(t => `${t.role === 'user' ? '用户追问' : '助手回答'}: ${redactMarkdownSecrets(t.content, 600)}`)
+    .join('\n\n')
+
   const prompt = [
-    `请根据用户的原始需求，综合下面 ${items.length} 个子任务的报告内容，写出一份完整的验收总结（严格遵守 talk-like-human 规则）。`,
+    `请根据用户的原始需求${followUps.length > 0 ? '以及全部追加问题与跟进要求' : ''}，综合下面 ${items.length} 个子任务的报告内容，写出一份完整的验收总结（严格遵守 talk-like-human 规则）。`,
     '',
     '输出结构要求（严格按顺序）：',
     '1. `## 总结`：',
     '   - 第一句直接回答用户的原始需求问题（写清整体现状和明确结论）。',
     '   - 紧接着用 1 到 3 段或精炼要点综合提炼所有子任务查到的真实事实（例如哪些服务正常、版本/副本/关键指标情况、主要发现的共性问题）。',
+    ...(followUps.length > 0
+      ? ['   - 必须逐条明确回答「追加问题与跟进要求」中的每一项，写清最新核查/修复后的结论与依据。']
+      : []),
     '   - 严禁只写「共 N 个子任务，M 个需关注」这种空壳统计句，不要把总结甩回给用户自己翻子报告。',
     '2. `## 重点风险与关注项`：',
     '   - 把各子报告里的真实问题、异常指标、配置偏差、未完成的验证、缺 Proof 等合并去重，写明具体仓库/服务名、数字和原因。',
@@ -629,6 +648,10 @@ export async function synthesizeTrackSummaryWithLlm(params: {
     '',
     `## 原始需求（${track.id}）`,
     track.requirement || track.title,
+    ...(followUps.length > 0
+      ? ['', '## 追加问题与跟进要求', ...followUps.map((fu, i) => `${i + 1}. (${new Date(fu.createdAt).toISOString()}) ${fu.text.trim()}`)]
+      : []),
+    ...(qaBlock ? ['', '## 近期验收追问', qaBlock] : []),
     '',
     '## 各子任务报告',
     subBlocks,

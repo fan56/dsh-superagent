@@ -960,6 +960,7 @@ export class SuperAgentRuntime {
         card.trackId = explicitTrack.id
         card.state = 'routing'
         card.updatedAt = Date.now()
+        this.recordTrackFollowUp(explicitTrack.id, text)
         this.store.save()
         const linked = this.store.data.sessions.filter(
           s => s.trackId === explicitTrack.id || explicitTrack.sessionIds.includes(s.id),
@@ -1512,6 +1513,24 @@ export class SuperAgentRuntime {
     return { ok: true, routedAsNew: true }
   }
 
+  /** Record a follow-up request on a Track and invalidate its cached summary so it re-aggregates. */
+  private recordTrackFollowUp(trackId: string, text: string): void {
+    const track = this.store.getTrack(trackId)
+    if (!track) return
+    const trimmed = text.trim().slice(0, 600)
+    if (!trimmed) return
+    const next = [
+      ...(track.followUps ?? []),
+      { id: newId('fu'), text: trimmed, createdAt: Date.now() },
+    ].slice(-15)
+    track.followUps = next
+    track.state = 'active'
+    track.summaryUpdatedAt = 0
+    syncLocalTrackFile(track, this.store.data.sessions, { preserveState: true })
+    this.store.upsertTrack(track)
+    this.store.save()
+  }
+
   /** Attach a follow-up update or nudge to an existing managed Worker session. */
   async attachToSession(params: {
     requestId: string
@@ -1578,6 +1597,9 @@ export class SuperAgentRuntime {
     const followUpPrompt = `[Follow-up Update]\n${params.message}`
     let queued = false
     if (session.state === 'running' || session.state === 'starting') {
+      session.awaitingReview = false
+      session.updatedAt = now
+      this.store.upsertSession(session)
       await this.steerSession(session.id, followUpPrompt)
       if (req) {
         req.routerNote = `已追加插话至 ${session.ticketKey} · ${wsName}`
@@ -1594,6 +1616,7 @@ export class SuperAgentRuntime {
 
       if (hasSlot) {
         session.state = 'starting'
+        session.awaitingReview = false
         session.holdsSlot = true
         session.endedAt = undefined
         session.pendingPrompt = undefined
@@ -1619,6 +1642,7 @@ export class SuperAgentRuntime {
       } else {
         queued = true
         session.state = 'queued'
+        session.awaitingReview = false
         session.holdsSlot = false
         session.pendingPrompt = followUpPrompt
         session.updatedAt = now
@@ -1626,6 +1650,20 @@ export class SuperAgentRuntime {
         if (req) {
           req.routerNote = `已关联 ${session.ticketKey} · ${wsName} · 槽位已满，排队等待续跑`
         }
+      }
+    }
+
+    if (req && req.state === 'routing') {
+      req.state = queued ? 'queued' : 'in_progress'
+      req.updatedAt = now
+    }
+    if (session.trackId) {
+      const tr = this.store.getTrack(session.trackId)
+      if (tr) {
+        tr.state = 'active'
+        tr.summaryUpdatedAt = 0
+        syncLocalTrackFile(tr, this.store.data.sessions, { preserveState: true })
+        this.store.upsertTrack(tr)
       }
     }
 

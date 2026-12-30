@@ -176,6 +176,7 @@ test('synthesizeTrackSummaryWithLlm injects talk-like-human skill, preserves pro
       repos: ['svc-a', 'svc-b'],
       sessionIds: ['s1', 's2'],
       issues: [],
+      followUps: [{ id: 'fu_1', text: '是否会导致事件丢失或重复？', createdAt: 1700000000000 }],
       state: 'done',
       createdAt: 1,
       updatedAt: 2,
@@ -223,6 +224,8 @@ test('synthesizeTrackSummaryWithLlm injects talk-like-human skill, preserves pro
     assert.ok(capturedSystem.includes('talk-like-human'))
     assert.ok(capturedSystem.includes('第一句说结论或结果'))
     assert.ok(capturedPrompt.includes('## 总结'))
+    assert.ok(capturedPrompt.includes('## 追加问题与跟进要求'))
+    assert.ok(capturedPrompt.includes('是否会导致事件丢失或重复？'))
     assert.ok(capturedPrompt.includes('proof://s1'))
     assert.equal(okRes.model, 'test/model')
     assert.equal(okRes.verdict, 'attention')

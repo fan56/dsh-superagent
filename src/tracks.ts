@@ -40,10 +40,20 @@ function renderTrackMarkdown(track: LocalTrackRecord, sessions: readonly Managed
     '## Requirement',
     '',
     track.requirement.trim() || '_(empty)_',
+  ]
+
+  if (track.followUps && track.followUps.length > 0) {
+    lines.push('', '## Follow-up Requests', '')
+    for (const fu of track.followUps) {
+      lines.push(`- (${new Date(fu.createdAt).toISOString()}) ${fu.text.replace(/\s+/g, ' ').trim()}`)
+    }
+  }
+
+  lines.push(
     '',
     '## Sub-Tickets',
     '',
-  ]
+  )
 
   if (linked.length === 0) {
     lines.push('- _(pending dispatch)_')
@@ -117,9 +127,13 @@ export function createLocalTrack(
   return record
 }
 
-export function syncLocalTrackFile(track: LocalTrackRecord, sessions: readonly ManagedSession[]): void {
+export function syncLocalTrackFile(
+  track: LocalTrackRecord,
+  sessions: readonly ManagedSession[],
+  opts?: { preserveState?: boolean },
+): void {
   const linked = sessions.filter(s => track.sessionIds.includes(s.id) || s.trackId === track.id)
-  if (linked.length > 0) {
+  if (!opts?.preserveState && linked.length > 0) {
     if (linked.every(s => s.state === 'done' || s.state === 'idle')) {
       track.state = 'done'
     } else if (linked.some(s => s.state === 'failed' || s.state === 'aborted') && linked.every(s => s.state === 'failed' || s.state === 'aborted' || s.state === 'done' || s.state === 'idle')) {
