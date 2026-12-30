@@ -206,31 +206,37 @@ test('synthesizeTrackSummaryWithLlm injects talk-like-human skill, preserves pro
     ]
 
     let capturedPrompt = ''
+    let capturedSystem = ''
     const okRes = await synthesizeTrackSummaryWithLlm({
       track,
       items,
-      callLlm: async (prompt) => {
+      callLlm: async (prompt, systemPrompt) => {
         capturedPrompt = prompt
+        capturedSystem = systemPrompt || ''
         return {
-          text: '1 个通过，1 个有关注项。\n\n| 任务 | 仓库 | 验收状态 | Proof | 结论 |\n|---|---|---|---|---|\n| [T-12](session://s1) | svc-a | 已自证 PASS | [查看 Proof](proof://s1) | Pod 全部正常 |\n| [T-13](session://s2) | svc-b | 有关注项 | — | 内存偏高 |',
+          text: '## 总结\n\n整体正常运行，svc-b 内存偏高需关注。\n\n## 各仓结论速览\n\n| 任务 | 仓库 | 验收状态 | Proof | 真实结论 |\n|---|---|---|---|---|\n| [T-12](session://s1) | svc-a | 已自证 PASS | [查看 Proof](proof://s1) | Pod 全部正常 |\n| [T-13](session://s2) | svc-b | 有关注项 | — | 内存偏高 |',
           model: 'test/model',
         }
       },
     })
-    assert.ok(capturedPrompt.includes('talk-like-human'))
-    assert.ok(capturedPrompt.includes('第一句说结论或结果'))
+    assert.ok(capturedSystem.includes('talk-like-human'))
+    assert.ok(capturedSystem.includes('第一句说结论或结果'))
+    assert.ok(capturedPrompt.includes('## 总结'))
     assert.ok(capturedPrompt.includes('proof://s1'))
     assert.equal(okRes.model, 'test/model')
     assert.equal(okRes.verdict, 'attention')
     assert.ok(readFileSync(okRes.summaryFile, 'utf8').includes('[查看 Proof](proof://s1)'))
 
-    // Fallback when LLM fails
+    // Fallback when LLM fails extracts real repo headlines and records reason
     const fbRes = await synthesizeTrackSummaryWithLlm({
       track,
       items,
       callLlm: async () => { throw new Error('llm offline') },
     })
     assert.equal(fbRes.model, 'deterministic')
+    assert.ok(fbRes.markdown.includes('## 总结'))
+    assert.ok(fbRes.markdown.includes('svc-a all pods healthy'))
+    assert.ok(fbRes.markdown.includes('llm offline'))
     assert.ok(fbRes.markdown.includes('[查看 Proof](proof://s1)'))
     assert.ok(fbRes.markdown.includes('T-13'))
   } finally {

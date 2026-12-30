@@ -418,9 +418,75 @@ export function deriveOverallVerdict(items: TrackSubReportInput[]): ProofVerdict
   return 'pass'
 }
 
+function stripMdNoise(line: string): string {
+  return line
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^[-*]\s+/, '')
+    .replace(/^>\s?/, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Extract the real headline conclusion and up to 2 concrete findings from a Markdown report. */
+export function extractReportExcerptFacts(markdown: string): { headline: string; findings: string[] } {
+  const lines = String(markdown ?? '').replace(/\r\n/g, '\n').split('\n').map(l => l.trim())
+  let headline = ''
+
+  // Prefer the first substantive line after a conclusion heading or inline conclusion label.
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]
+    if (!raw) continue
+    if (/^(?:#{1,4}\s*)?(?:\d+\.\s*)?(?:检查结论|本服务结论|最终结论|总结|结论)/.test(stripMdNoise(raw))) {
+      const inline = stripMdNoise(raw).replace(/^(?:\d+\.\s*)?(?:检查结论|本服务结论|最终结论|总结|结论)\s*[:：]\s*/, '').trim()
+      if (inline.length >= 10) {
+        headline = inline.slice(0, 160)
+        break
+      }
+      for (let j = i + 1; j < Math.min(lines.length, i + 6); j++) {
+        const next = lines[j]
+        if (!next || next.startsWith('|') || next.startsWith('```') || /^---+$/.test(next)) continue
+        const cleaned = stripMdNoise(next)
+        if (cleaned.length >= 10) {
+          headline = cleaned.slice(0, 160)
+          break
+        }
+      }
+      if (headline) break
+    }
+  }
+
+  if (!headline) {
+    for (const raw of lines) {
+      if (!raw || raw.startsWith('#') || raw.startsWith('|') || raw.startsWith('```') || /^---+$/.test(raw)) continue
+      const cleaned = stripMdNoise(raw)
+      if (cleaned.length >= 12) {
+        headline = cleaned.slice(0, 160)
+        break
+      }
+    }
+  }
+
+  const findings: string[] = []
+  const findingCue = /🟡|⚠️|⚠|风险|关注|异常|警告|失败|缺失|未找到|未配置|偏高|超时|阻塞|OOM|CrashLoop|Error|WARN|FAIL/
+  for (const raw of lines) {
+    if (!raw || raw.startsWith('```') || raw.startsWith('|---') || raw.startsWith('#')) continue
+    if (!findingCue.test(raw)) continue
+    const cleaned = stripMdNoise(raw).replace(/\|/g, ' ').replace(/\s+/g, ' ').trim()
+    if (cleaned.length < 8 || cleaned === headline) continue
+    if (!findings.includes(cleaned.slice(0, 140))) findings.push(cleaned.slice(0, 140))
+    if (findings.length >= 2) break
+  }
+
+  return { headline, findings }
+}
+
 export function buildDeterministicTrackSummary(
   track: LocalTrackRecord,
   items: TrackSubReportInput[],
+  fallbackReason?: string,
 ): { markdown: string; verdict: ProofVerdict } {
   const verdict = deriveOverallVerdict(items)
   const counts = {
@@ -429,33 +495,65 @@ export function buildDeterministicTrackSummary(
     missing: items.filter(it => it.acceptance.verdict === 'missing').length,
     fail: items.filter(it => it.acceptance.verdict === 'fail').length,
   }
-  const lead = `${track.id} 共 ${items.length} 个子任务：${counts.pass} 个通过，${counts.attention} 个需关注，${counts.missing} 个缺 Proof，${counts.fail} 个未通过。`
+  const factsByItem = items.map(it => ({
+    it,
+    facts: extractReportExcerptFacts(it.markdown || it.session.lastSummary || ''),
+  }))
+
+  const leadParts: string[] = []
+  if (counts.fail > 0) leadParts.push(`${counts.fail} 个门禁未通过`)
+  if (counts.missing > 0) leadParts.push(`${counts.missing} 个缺 Proof`)
+  if (counts.attention > 0) leadParts.push(`${counts.attention} 个有关注项`)
+  if (counts.pass > 0) leadParts.push(`${counts.pass} 个通过`)
+
+  const summaryBullets = factsByItem
+    .map(({ it, facts }) => `- **${it.repo}**（${it.session.ticketKey}）：${facts.headline || it.acceptance.verdictReason}`)
+
   const lines: string[] = [
-    `## 结论`,
+    '## 总结',
     '',
-    lead,
+    `针对「${(track.requirement || track.title).replace(/\s+/g, ' ').slice(0, 100)}」：${items.length} 个子任务已完成执行（${leadParts.join('，')}）。`,
     '',
-    '## 各任务状态',
+    ...summaryBullets,
     '',
-    '| 任务 | 仓库 | 验收状态 | Proof | 摘要 |',
-    '|---|---|---|---|---|',
+    '## 重点风险与关注项',
+    '',
   ]
 
-  for (const it of items) {
-    const proofCell = it.acceptance.proof ? `[查看 Proof](proof://${it.session.id})` : '—'
-    const shortSum = (it.session.lastSummary || it.acceptance.verdictReason || '—')
-      .replace(/\|/g, '\\|')
-      .replace(/\s+/g, ' ')
-      .slice(0, 80)
-    lines.push(`| [${it.session.ticketKey}](session://${it.session.id}) | ${it.repo} | ${it.acceptance.verdictLabel} | ${proofCell} | ${shortSum} |`)
+  const flaggedLines: string[] = []
+  for (const { it, facts } of factsByItem) {
+    if (it.acceptance.verdict === 'missing' || it.acceptance.verdict === 'fail') {
+      flaggedLines.push(`- **${it.repo}**（${it.session.ticketKey}）：${it.acceptance.verdictReason}`)
+    }
+    for (const f of facts.findings) {
+      flaggedLines.push(`- **${it.repo}**（${it.session.ticketKey}）：${f}`)
+    }
+  }
+  if (flaggedLines.length > 0) {
+    lines.push(...flaggedLines.slice(0, 14))
+  } else {
+    lines.push('各子报告中未检测到明显风险或阻塞项。')
   }
 
-  const flagged = items.filter(it => it.acceptance.verdict !== 'pass')
-  if (flagged.length > 0) {
-    lines.push('', '## 需要关注或补证', '')
-    for (const it of flagged) {
-      lines.push(`- ${it.session.ticketKey}（${it.repo}）：${it.acceptance.verdictReason}`)
-    }
+  lines.push(
+    '',
+    '## 各仓结论速览',
+    '',
+    '| 任务 | 仓库 | 验收状态 | Proof | 真实结论 |',
+    '|---|---|---|---|---|',
+  )
+
+  for (const { it, facts } of factsByItem) {
+    const proofCell = it.acceptance.proof ? `[查看 Proof](proof://${it.session.id})` : '—'
+    const realSum = (facts.headline || it.session.lastSummary || it.acceptance.verdictReason || '—')
+      .replace(/\|/g, '\\|')
+      .replace(/\s+/g, ' ')
+      .slice(0, 120)
+    lines.push(`| [${it.session.ticketKey}](session://${it.session.id}) | ${it.repo} | ${it.acceptance.verdictLabel} | ${proofCell} | ${realSum} |`)
+  }
+
+  if (fallbackReason) {
+    lines.push('', `> 注：本次未能连上总结模型（${fallbackReason}），以上为从各子报告自动提取的摘要。可在「设置」指定 Router 模型后点击「重新总结 (说人话)」。`)
   }
 
   return { markdown: lines.join('\n'), verdict }
@@ -464,18 +562,17 @@ export function buildDeterministicTrackSummary(
 export async function synthesizeTrackSummaryWithLlm(params: {
   track: LocalTrackRecord
   items: TrackSubReportInput[]
-  callLlm: (prompt: string) => Promise<{ text: string; model: string } | undefined>
+  callLlm: (prompt: string, systemPrompt?: string) => Promise<{ text: string; model: string } | undefined>
 }): Promise<{ markdown: string; verdict: ProofVerdict; model: string; summaryFile: string }> {
   const { track, items, callLlm } = params
   const verdict = deriveOverallVerdict(items)
-  const fallback = buildDeterministicTrackSummary(track, items)
   const skillRules = loadTalkLikeHumanSkill()
 
   const subBlocks = items.map((it) => {
     const proofLink = it.acceptance.proof
       ? `[查看 Proof](proof://${it.session.id})`
       : '无'
-    const reportBody = redactMarkdownSecrets(it.markdown || it.session.lastSummary || '（无内容）', 2800)
+    const reportBody = redactMarkdownSecrets(it.markdown || it.session.lastSummary || '（无内容）', 4000)
     return [
       `### ${it.session.ticketKey} — ${it.repo}`,
       `- sessionLink: [${it.session.ticketKey}](session://${it.session.id})`,
@@ -486,20 +583,35 @@ export async function synthesizeTrackSummaryWithLlm(params: {
     ].join('\n')
   }).join('\n\n---\n\n')
 
-  const prompt = [
-    '你是 SuperAgent 的验收总结助手。请把下面跨仓 Track 的全部子任务报告汇总成一份给人看的中文验收报告。',
+  const systemPrompt = [
+    '你是 SuperAgent 的验收总报告编辑。你必须把多个子任务的技术报告真正综合提炼成一份给人看、能直接据此做决策的中文验收总结。',
     '',
     '写作风格必须严格遵守以下 talk-like-human 规则：',
     skillRules,
+  ].join('\n')
+
+  const prompt = [
+    `请根据用户的原始需求，综合下面 ${items.length} 个子任务的报告内容，写出一份完整的验收总结（严格遵守 talk-like-human 规则）。`,
     '',
-    '输出结构要求：',
-    '1. 第一句直接给结论：整体能不能算完成、几个正常、几个有问题或缺 Proof。',
-    '2. 输出一个 Markdown 表格「各任务状态」，列为：任务 | 仓库 | 验收状态 | Proof | 结论。',
+    '输出结构要求（严格按顺序）：',
+    '1. `## 总结`：',
+    '   - 第一句直接回答用户的原始需求问题（写清整体现状和明确结论）。',
+    '   - 紧接着用 1 到 3 段或精炼要点综合提炼所有子任务查到的真实事实（例如哪些服务正常、版本/副本/关键指标情况、主要发现的共性问题）。',
+    '   - 严禁只写「共 N 个子任务，M 个需关注」这种空壳统计句，不要把总结甩回给用户自己翻子报告。',
+    '2. `## 重点风险与关注项`：',
+    '   - 把各子报告里的真实问题、异常指标、配置偏差、未完成的验证、缺 Proof 等合并去重，写明具体仓库/服务名、数字和原因。',
+    '   - 如果没有阻塞项，直接写明「没有阻塞项」。',
+    '3. `## 各仓结论速览`：',
+    '   - 输出 Markdown 表格，列为：任务 | 仓库 | 验收状态 | Proof | 真实结论。',
     '   - 任务列使用提供的 sessionLink（例如 `[T-12](session://...)`）。',
-    '   - 有 Proof 链接的子任务必须原样保留 `[查看 Proof](proof://<sessionId>)`；没有的写 `—`。',
-    '3. 如有异常、风险、关注项或待确认问题，单列「需要关注」小节写清事实与下一步建议。',
-    '4. 严禁编造子任务报告中没出现的数据、结论或原因；不确定就直说不确定。',
-    '5. 不加开场白、收尾客套话或装饰性 emoji。',
+    '   - 有 Proof 的必须原样保留 `[查看 Proof](proof://<sessionId>)`；没有的写 `—`。',
+    '   - 真实结论列写该仓查到的实际结论，严禁写「报告包含需关注或风险项」这种套话。',
+    '4. `## 是否建议关闭`：',
+    '   - 用 1 到 2 句话给出明确建议（可以关闭 / 暂不建议关闭）以及具体下一步。',
+    '',
+    '硬约束：',
+    '- 严禁编造子报告中没有的数字、结论或原因；不确定就写不确定并说明缺什么信息。',
+    '- 不加开场白、收尾客套话或装饰性 emoji。',
     '',
     `## 原始需求（${track.id}）`,
     track.requirement || track.title,
@@ -508,17 +620,24 @@ export async function synthesizeTrackSummaryWithLlm(params: {
     subBlocks,
   ].join('\n')
 
-  let markdown = fallback.markdown
+  let markdown = ''
   let model = 'deterministic'
+  let fallbackReason = ''
   try {
-    const res = await callLlm(prompt)
+    const res = await callLlm(prompt, systemPrompt)
     const text = res?.text?.trim()
     if (text && text.length >= 20) {
       markdown = redactMarkdownSecrets(text)
       model = res?.model || 'llm'
+    } else {
+      fallbackReason = '模型返回空内容'
     }
-  } catch {
-    // Fall back to deterministic summary if LLM call fails.
+  } catch (err) {
+    fallbackReason = err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120)
+  }
+
+  if (!markdown) {
+    markdown = buildDeterministicTrackSummary(track, items, fallbackReason).markdown
   }
 
   const summaryFile = path.join(track.trackDir, 'SUMMARY.md')
@@ -595,7 +714,7 @@ export async function answerIssueQuestionWithLlm(params: {
   items: TrackSubReportInput[]
   history: IssueQaTurn[]
   question: string
-  callLlm: (prompt: string) => Promise<{ text: string; model: string } | undefined>
+  callLlm: (prompt: string, systemPrompt?: string) => Promise<{ text: string; model: string } | undefined>
 }): Promise<{ answer: string; model: string }> {
   const { issueKey, title, requirement, summaryMarkdown, items, history, question, callLlm } = params
   const skillRules = loadTalkLikeHumanSkill()
@@ -644,8 +763,15 @@ export async function answerIssueQuestionWithLlm(params: {
     question.trim(),
   ].join('\n')
 
+  const systemPrompt = [
+    `你是 SuperAgent 的 Issue 验收助手。用户正在查看 ${issueKey}「${title}」，想通过提问判断是否可以关闭这个 Issue。`,
+    '',
+    '写作风格必须严格遵守以下 talk-like-human 规则：',
+    skillRules,
+  ].join('\n')
+
   try {
-    const res = await callLlm(prompt)
+    const res = await callLlm(prompt, systemPrompt)
     const text = res?.text?.trim()
     if (text && text.length >= 6) {
       return { answer: redactMarkdownSecrets(text), model: res?.model || 'llm' }

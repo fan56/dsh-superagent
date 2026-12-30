@@ -111,6 +111,28 @@ function newId(prefix: string): string {
   return `${prefix}_${Date.now()}_${randomUUID().slice(0, 6)}`
 }
 
+function deepFreezeObj<T>(val: T, seen = new WeakSet<object>()): T {
+  if (val === null || typeof val !== 'object') return val
+  if (typeof AbortSignal !== 'undefined' && val instanceof AbortSignal) return val
+  if (seen.has(val as object)) return val
+  seen.add(val as object)
+  if (Array.isArray(val)) {
+    for (const item of val) deepFreezeObj(item, seen)
+  } else {
+    for (const key of Object.keys(val as Record<string, unknown>)) {
+      deepFreezeObj((val as Record<string, unknown>)[key], seen)
+    }
+  }
+  return Object.freeze(val)
+}
+
+interface ScopedLlmLike {
+  listProviders?(): readonly { id: string; name?: string }[]
+  listModels?(provider: string): Promise<readonly { id: string; name?: string }[]>
+  stream?(opts: Record<string, unknown>): AsyncIterable<unknown>
+  generate?(opts: Record<string, unknown>): Promise<{ text?: string }>
+}
+
 export class SuperAgentRuntime {
   private readonly ctx: Context
   private settings: SuperAgentSettings
@@ -126,6 +148,7 @@ export class SuperAgentRuntime {
   private gitlabPolling = false
   private reconcilingSessions = false
   private cachedGlabStatus?: GlabStatus
+  private scopedLlm?: ScopedLlmLike
 
   constructor(ctx: Context, initialConfig: Partial<SuperAgentSettings>) {
     this.ctx = ctx
@@ -308,6 +331,15 @@ export class SuperAgentRuntime {
       const agent = (payload as unknown as { agent?: Agent }).agent
       const status = (payload as unknown as { status?: string }).status
       if (!agent || !status) return
+      try {
+        const candidate = (agent as unknown as { ctx?: { get?(k: string): unknown } }).ctx?.get?.('llm') as ScopedLlmLike | undefined
+        if (candidate && typeof candidate.stream === 'function') {
+          const provs = typeof candidate.listProviders === 'function' ? candidate.listProviders() : undefined
+          if (Array.isArray(provs) && provs.length > 0) this.scopedLlm = candidate
+        }
+      } catch {
+        // Non-fatal scoped llm capture.
+      }
       const sid = String(agent.id)
       if (sid === this.store.data.runtime.routerSessionId) {
         if (status === 'idle') {
@@ -2380,12 +2412,38 @@ export class SuperAgentRuntime {
     return managed
   }
 
-  private async callSummaryLlm(prompt: string): Promise<{ text: string; model: string } | undefined> {
-    const llm = this.ctx.get('llm') as {
-      generate?(opts: Record<string, unknown>): Promise<{ text?: string }>
-      stream?(opts: Record<string, unknown>): AsyncIterable<{ type?: string; text?: string; delta?: string }>
-    } | undefined
-    if (!llm) return undefined
+  private async callSummaryLlm(prompt: string, systemPrompt?: string): Promise<{ text: string; model: string } | undefined> {
+    const pickLlm = async (): Promise<ScopedLlmLike | undefined> => {
+      if (this.scopedLlm && typeof this.scopedLlm.stream === 'function') {
+        try {
+          if ((this.scopedLlm.listProviders?.() ?? []).length > 0) return this.scopedLlm
+        } catch { /* ignore */ }
+      }
+      const controller = this.ctx.get('sessionController')
+      const probeIds: string[] = []
+      if (this.store.data.runtime.routerSessionId) probeIds.push(this.store.data.runtime.routerSessionId)
+      for (const s of [...this.store.data.sessions].reverse().slice(0, 3)) {
+        if (!probeIds.includes(s.id)) probeIds.push(s.id)
+      }
+      if (controller?.resolveAgent) {
+        for (const sid of probeIds) {
+          try {
+            const resolved = await controller.resolveAgent(sid as SessionId)
+            if (resolved && !('error' in resolved)) {
+              const cand = (resolved.agent as unknown as { ctx?: { get?(k: string): unknown } }).ctx?.get?.('llm') as ScopedLlmLike | undefined
+              if (cand && typeof cand.stream === 'function' && (cand.listProviders?.() ?? []).length > 0) {
+                this.scopedLlm = cand
+                return cand
+              }
+            }
+          } catch { /* ignore */ }
+        }
+      }
+      return this.ctx.get('llm') as ScopedLlmLike | undefined
+    }
+
+    const llm = await pickLlm()
+    if (!llm) throw new Error('host llm service unavailable')
 
     const candidates: Array<{ provider: string; model: string }> = []
     const pushCandidate = (provider?: string, model?: string) => {
@@ -2397,56 +2455,108 @@ export class SuperAgentRuntime {
     pushCandidate(this.settings.routerProvider, this.settings.routerModel)
     pushCandidate(this.settings.workerProvider, this.settings.workerModel)
 
-    // Try the active Router agent's live model selection if available.
-    const rid = this.store.data.runtime.routerSessionId
-    if (rid) {
-      try {
-        const controller = this.ctx.get('sessionController')
-        const resolved = controller?.resolveAgent ? await controller.resolveAgent(rid as SessionId) : undefined
-        if (resolved && !('error' in resolved)) {
-          const cur = (resolved.agent.model as unknown as { current?: { provider?: string; model?: string }; provider?: string; model?: string })
-          pushCandidate(cur?.current?.provider ?? cur?.provider, cur?.current?.model ?? cur?.model)
-        }
-      } catch { /* ignore */ }
+    // Probe live Agent.model.current() (method, not property) on Router and recent sessions.
+    const controller = this.ctx.get('sessionController')
+    const modelProbeIds: string[] = []
+    if (this.store.data.runtime.routerSessionId) modelProbeIds.push(this.store.data.runtime.routerSessionId)
+    for (const s of [...this.store.data.sessions].reverse().slice(0, 3)) {
+      if (!modelProbeIds.includes(s.id)) modelProbeIds.push(s.id)
+    }
+    if (controller?.resolveAgent) {
+      for (const sid of modelProbeIds) {
+        try {
+          const resolved = await controller.resolveAgent(sid as SessionId)
+          if (resolved && !('error' in resolved)) {
+            const modelSvc = resolved.agent.model as unknown as { current?: (() => { provider?: string; model?: string } | undefined) | { provider?: string; model?: string } }
+            const sel = typeof modelSvc?.current === 'function' ? modelSvc.current() : modelSvc?.current
+            pushCandidate(sel?.provider, sel?.model)
+          }
+        } catch { /* ignore */ }
+      }
     }
 
-    const catalog = await this.listLlmCatalog().catch(() => [])
-    for (const p of catalog) {
-      if (Array.isArray(p.models) && p.models.length > 0) {
-        pushCandidate(p.id, p.models[0].id)
+    // Add the first model of every registered non-orchestrator provider.
+    try {
+      const providers = typeof llm.listProviders === 'function'
+        ? llm.listProviders().filter(p => p.id !== DEFAULT_ORCHESTRATOR_PROVIDER)
+        : []
+      for (const p of providers) {
+        if (typeof llm.listModels !== 'function') continue
+        const models = await llm.listModels(p.id).catch(() => [])
+        if (models.length > 0) pushCandidate(p.id, models[0].id)
+        if (candidates.length >= 10) break
       }
-      if (candidates.length >= 6) break
+    } catch { /* ignore */ }
+
+    if (candidates.length === 0) {
+      throw new Error('no registered LLM provider/model found')
     }
+
+    const errors: string[] = []
+    const userMsg = createUserMessage({
+      content: [{ type: 'text', text: prompt }],
+      source: { kind: 'dsh-superagent' } as never,
+    })
 
     for (const { provider, model } of candidates) {
       try {
-        const signal = AbortSignal.timeout(45_000)
+        const signal = AbortSignal.timeout(60_000)
         if (typeof llm.stream === 'function') {
-          let out = ''
-          for await (const chunk of llm.stream({
+          const options = deepFreezeObj({
             provider,
             model,
-            messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+            ...(systemPrompt ? { system: systemPrompt } : {}),
+            messages: [userMsg],
+            maxTokens: 4096,
             signal,
-          })) {
-            if (chunk.type === 'text-delta') out += chunk.text ?? chunk.delta ?? ''
+          })
+          let out = ''
+          let blockText = ''
+          let errorMsg = ''
+          for await (const rawChunk of llm.stream(options)) {
+            const chunk = rawChunk as {
+              type?: string
+              text?: string
+              delta?: string
+              block?: { type?: string; text?: string }
+              reason?: { kind?: string; failure?: { message?: string } } | string
+            }
+            if (chunk.type === 'text-delta') {
+              out += chunk.text ?? chunk.delta ?? ''
+            } else if (chunk.type === 'block-end' && chunk.block?.type === 'text' && typeof chunk.block.text === 'string') {
+              blockText += chunk.block.text
+            } else if (chunk.type === 'finish') {
+              const kind = typeof chunk.reason === 'string' ? chunk.reason : chunk.reason?.kind
+              if (kind === 'error' || kind === 'aborted') {
+                errorMsg = (typeof chunk.reason === 'object' ? chunk.reason?.failure?.message : undefined) || `finish:${kind}`
+              }
+            }
           }
-          if (out.trim()) return { text: out.trim(), model: `${provider}/${model}` }
+          const finalText = (out || blockText).trim()
+          if (finalText && !errorMsg) {
+            return { text: finalText, model: `${provider}/${model}` }
+          }
+          if (errorMsg) errors.push(`${provider}/${model}: ${errorMsg}`)
+          else errors.push(`${provider}/${model}: empty response`)
         } else if (typeof llm.generate === 'function') {
           const res = await llm.generate({
             provider,
             model,
-            messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+            ...(systemPrompt ? { system: systemPrompt } : {}),
+            messages: [userMsg],
+            maxTokens: 4096,
             signal,
           })
           const text = typeof res?.text === 'string' ? res.text.trim() : ''
           if (text) return { text, model: `${provider}/${model}` }
+          errors.push(`${provider}/${model}: empty response`)
         }
-      } catch {
-        // Try next candidate provider/model.
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        errors.push(`${provider}/${model}: ${msg.slice(0, 80)}`)
       }
     }
-    return undefined
+    throw new Error(errors[0] || 'all LLM candidates failed')
   }
 
   async generateTrackSummary(trackId: string, force = false): Promise<{
@@ -2477,8 +2587,14 @@ export class SuperAgentRuntime {
 
     const qaHistory = readQaHistory(getTrackQaPath(track.trackDir))
     const latestSubTs = linked.reduce((max, s) => Math.max(max, s.updatedAt || 0), 0)
+    const hasRealLlmCache = Boolean(
+      track.summaryModel
+      && track.summaryModel !== 'deterministic'
+      && track.summaryModel !== 'cached',
+    )
     if (
       !force
+      && hasRealLlmCache
       && track.summaryFile
       && existsSync(track.summaryFile)
       && (track.summaryUpdatedAt ?? 0) >= latestSubTs
@@ -2499,7 +2615,7 @@ export class SuperAgentRuntime {
     const result = await synthesizeTrackSummaryWithLlm({
       track,
       items: subReports,
-      callLlm: (prompt) => this.callSummaryLlm(prompt),
+      callLlm: (prompt, systemPrompt) => this.callSummaryLlm(prompt, systemPrompt),
     })
     const now = Date.now()
     track.summaryFile = result.summaryFile
@@ -2538,7 +2654,7 @@ export class SuperAgentRuntime {
       items: rep.subReports,
       history,
       question: qText,
-      callLlm: (prompt) => this.callSummaryLlm(prompt),
+      callLlm: (prompt, systemPrompt) => this.callSummaryLlm(prompt, systemPrompt),
     })
     const now = Date.now()
     const qaHistory = appendQaTurns(qaFile, [
@@ -2564,7 +2680,7 @@ export class SuperAgentRuntime {
       items: [{ session: rep.session, repo, markdown: rep.markdown, acceptance: rep.acceptance }],
       history,
       question: qText,
-      callLlm: (prompt) => this.callSummaryLlm(prompt),
+      callLlm: (prompt, systemPrompt) => this.callSummaryLlm(prompt, systemPrompt),
     })
     const now = Date.now()
     const qaHistory = appendQaTurns(qaFile, [

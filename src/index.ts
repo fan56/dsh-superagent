@@ -66,6 +66,7 @@ export {
   evaluateSessionAcceptance,
   readProofArtifactFile,
   deriveOverallVerdict,
+  extractReportExcerptFacts,
   buildDeterministicTrackSummary,
   synthesizeTrackSummaryWithLlm,
   getTrackQaPath,
