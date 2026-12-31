@@ -218,9 +218,19 @@ export class SuperAgentStore {
         sessions,
         questions: Array.isArray(raw.questions) ? raw.questions : [],
         routerInbox: Array.isArray(raw.routerInbox) ? raw.routerInbox : [],
-        gitlabRepos: Array.isArray(raw.gitlabRepos) ? raw.gitlabRepos : [],
+        gitlabRepos: Array.isArray(raw.gitlabRepos)
+          ? raw.gitlabRepos.map(r => ({
+            ...r,
+            provider: (r as { provider?: string })?.provider === 'github' ? 'github' as const : 'gitlab' as const,
+          } as unknown as GitLabRepoMonitor))
+          : [],
         gitlabFiltered: Array.isArray(raw.gitlabFiltered) ? raw.gitlabFiltered : [],
-        githubRepos: Array.isArray(raw.githubRepos) ? raw.githubRepos : [],
+        githubRepos: Array.isArray(raw.githubRepos)
+          ? raw.githubRepos.map(r => ({
+            ...r,
+            provider: (r as { provider?: string })?.provider === 'gitlab' ? 'gitlab' as const : 'github' as const,
+          } as unknown as GitHubRepoMonitor))
+          : [],
         githubFiltered: Array.isArray(raw.githubFiltered) ? raw.githubFiltered : [],
         gitlabSeenNoteIds: Array.isArray(raw.gitlabSeenNoteIds) ? raw.gitlabSeenNoteIds : [],
         tracks,
@@ -397,11 +407,12 @@ export class SuperAgentStore {
   }
 
   upsertGitLabRepo(monitor: GitLabRepoMonitor): GitLabRepoMonitor {
+    const next: GitLabRepoMonitor = { ...monitor, provider: 'gitlab' }
     const idx = this.data.gitlabRepos.findIndex(r => r.repo.toLowerCase() === monitor.repo.toLowerCase())
-    if (idx >= 0) this.data.gitlabRepos[idx] = monitor
-    else this.data.gitlabRepos.push(monitor)
+    if (idx >= 0) this.data.gitlabRepos[idx] = next
+    else this.data.gitlabRepos.push(next)
     this.save()
-    return monitor
+    return next
   }
 
   removeGitLabRepo(repo: string): boolean {
@@ -421,11 +432,12 @@ export class SuperAgentStore {
   }
 
   upsertGitHubRepo(monitor: GitHubRepoMonitor): GitHubRepoMonitor {
+    const next: GitHubRepoMonitor = { ...monitor, provider: 'github' }
     const idx = this.data.githubRepos.findIndex(r => r.repo.toLowerCase() === monitor.repo.toLowerCase())
-    if (idx >= 0) this.data.githubRepos[idx] = monitor
-    else this.data.githubRepos.push(monitor)
+    if (idx >= 0) this.data.githubRepos[idx] = next
+    else this.data.githubRepos.push(next)
     this.save()
-    return monitor
+    return next
   }
 
   removeGitHubRepo(repo: string): boolean {

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
@@ -1234,6 +1235,68 @@ test('composer accepts chosen, dropped and pasted images with thumbnail preview,
     assert.equal(card.attachments.length, 2)
     assert.deepEqual(card.attachments.map(a => a.name), ['dropped.png', 'pasted.png'])
     assert.equal(sendBtn ? findAll(ui.tree, n => n.className && n.className.split(/\s+/).includes('sa-composer-attachment')).length : -1, 0)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('source page keeps GitHub repos out of GitLab tab and GitLab remote search after legacy pollution', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-provider-'))
+  let ui
+  try {
+    const ghRepo = path.join(dir, 'gh-origin-repo')
+    const glRepo = path.join(dir, 'gl-origin-repo')
+    mkdirSync(ghRepo, { recursive: true })
+    execFileSync('git', ['init', '-b', 'main'], { cwd: ghRepo, stdio: 'ignore' })
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:fan56/legacy-gh.git'], { cwd: ghRepo, stdio: 'ignore' })
+    mkdirSync(glRepo, { recursive: true })
+    execFileSync('git', ['init', '-b', 'main'], { cwd: glRepo, stdio: 'ignore' })
+    execFileSync('git', ['remote', 'add', 'origin', 'git@gitlab.com:grp/legacy-gl.git'], { cwd: glRepo, stdio: 'ignore' })
+
+    const runtime1 = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir, newProjectRoot: dir, defaultWorktreeIsolation: false })
+    runtime1.store.data.gitlabRepos.push(
+      { repo: 'fan56/legacy-gh', localPath: ghRepo, branch: 'main', enabled: true, status: 'healthy', arrived24h: 0, filtered24h: 0, aliases: [] },
+      { repo: 'grp/legacy-gl', localPath: glRepo, branch: 'main', enabled: true, status: 'healthy', arrived24h: 0, filtered24h: 0, aliases: [] },
+    )
+    runtime1.store.save()
+
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir, newProjectRoot: dir, defaultWorktreeIsolation: false })
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    const sourceTab = findAll(ui.tree, n => n.props && n.props['data-tab'] === 'source' && typeof n.props.onClick === 'function')[0]
+    assert.ok(sourceTab)
+    await click(sourceTab)
+    await ui.settle()
+
+    // Default GitHub tab only shows the migrated GitHub repo.
+    let rows = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-row')
+    assert.deepEqual(rows.map(r => r.props['data-repo']), ['fan56/legacy-gh'])
+    assert.equal(rows[0].props['data-provider'], 'github')
+
+    // GitLab tab only shows the GitLab repo and count matches.
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-tab-gitlab')[0])
+    await ui.settle()
+    rows = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-row')
+    assert.deepEqual(rows.map(r => r.props['data-repo']), ['grp/legacy-gl'])
+    assert.ok(rows.every(r => r.props['data-provider'] === 'gitlab'))
+    assert.ok(textOf(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-tab-gitlab')[0]).includes('GitLab（1）'))
+    assert.ok(textOf(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-tab-github')[0]).includes('GitHub（1）'))
+
+    // GitLab remote-search dropdown does not surface the GitHub origin fallback.
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-manager-toggle')[0])
+    await ui.settle()
+    const remoteInput = findAll(ui.tree, n => n.type === 'input' && String(n.props?.placeholder || '').includes('搜索或输入 group/repo'))[0]
+    assert.ok(remoteInput)
+    remoteInput.props.onFocus()
+    await ui.settle()
+    const pop = findAll(ui.tree, n => n.props && String(n.props.className || '').includes('sa-combo-pop'))[0]
+    assert.ok(pop)
+    const popText = textOf(pop)
+    assert.ok(popText.includes('grp/legacy-gl'))
+    assert.equal(popText.includes('legacy-gh'), false)
+    assert.equal(popText.includes('fan56/legacy-gh'), false)
   } finally {
     ui?.unmount()
     rmSync(dir, { recursive: true, force: true })
