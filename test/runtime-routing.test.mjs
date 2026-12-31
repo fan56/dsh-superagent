@@ -988,3 +988,127 @@ test('haltAllWork cancels running sessions, preserves worktrees across restart, 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('submitRequest uses LLM for natural-language repo identification and caps clarify candidates', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-llm-repo-'))
+  try {
+    let llmResponseJson = null
+    let llmAvailable = true
+    const created = []
+    const ensureAgent = (id) => ({ id, steer: async () => {}, followup: async () => {} })
+    const fakeCtx = {
+      get: (name) => {
+        if (name === 'sessionController') {
+          return {
+            create: async ({ agentPreset }) => {
+              const id = `sess_llm_${created.length + 1}`
+              created.push({ id, agentPreset })
+              return { sessionId: id }
+            },
+            rename: async () => ({}),
+            selectModel: async () => ({}),
+            resolveAgent: async (id) => ({ agent: ensureAgent(String(id)) }),
+            cancel: () => {},
+          }
+        }
+        if (name === 'workspaceRegistry') {
+          return { create: async (cwd, n) => ({ id: `hw_${n}`, title: n, cwd }) }
+        }
+        if (name === 'llm' && llmAvailable) {
+          return {
+            listProviders: () => [{ id: 'mock', name: 'Mock' }],
+            listModels: async () => [{ id: 'm1', name: 'M1' }],
+            stream: async function* () {
+              yield { type: 'text-delta', text: JSON.stringify(llmResponseJson) }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            },
+          }
+        }
+        return undefined
+      },
+      on: () => () => {},
+      logger: { info: () => {}, warn: () => {} },
+    }
+
+    const runtime = new SuperAgentRuntime(fakeCtx, {
+      stateDir: dir,
+      routerProvider: 'mock',
+      routerModel: 'm1',
+      defaultWorktreeIsolation: false,
+    })
+    runtime.start()
+    runtime.store.data.runtime.routerSessionId = 'router_mock'
+
+    const repoNames = [
+      'fan56/dsh-voice',
+      'fan56/dsh-opentui',
+      'fan56/dsh-tui-pi',
+      'fan56/dsh-cron',
+      'fan56/dsh-dcp',
+      'fan56/dsh-vault',
+      'fan56/dsh-approval-policy',
+      'fan56/dsh-superagent',
+    ]
+    for (const r of repoNames) {
+      runtime.store.upsertGitLabRepo({
+        repo: r,
+        localPath: dir,
+        branch: 'main',
+        enabled: true,
+        status: 'healthy',
+        arrived24h: 0,
+        filtered24h: 0,
+        aliases: r.split(/[/_-]+/),
+      })
+    }
+
+    // 1. Single repo LLM match routes directly without clarifying.
+    llmResponseJson = {
+      decision: 'single',
+      repos: ['fan56/dsh-voice'],
+      candidates: [],
+      confidence: 0.92,
+      reason: '提到语音输入插件',
+    }
+    const singleCard = await runtime.submitRequest({ text: '帮我修一下语音输入插件', targetSpec: 'auto' })
+    assert.notEqual(singleCard.state, 'clarifying')
+    assert.deepEqual(singleCard.targetRepos, ['fan56/dsh-voice'])
+    assert.ok(runtime.store.data.evals.some(ev => ev.requestId === singleCard.id && ev.rule === 'llm-repo-match'))
+
+    // 2. Multi repo LLM match creates cross-repo local Track and dispatches both repos.
+    llmResponseJson = {
+      decision: 'multi',
+      repos: ['fan56/dsh-opentui', 'fan56/dsh-tui-pi'],
+      candidates: [],
+      confidence: 0.88,
+      reason: '涉及两个终端 UI 仓库',
+    }
+    const multiCard = await runtime.submitRequest({ text: '同步终端渲染层和 pi 适配层的配色', targetSpec: 'auto' })
+    assert.notEqual(multiCard.state, 'clarifying')
+    assert.deepEqual(multiCard.targetRepos, ['fan56/dsh-opentui', 'fan56/dsh-tui-pi'])
+    assert.ok(multiCard.trackId)
+    assert.ok(runtime.store.data.evals.some(ev => ev.requestId === multiCard.id && ev.rule === 'llm-repo-match-cross'))
+
+    // 3. Clarify decision caps candidates to 5 even if LLM returns 8.
+    llmResponseJson = {
+      decision: 'clarify',
+      repos: [],
+      candidates: repoNames,
+      confidence: 0.4,
+      reason: '描述较泛，需人工确认',
+    }
+    const clarifyCard = await runtime.submitRequest({ text: '优化一下整体性能', targetSpec: 'auto' })
+    assert.equal(clarifyCard.state, 'clarifying')
+    assert.equal(clarifyCard.repoClarifyCandidates.length, 5)
+    assert.deepEqual(clarifyCard.repoClarifyCandidates, repoNames.slice(0, 5))
+
+    // 4. Fallback when LLM unavailable and >5 repos with 0 fuzzy matches returns empty candidates (never dumps all repos).
+    llmAvailable = false
+    const fallbackCard = await runtime.submitRequest({ text: '帮我看一下整体链路耗时', targetSpec: 'auto' })
+    assert.equal(fallbackCard.state, 'clarifying')
+    assert.deepEqual(fallbackCard.repoClarifyCandidates, [])
+    runtime.stop()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

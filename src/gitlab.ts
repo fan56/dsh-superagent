@@ -372,11 +372,44 @@ export async function discoverLocalGitLabRepos(
 
 export function matchGitLabReposFuzzy(text: string, repos: readonly GitLabRepoMonitor[]): GitLabRepoMonitor[] {
   const lq = String(text ?? '').toLowerCase()
-  return repos.filter(r => {
-    const segs = r.repo.toLowerCase().split(/[/_-]+/).filter(w => w.length >= 2)
-    const aliases = (r.aliases ?? []).map(a => a.toLowerCase()).filter(Boolean)
-    return segs.some(w => lq.includes(w)) || aliases.some(a => lq.includes(a))
+  if (!lq.trim() || repos.length === 0) return []
+
+  const docFreq = new Map<string, number>()
+  const repoTokens = repos.map((r) => {
+    const parts = r.repo.toLowerCase().split('/')
+    const leaf = parts[parts.length - 1] ?? ''
+    const leafSegs = leaf.split(/[_-]+/).filter(w => w.length >= 2)
+    const aliases = (r.aliases ?? []).map(a => a.trim().toLowerCase()).filter(a => a.length >= 2)
+    const tokenSet = new Set<string>([...leafSegs, ...aliases])
+    for (const tok of tokenSet) {
+      docFreq.set(tok, (docFreq.get(tok) ?? 0) + 1)
+    }
+    return { repo: r, full: r.repo.toLowerCase(), leaf, tokenSet }
   })
+
+  const noiseThreshold = repos.length >= 4 ? Math.max(3, Math.ceil(repos.length * 0.25)) : Number.POSITIVE_INFINITY
+  const scored: Array<{ repo: GitLabRepoMonitor; score: number }> = []
+  for (const item of repoTokens) {
+    let score = 0
+    if (item.full.length >= 2 && lq.includes(item.full)) {
+      score += 100
+    } else if (item.leaf.length >= 3 && lq.includes(item.leaf)) {
+      score += 80
+    }
+    for (const tok of item.tokenSet) {
+      if ((docFreq.get(tok) ?? 0) >= noiseThreshold) continue
+      if (lq.includes(tok)) {
+        score += 30
+      }
+    }
+    if (score > 0) scored.push({ repo: item.repo, score })
+  }
+
+  if (scored.length === 0) return []
+  scored.sort((a, b) => b.score - a.score)
+  const topScore = scored[0].score
+  const filtered = topScore >= 80 ? scored.filter(s => s.score >= 60) : scored
+  return filtered.map(s => s.repo)
 }
 
 async function resolveGlabBinary(): Promise<string | undefined> {

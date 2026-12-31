@@ -505,6 +505,7 @@ export async function dispatchRpc(
         'decisionConfidenceThreshold',
         'decisionMarginThreshold',
         'telemetryEnabled',
+        'telemetryRetentionDays',
         'gitlabEnabled',
         'gitlabHost',
         'gitlabAuthMode',

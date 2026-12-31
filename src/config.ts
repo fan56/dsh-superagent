@@ -5,6 +5,7 @@
  * zero external calls and stays strictly on the LLM/human path until opted in.
  */
 
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import z from '@deepseek-ai/schemastery'
@@ -170,4 +171,32 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.tracksDir = path.resolve(expandHome(merged.tracksDir || DEFAULT_TRACKS_DIR))
   merged.prepareCommand = String(merged.prepareCommand ?? '')
   return merged
+}
+
+export function settingsFilePath(stateDir: string): string {
+  return path.join(stateDir, 'settings.json')
+}
+
+export function readPersistedSettings(stateDir: string): Partial<SuperAgentSettings> {
+  const filePath = settingsFilePath(stateDir)
+  if (!existsSync(filePath)) return {}
+  try {
+    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const copy = { ...(raw as Record<string, unknown>) }
+    delete copy.stateDir
+    return copy as Partial<SuperAgentSettings>
+  } catch {
+    return {}
+  }
+}
+
+export function writePersistedSettings(stateDir: string, settings: SuperAgentSettings): void {
+  const filePath = settingsFilePath(stateDir)
+  mkdirSync(path.dirname(filePath), { recursive: true })
+  const copy = { ...settings } as Record<string, unknown>
+  delete copy.stateDir
+  const tmp = `${filePath}.tmp.${process.pid}`
+  writeFileSync(tmp, JSON.stringify(copy, null, 2), 'utf8')
+  renameSync(tmp, filePath)
 }

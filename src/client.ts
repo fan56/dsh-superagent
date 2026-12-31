@@ -2274,8 +2274,8 @@ void (function dshSuperAgentClient() {
         )
       }
 
-      function SuperAgentDashboard(props: { uiWorkspace: any; connection: any }) {
-        const { uiWorkspace, connection } = props
+      function SuperAgentDashboard(props: { uiWorkspace: any; getUiWorkspace?: () => any; connection: any }) {
+        const { uiWorkspace, getUiWorkspace, connection } = props
         const [snap, setSnap] = useState(null as any)
         const [tab, setTab] = useState('overview')
         const [settingsSub, setSettingsSub] = useState('source')
@@ -2305,6 +2305,8 @@ void (function dshSuperAgentClient() {
         const [modelPicker, setModelPicker] = useState('') // '' | 'router' | 'worker'
         const [dockedKey, setDockedKey] = useState('') // '' | 'q:<id>' | 'r:<reqId>' | 's:<sessionId>'
         const [repoConfirmSelection, setRepoConfirmSelection] = useState([] as string[])
+        const [repoConfirmSearch, setRepoConfirmSearch] = useState('')
+        const [submittingDemand, setSubmittingDemand] = useState(false)
         const [composerImages, setComposerImages] = useState([] as Array<{ id: string; name: string; mediaType: string; data: string }>)
         const [recentHover, setRecentHover] = useState(null as null | { item: any; left: number; top: number; width: number })
         const [needsViewportHeight, setNeedsViewportHeight] = useState(0)
@@ -2806,11 +2808,18 @@ void (function dshSuperAgentClient() {
 
         const openNativeSession = (sessionId: string) => {
           try {
-            if (uiWorkspace?.openSession) uiWorkspace.openSession(sessionId)
-            else if (uiWorkspace?.selectSession) uiWorkspace.selectSession(sessionId)
-            else showToast(`会话 ID：${sessionId}`)
-          } catch {
-            showToast(`会话 ID：${sessionId}`)
+            const ws = getUiWorkspace?.() ?? uiWorkspace
+            if (ws?.openSession) {
+              ws.openSession(sessionId)
+              return
+            }
+            if (ws?.selectSession) {
+              ws.selectSession(sessionId)
+              return
+            }
+            showToast(`无法跳转：未检测到宿主 uiWorkspace（会话 ID：${sessionId}）`)
+          } catch (err) {
+            showToast(`打开会话失败（${sessionId}）：${err instanceof Error ? err.message : String(err)}`)
           }
         }
 
@@ -2837,7 +2846,18 @@ void (function dshSuperAgentClient() {
 
         const patchSettingImmediate = async (patch: Record<string, unknown>, msg?: string) => {
           setDraftSettings((prev: any) => ({ ...(prev ?? settings), ...patch }))
-          await runRpc('config/update', patch, msg)
+          const res = await runRpc('config/update', patch, msg)
+          if (res?.snapshot?.settings) {
+            const nextSettings = res.snapshot.settings
+            setDraftSettings((prev: any) => {
+              if (!prev) return { ...nextSettings }
+              const updated = { ...prev }
+              for (const k of Object.keys(patch)) {
+                if (k in nextSettings) updated[k] = nextSettings[k]
+              }
+              return updated
+            })
+          }
         }
 
         const saveDraftSettings = async () => {
@@ -2867,6 +2887,7 @@ void (function dshSuperAgentClient() {
             }, '已确认仓库并开始追踪')
             if (res) {
               setRepoConfirmSelection([])
+              setRepoConfirmSearch('')
               setDockedKey('')
               setComposerText('')
             }
@@ -2927,7 +2948,8 @@ void (function dshSuperAgentClient() {
           }
           if (issueTitle.trim()) payload.issueTitle = issueTitle.trim()
 
-          const res = await runRpc('submit', payload)
+          setSubmittingDemand(true)
+          const res = await runRpc('submit', payload).finally(() => setSubmittingDemand(false))
           if (res?.card) {
             setComposerText('')
             setComposerImages([])
@@ -2937,6 +2959,7 @@ void (function dshSuperAgentClient() {
             if (res.card.state === 'clarifying') {
               setDockedKey(`r:${res.card.id}`)
               setRepoConfirmSelection([])
+              setRepoConfirmSearch('')
               showToast('仓库模糊，请在底部输入框点选确认（支持多选）')
             } else {
               showToast(res.card.routerNote || '已投入 SuperAgent 路由')
@@ -3098,31 +3121,68 @@ void (function dshSuperAgentClient() {
                   ),
                 ),
                 dockedQuestion ? h('div', { className: 'sa-row-desc' }, dockedQuestion.items?.[0]?.question ?? '') : null,
-                dockedReq ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-                  h('div', { className: 'sa-row-desc' }, dockedReq.routerNote || dockedReq.text),
-                  h('div', { className: 'sa-pills' },
-                    ...(dockedReq.repoClarifyCandidates ?? gitlabRepos.map((r: any) => r.repo)).map((repo: string) => {
-                      const picked = repoConfirmSelection.includes(repo)
-                      return h('button', {
-                        key: repo, type: 'button',
-                        className: `sa-btn sa-btn-sm ${picked ? 'sa-btn-primary' : ''}`,
-                        onClick: () => setRepoConfirmSelection((prev: string[]) => prev.includes(repo) ? prev.filter(x => x !== repo) : [...prev, repo]),
-                      }, picked ? `✓ ${repo}` : repo)
-                    }),
-                    h('button', {
-                      type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
-                      onClick: () => void runRpc('request/confirm-repo', { requestId: dockedReq.id, targets: ['new-project'] }, '已确认为新建空白项目').then(() => setDockedKey('')),
-                    }, '新建空白项目'),
-                    h('button', {
-                      type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
-                      onClick: () => void runRpc('request/confirm-repo', { requestId: dockedReq.id, targets: ['scratch'] }, '已确认为临时沙箱').then(() => setDockedKey('')),
-                    }, '临时沙箱'),
-                    repoConfirmSelection.length > 0 ? h('button', {
-                      type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
-                      onClick: () => void handleComposerSubmit(),
-                    }, repoConfirmSelection.length >= 2 ? `确认跨仓（${repoConfirmSelection.length}）并建本地 Track` : `确认 ${repoConfirmSelection[0]}`) : null,
-                  ),
-                ) : null,
+                dockedReq ? (() => {
+                  const candidateRepos: string[] = Array.from(new Set([
+                    ...(Array.isArray(dockedReq.repoClarifyCandidates) ? dockedReq.repoClarifyCandidates.slice(0, 5) : []),
+                    ...repoConfirmSelection,
+                  ]))
+                  const extraQuery = repoConfirmSearch.trim().toLowerCase()
+                  const extraMatches = extraQuery
+                    ? gitlabRepos
+                      .filter((r: any) => !candidateRepos.includes(r.repo) && (
+                        String(r.repo || '').toLowerCase().includes(extraQuery)
+                        || String(r.localPath || '').toLowerCase().includes(extraQuery)
+                        || (r.aliases ?? []).some((a: string) => String(a).toLowerCase().includes(extraQuery))
+                      ))
+                      .slice(0, 8)
+                    : []
+                  return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                    h('div', { className: 'sa-row-desc' }, dockedReq.routerNote || dockedReq.text),
+                    h('div', { className: 'sa-pills' },
+                      ...candidateRepos.map((repo: string) => {
+                        const picked = repoConfirmSelection.includes(repo)
+                        return h('button', {
+                          key: repo, type: 'button',
+                          className: `sa-btn sa-btn-sm ${picked ? 'sa-btn-primary' : ''}`,
+                          onClick: () => setRepoConfirmSelection((prev: string[]) => prev.includes(repo) ? prev.filter(x => x !== repo) : [...prev, repo]),
+                        }, picked ? `✓ ${repo}` : repo)
+                      }),
+                      h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                        onClick: () => void runRpc('request/confirm-repo', { requestId: dockedReq.id, targets: ['new-project'] }, '已确认为新建空白项目').then(() => { setDockedKey(''); setRepoConfirmSearch('') }),
+                      }, '新建空白项目'),
+                      h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                        onClick: () => void runRpc('request/confirm-repo', { requestId: dockedReq.id, targets: ['scratch'] }, '已确认为临时沙箱').then(() => { setDockedKey(''); setRepoConfirmSearch('') }),
+                      }, '临时沙箱'),
+                      repoConfirmSelection.length > 0 ? h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
+                        onClick: () => void handleComposerSubmit(),
+                      }, repoConfirmSelection.length >= 2 ? `确认跨仓（${repoConfirmSelection.length}）并建本地 Track` : `确认 ${repoConfirmSelection[0]}`) : null,
+                    ),
+                    gitlabRepos.length > candidateRepos.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+                      h('input', {
+                        className: 'sa-input',
+                        style: { width: '100%', maxWidth: 320, height: 26, fontSize: 11.5 },
+                        placeholder: '搜索其他仓库…',
+                        value: repoConfirmSearch,
+                        onChange: (e: any) => setRepoConfirmSearch(e.target.value),
+                      }),
+                      extraQuery ? h('div', { className: 'sa-pills' },
+                        extraMatches.length === 0
+                          ? h('span', { className: 'sa-section-sub', style: { fontSize: 11.5 } }, '未找到匹配的仓库')
+                          : extraMatches.map((r: any) => h('button', {
+                            key: r.repo, type: 'button',
+                            className: 'sa-btn sa-btn-sm',
+                            onClick: () => {
+                              setRepoConfirmSelection((prev: string[]) => prev.includes(r.repo) ? prev : [...prev, r.repo])
+                              setRepoConfirmSearch('')
+                            },
+                          }, `+ ${r.repo}`)),
+                      ) : null,
+                    ) : null,
+                  )
+                })() : null,
                 dockedSession?.error ? h('div', { className: 'sa-row-desc', style: { color: 'var(--sa-err-fg)' } }, dockedSession.error) : null,
               ) : h('div', { className: 'sa-composer-top' },
                 h('div', { className: 'sa-composer-controls' },
@@ -3145,7 +3205,7 @@ void (function dshSuperAgentClient() {
                       h('button', {
                         type: 'button', className: `sa-cmp-opt ${targetMode === 'auto' && selectedRepos.length === 0 ? 'active' : ''}`,
                         onClick: () => { setTargetMode('auto'); setSelectedRepos([]); setRepoPickerOpen(false) },
-                      }, '自动识别仓库（自然语言模糊匹配）'),
+                      }, '自动识别仓库（LLM 自然语言识别）'),
                       gitlabRepos.length > 0 ? h('div', { className: 'sa-cmp-col-lbl' }, `GitLab 仓库（可多选，${filteredRepos.length}/${gitlabRepos.length}）`) : null,
                       ...filteredRepos.map((r: any) => {
                         const checked = selectedRepos.includes(r.repo)
@@ -3303,9 +3363,9 @@ void (function dshSuperAgentClient() {
                   }, '确认通过') : null,
                   h('button', {
                     type: 'button', className: 'sa-send-btn',
-                    disabled: busy || (!composerText.trim() && composerImages.length === 0 && repoConfirmSelection.length === 0),
+                    disabled: busy || submittingDemand || (!composerText.trim() && composerImages.length === 0 && repoConfirmSelection.length === 0),
                     onClick: () => void handleComposerSubmit(),
-                  }, dockedQuestion ? '提交答复并继续' : (dockedSession ? '发送给 Worker' : (dockedReq ? '确认仓库' : '投入执行'))),
+                  }, dockedQuestion ? '提交答复并继续' : (dockedSession ? '发送给 Worker' : (dockedReq ? '确认仓库' : (submittingDemand ? '识别/提交中…' : '投入执行')))),
                 ),
               ),
             ),
@@ -3368,6 +3428,7 @@ void (function dshSuperAgentClient() {
               const summaryStatus = rc.track.summaryGenerating
                 ? '总结生成中…'
                 : (rc.track.summaryModel && rc.track.summaryModel !== 'deterministic' && rc.track.summaryModel !== 'cached' ? '总结已就绪' : '')
+              const ticketSummary = rc.linked.map((x: any) => `#${x.ticketKey}`).join(' ')
               cards.push({
                 key: `trk:${rc.track.id}`,
                 tone: tDot === 'err' ? 'tone-error' : (tDot === 'warn' ? 'tone-warn' : 'tone-review'),
@@ -3375,10 +3436,11 @@ void (function dshSuperAgentClient() {
                 badge: tBadge,
                 ticketKey: rc.track.id, title: rc.track.title,
                 desc: `共 ${doneCount}/${rc.linked.length} 个子任务已执行完毕，点击查看综合报告与各仓 Proof`,
-                meta: [summaryStatus, fmtTime(rc.track.updatedAt)].filter(Boolean),
+                meta: [ticketSummary, summaryStatus, fmtTime(rc.track.updatedAt)].filter(Boolean),
                 onDock: () => { setSelectedTrackId(rc.track.id); setSelectedSessionId(''); setTab('execution') },
                 trackId: rc.track.id,
                 detailSessionId: firstSid,
+                ...(rc.linked.length === 1 && firstSid ? { sessionId: firstSid } : {}),
                 isTrackReview: true,
               })
             } else if (rc.session) {
@@ -4112,7 +4174,14 @@ void (function dshSuperAgentClient() {
                   ...activeRequests.map((r: any) => h('span', { key: r.id, className: 'sa-tag mono accent' }, `[路由] ${String(r.text || '').slice(0, 24)}`)),
                   ...activeSessions.map((s: any) => {
                     const stLabel = s.state === 'pending' ? 'ASK' : (s.state === 'queued' ? '排队' : (/plan|规划/i.test(String(s.phase || '')) ? '规划' : '执行'))
-                    return h('span', { key: s.id, className: 'sa-tag mono' }, `[${stLabel}] ${s.ticketKey} · ${s.turns || 0} 步 · ${s.toolCalls || 0} tools · ${fmtElapsed(s.startedAt || s.createdAt)}`)
+                    return h('button', {
+                      key: s.id,
+                      type: 'button',
+                      className: 'sa-tag mono',
+                      style: { cursor: 'pointer', border: '1px solid var(--sa-border)' },
+                      title: '进入会话查看 Timeline',
+                      onClick: () => openNativeSession(s.id),
+                    }, `[${stLabel}] ${s.ticketKey} · ${s.turns || 0} 步 · ${s.toolCalls || 0} tools · ${fmtElapsed(s.startedAt || s.createdAt)}`)
                   }),
                 ) : null,
               ) : null,
@@ -4270,6 +4339,53 @@ void (function dshSuperAgentClient() {
                     }, '取消任务'),
                   ),
                 ),
+                h('div', { className: 'sa-section', style: { gap: 8 } },
+                  h('div', { className: 'sa-section-head' },
+                    h('h3', { className: 'sa-section-title' }, `关联工单与会话（Ticket / Session / Timeline，${linkedSess.length}）`),
+                  ),
+                  linkedSess.length === 0
+                    ? h('div', { className: 'sa-quiet' }, '暂无关联会话（等待路由派单）')
+                    : h('div', { className: 'sa-task-list' },
+                      ...linkedSess.map((s: any) => {
+                        const wsObj = workspaces.find((w: any) => w.id === s.workspaceId)
+                        const repoLabel = (s.issue?.repo ? String(s.issue.repo) : '') || wsObj?.name || s.title
+                        const tlText = s.timeline
+                          ? `Timeline ${s.timeline.doneCount}/${s.timeline.totalCount}${s.timeline.treeTitle ? ` · ${s.timeline.treeTitle}` : ''}${s.timeline.activeTask ? ` · 当前：${s.timeline.activeTask}` : ''}${s.timeline.blockedCount > 0 ? ` · 阻塞 ${s.timeline.blockedCount}` : ''}`
+                          : `${s.turns || 0} 轮 · ${s.toolCalls || 0} tools${s.currentTool ? ` · ${s.currentTool}` : ''}`
+                        return h('div', { key: s.id, className: 'sa-row' },
+                          h('div', { className: 'sa-row-main' },
+                            h('span', { className: `sa-dot ${s.state === 'failed' ? 'err' : (s.pendingQuestionCount > 0 ? 'warn' : (s.state === 'running' || s.state === 'starting' ? 'accent' : (s.state === 'done' ? 'ok' : '')))}` }),
+                            h('div', { className: 'sa-row-body' },
+                              h('div', { className: 'sa-row-title-line' },
+                                h('span', { className: 'sa-row-key' }, `#${s.ticketKey}`),
+                                h('strong', { style: { fontSize: 13 } }, repoLabel),
+                                h('span', { className: `sa-tag ${s.state === 'failed' ? 'err' : (s.state === 'running' || s.state === 'starting' ? 'accent' : (s.state === 'done' ? 'ok' : ''))}` }, s.state),
+                                s.phase ? h('span', { className: 'sa-tag' }, s.phase) : null,
+                                h('button', {
+                                  type: 'button',
+                                  className: 'sa-tag mono',
+                                  style: { cursor: 'pointer', border: '1px solid var(--sa-border)' },
+                                  title: '点击复制 Session ID',
+                                  onClick: (e: any) => { e.stopPropagation(); void copyText(s.id, '已复制 Session ID') },
+                                }, s.id),
+                              ),
+                              h('div', { className: 'sa-row-meta' }, `${tlText} · ${fmtTime(s.updatedAt)}`),
+                            ),
+                          ),
+                          h('div', { className: 'sa-row-actions', onClick: (e: any) => e.stopPropagation() },
+                            h('button', {
+                              type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
+                              onClick: () => openNativeSession(s.id),
+                            }, '进入会话 · 看 Timeline'),
+                            h('button', {
+                              type: 'button', className: 'sa-btn sa-btn-sm',
+                              onClick: () => { setSelectedTrackId(''); setSelectedSessionId(s.id) },
+                            }, '报告详情'),
+                          ),
+                        )
+                      }),
+                    ),
+                ),
                 h('div', { className: 'sa-report-card' },
                   h('div', { className: 'sa-report-head' },
                     h('strong', { style: { fontSize: 13 } }, '综合验收总结（talk-like-human）'),
@@ -4322,6 +4438,8 @@ void (function dshSuperAgentClient() {
                         h('div', { className: 'sa-row-title-line' },
                           h('span', { className: 'sa-row-key' }, `#${sub.session.ticketKey}`),
                           h('strong', { style: { fontSize: 13 } }, sub.repo),
+                          h('span', { className: 'sa-tag mono', title: sub.session.id }, sub.session.id),
+                          sub.session.timeline ? h('span', { className: 'sa-tag mono accent' }, `TL ${sub.session.timeline.doneCount}/${sub.session.timeline.totalCount}`) : null,
                           h('span', { className: `sa-verdict ${verdictClass(sub.acceptance?.verdict)}` }, sub.acceptance?.verdictLabel || '待核对'),
                           sub.acceptance?.proof ? h('span', { className: 'sa-tag ok' }, '含 Proof') : null,
                         ),
@@ -4337,6 +4455,10 @@ void (function dshSuperAgentClient() {
                             type: 'button', className: 'sa-btn sa-btn-sm',
                             onClick: () => void runRpc('session/request-proof', { sessionId: sid }, `已向 #${sub.session.ticketKey} 发送补证要求`),
                           }, '打回补证') : null,
+                          h('button', {
+                            type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
+                            onClick: () => openNativeSession(sid),
+                          }, '进入会话'),
                           h('button', {
                             type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
                             onClick: () => { setSelectedTrackId(''); setSelectedSessionId(sid) },
@@ -4408,7 +4530,7 @@ void (function dshSuperAgentClient() {
                     h('h2', { style: { margin: '4px 0 0', fontSize: 17 } }, s.title),
                   ),
                   h('div', { className: 'sa-row-actions' },
-                    h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', onClick: () => openNativeSession(s.id) }, '打开会话'),
+                    h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', onClick: () => openNativeSession(s.id) }, '进入会话 · 看 Timeline'),
                     h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('session/request-proof', { sessionId: s.id }, `已向 #${s.ticketKey} 发送补证要求`) }, '打回补证'),
                     s.awaitingReview ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('session/approve', { sessionId: s.id }, `已验收 ${s.ticketKey}`) }, '确认通过') : null,
                     s.state !== 'done' && s.state !== 'aborted'
@@ -4420,6 +4542,27 @@ void (function dshSuperAgentClient() {
                   ),
                 ),
                 h('div', { className: 'sa-kv-grid' },
+                  h('div', null,
+                    h('span', { className: 'sa-kv-k' }, 'Ticket / Session'),
+                    h('span', { className: 'sa-kv-v sa-mono', style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                      `#${s.ticketKey}`,
+                      h('button', {
+                        type: 'button',
+                        className: 'sa-tag mono',
+                        style: { cursor: 'pointer', border: '1px solid var(--sa-border)' },
+                        title: '点击复制 Session ID',
+                        onClick: () => void copyText(s.id, '已复制 Session ID'),
+                      }, s.id),
+                    ),
+                  ),
+                  h('div', null,
+                    h('span', { className: 'sa-kv-k' }, 'Timeline 进度'),
+                    h('span', { className: 'sa-kv-v' },
+                      s.timeline
+                        ? `${s.timeline.doneCount}/${s.timeline.totalCount}${s.timeline.treeTitle ? ` · ${s.timeline.treeTitle}` : ''}${s.timeline.activeTask ? ` · 当前：${s.timeline.activeTask}` : ''}`
+                        : (s.phase || s.currentTool || '点击「进入会话」查看完整 Timeline'),
+                    ),
+                  ),
                   h('div', null, h('span', { className: 'sa-kv-k' }, '模型'), h('span', { className: 'sa-kv-v' }, s.modelLabel || 'default')),
                   h('div', null, h('span', { className: 'sa-kv-k' }, '轮次 / Tokens'), h('span', { className: 'sa-kv-v sa-mono' }, `${s.turns} 轮 · ${fmtTokens((s.inputTokens || 0) + (s.outputTokens || 0))} tok`)),
                   h('div', null, h('span', { className: 'sa-kv-k' }, 'Worktree'), h('span', { className: 'sa-kv-v sa-mono' }, s.worktree?.branch ? `${s.worktree.branch} (${s.worktree.state})` : '—')),
@@ -4531,7 +4674,7 @@ void (function dshSuperAgentClient() {
                           s.worktree?.branch ? h('span', { className: 'sa-wt-pill sa-mono' }, s.worktree.branch) : null,
                         ),
                         h('div', { className: 'sa-row-meta' },
-                          `${s.turns} 轮 · ${fmtTokens((s.inputTokens || 0) + (s.outputTokens || 0))} tok · ${fmtTime(s.updatedAt)}`,
+                          `${s.timeline ? `TL ${s.timeline.doneCount}/${s.timeline.totalCount} · ` : ''}${s.id ? `${s.id} · ` : ''}${s.turns} 轮 · ${fmtTokens((s.inputTokens || 0) + (s.outputTokens || 0))} tok · ${fmtTime(s.updatedAt)}`,
                         ),
                       ),
                     ),
@@ -5488,7 +5631,7 @@ void (function dshSuperAgentClient() {
           const getUiWorkspace = () => ctx.get?.('uiWorkspace')
           ctx.slots.inject('main', () =>
             ctx.slots.register({ name: 'main', key: PANEL_ID }, () =>
-              h(SuperAgentDashboard, { uiWorkspace: getUiWorkspace(), connection: ctx.connection }),
+              h(SuperAgentDashboard, { uiWorkspace: getUiWorkspace(), getUiWorkspace, connection: ctx.connection }),
             ),
           )
           ctx.slots.inject('sidebar.panellist', () =>

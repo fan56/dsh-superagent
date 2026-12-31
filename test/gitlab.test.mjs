@@ -206,3 +206,20 @@ test('scanLocalGitDirs discovers git repos with remotes and completes path prefi
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('matchGitLabReposFuzzy ignores shared org/prefix noise across many repos', () => {
+  const repos = [
+    { repo: 'fan56/dsh-superagent', localPath: '/tmp/1', branch: 'main', enabled: true, status: 'healthy', arrived24h: 0, filtered24h: 0, aliases: ['fan56', 'dsh', 'superagent'] },
+    { repo: 'fan56/dsh-cron', localPath: '/tmp/2', branch: 'main', enabled: true, status: 'healthy', arrived24h: 0, filtered24h: 0, aliases: ['fan56', 'dsh', 'cron'] },
+    { repo: 'fan56/dsh-dcp', localPath: '/tmp/3', branch: 'main', enabled: true, status: 'healthy', arrived24h: 0, filtered24h: 0, aliases: ['fan56', 'dsh', 'dcp'] },
+    { repo: 'fan56/dsh-opentui', localPath: '/tmp/4', branch: 'main', enabled: true, status: 'healthy', arrived24h: 0, filtered24h: 0, aliases: ['fan56', 'dsh', 'opentui'] },
+    { repo: 'fan56/dsh-voice', localPath: '/tmp/5', branch: 'main', enabled: true, status: 'healthy', arrived24h: 0, filtered24h: 0, aliases: ['fan56', 'dsh', 'voice'] },
+    { repo: 'fan56/fun-agent', localPath: '/tmp/6', branch: 'main', enabled: true, status: 'healthy', arrived24h: 0, filtered24h: 0, aliases: ['fan56', 'fun', 'agent'] },
+  ]
+  assert.deepEqual(
+    matchGitLabReposFuzzy('优化 dsh-superagent 的自然语言识别', repos).map(r => r.repo),
+    ['fan56/dsh-superagent'],
+  )
+  assert.equal(matchGitLabReposFuzzy('看一下 dsh 插件最近的情况', repos).length, 0)
+  assert.equal(matchGitLabReposFuzzy('给 fan56 仓库补文档', repos).length, 0)
+})

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SuperAgentRuntime, dispatchRpc } from '../lib/index.js'
@@ -272,6 +272,86 @@ test('panel rpc handles workspace CRUD, config updates, orchestrator combos, and
 
     const removed = await dispatchRpc(runtime, 'workspace/remove', { id: added.workspace.id })
     assert.equal(removed.snapshot.workspaces.some(w => w.id === added.workspace.id), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('settings persist to settings.json and override Cordis schema defaults on restart', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-persist-'))
+  try {
+    const fakeCtx = {
+      get: () => undefined,
+      on: () => () => {},
+      logger: { info: () => {} },
+    }
+    const rt1 = new SuperAgentRuntime(fakeCtx, { stateDir: dir })
+    await dispatchRpc(rt1, 'config/update', {
+      routerProvider: 'deepseek',
+      routerModel: 'deepseek-chat',
+      routerEffort: 'medium',
+      workerProvider: 'anthropic',
+      workerModel: 'claude-sonnet-4',
+      workerEffort: 'high',
+      maxConcurrentWorkers: 6,
+      worktreeRoot: path.join(dir, 'wts'),
+      gitlabHost: 'https://gitlab.corp.internal',
+      telemetryRetentionDays: 45,
+    })
+
+    const settingsFile = path.join(dir, 'settings.json')
+    assert.equal(existsSync(settingsFile), true)
+    const raw = JSON.parse(readFileSync(settingsFile, 'utf8'))
+    assert.equal('stateDir' in raw, false)
+    assert.equal(raw.routerProvider, 'deepseek')
+    assert.equal(raw.routerModel, 'deepseek-chat')
+    assert.equal(raw.routerEffort, 'medium')
+    assert.equal(raw.workerProvider, 'anthropic')
+    assert.equal(raw.workerModel, 'claude-sonnet-4')
+    assert.equal(raw.workerEffort, 'high')
+    assert.equal(raw.maxConcurrentWorkers, 6)
+    assert.equal(raw.telemetryRetentionDays, 45)
+
+    // Simulate Cordis restart passing default empty/default values.
+    const rt2 = new SuperAgentRuntime(fakeCtx, {
+      stateDir: dir,
+      routerProvider: '',
+      routerModel: '',
+      routerEffort: '',
+      workerProvider: '',
+      workerModel: '',
+      workerEffort: '',
+      maxConcurrentWorkers: 10,
+      gitlabHost: '',
+    })
+    const s2 = rt2.getSettings()
+    assert.equal(s2.routerProvider, 'deepseek')
+    assert.equal(s2.routerModel, 'deepseek-chat')
+    assert.equal(s2.routerEffort, 'medium')
+    assert.equal(s2.workerProvider, 'anthropic')
+    assert.equal(s2.workerModel, 'claude-sonnet-4')
+    assert.equal(s2.workerEffort, 'high')
+    assert.equal(s2.maxConcurrentWorkers, 6)
+    assert.equal(s2.worktreeRoot, path.resolve(path.join(dir, 'wts')))
+    assert.equal(s2.gitlabHost, 'https://gitlab.corp.internal')
+    assert.equal(s2.telemetryRetentionDays, 45)
+
+    // Resetting router model back to empty ("跟随宿主默认") persists across restart.
+    await dispatchRpc(rt2, 'config/update', {
+      routerProvider: '',
+      routerModel: '',
+      routerEffort: '',
+    })
+    const rt3 = new SuperAgentRuntime(fakeCtx, {
+      stateDir: dir,
+      routerProvider: 'should-not-win',
+      routerModel: 'should-not-win',
+    })
+    assert.equal(rt3.getSettings().routerProvider, '')
+    assert.equal(rt3.getSettings().routerModel, '')
+    assert.equal(rt3.getSettings().routerEffort, '')
+    assert.equal(rt3.getSettings().workerProvider, 'anthropic')
+    assert.equal(rt3.getSettings().workerModel, 'claude-sonnet-4')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

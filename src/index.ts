@@ -14,7 +14,7 @@ import type { SuperAgentSettings } from './types.ts'
 
 export const name = 'dsh-superagent'
 export const inject = [] as const
-export { Config }
+export { Config, settingsFilePath, readPersistedSettings, writePersistedSettings } from './config.ts'
 export type * from './types.ts'
 export { SuperAgentRuntime } from './runtime.ts'
 export { SuperAgentStore, deriveRequestState, deriveWorkerState, sortQuestions, detectHardHumanGate } from './store.ts'

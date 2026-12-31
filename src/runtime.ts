@@ -10,7 +10,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -23,7 +23,9 @@ import {
   DEFAULT_ORCHESTRATOR_PROVIDER,
   DEFAULT_WORKSPACE_CONCURRENCY,
   normalizeOrchestratorCombo,
+  readPersistedSettings,
   resolveSettings,
+  writePersistedSettings,
 } from './config.ts'
 import { DecisionClient } from './decision.ts'
 import {
@@ -160,6 +162,7 @@ export class SuperAgentRuntime {
   private reconcilingSessions = false
   private cachedGlabStatus?: GlabStatus
   private scopedLlm?: ScopedLlmLike
+  private repoDescCache = new Map<string, string>()
   private summaryInFlight = new Map<string, Promise<{
     track: LocalTrackRecord
     summaryMarkdown: string
@@ -171,7 +174,9 @@ export class SuperAgentRuntime {
 
   constructor(ctx: Context, initialConfig: Partial<SuperAgentSettings>) {
     this.ctx = ctx
-    this.settings = resolveSettings(initialConfig)
+    const base = resolveSettings(initialConfig)
+    const persisted = readPersistedSettings(base.stateDir)
+    this.settings = resolveSettings({ ...base, ...persisted, stateDir: base.stateDir })
     this.store = new SuperAgentStore(this.settings.stateDir)
     this.telemetry = new TelemetryCollector(this.settings.stateDir, {
       enabled: this.settings.telemetryEnabled,
@@ -224,7 +229,12 @@ export class SuperAgentRuntime {
   }
 
   updateSettings(patch: Partial<SuperAgentSettings>): SuperAgentSettings {
-    this.settings = resolveSettings({ ...this.settings, ...patch })
+    this.settings = resolveSettings({ ...this.settings, ...patch, stateDir: this.settings.stateDir })
+    try {
+      writePersistedSettings(this.settings.stateDir, this.settings)
+    } catch (err) {
+      this.ctx.logger?.warn?.(`dsh-superagent: failed to persist settings: ${err instanceof Error ? err.message : String(err)}`)
+    }
     this.telemetry.configure({
       enabled: this.settings.telemetryEnabled,
       retentionDays: this.settings.telemetryRetentionDays,
@@ -281,6 +291,9 @@ export class SuperAgentRuntime {
     void this.reconcileRunningSessions({ includeStarting: true })
       .then(() => this.prewarmPendingTrackSummaries())
       .catch(() => {})
+    if (this.store.data.runtime.routerSessionId && this.settings.routerProvider && this.settings.routerModel) {
+      void this.applyRouterModel()
+    }
     void this.getGlabStatus().catch(() => {})
   }
 
@@ -1117,19 +1130,74 @@ export class SuperAgentRuntime {
       return card
     }
 
-    // Natural-language fuzzy repo matching (only when user has configured enabled GitLab repos and no explicit workspaceId).
+    // Natural-language LLM repo matching (only when user has configured enabled GitLab repos and no explicit workspaceId).
+    const MAX_CLARIFY_CANDIDATES = 5
     const enabledRepos = this.store.data.gitlabRepos.filter(r => r.enabled)
     if (!input.workspaceId && (!input.targetSpec || input.targetSpec === 'auto') && enabledRepos.length > 0 && !input.forceNew) {
+      const llmMatch = await this.resolveReposWithLlm(text, enabledRepos)
+      if (llmMatch) {
+        if (llmMatch.decision === 'single' && llmMatch.repos.length === 1 && llmMatch.confidence >= 0.65) {
+          this.store.addEval({
+            id: newId('ev'),
+            decision: 'accept',
+            rule: 'llm-repo-match',
+            reason: `LLM 识别目标仓库：${llmMatch.repos[0]}（${llmMatch.model}${llmMatch.reason ? `，${llmMatch.reason}` : ''}）`,
+            requestId: card.id,
+            createdAt: Date.now(),
+          })
+          await this.handleSingleGitLabRepoRequest(card, llmMatch.repos[0])
+          return card
+        }
+        if (llmMatch.decision === 'multi' && llmMatch.repos.length >= 2 && llmMatch.confidence >= 0.75) {
+          this.store.addEval({
+            id: newId('ev'),
+            decision: 'accept',
+            rule: 'llm-repo-match-cross',
+            reason: `LLM 识别跨仓目标：${llmMatch.repos.join(' / ')}（${llmMatch.model}${llmMatch.reason ? `，${llmMatch.reason}` : ''}）`,
+            requestId: card.id,
+            createdAt: Date.now(),
+          })
+          await this.executeCrossRepoLocalTrack(card, llmMatch.repos)
+          return card
+        }
+        const candidates = (llmMatch.candidates.length > 0 ? llmMatch.candidates : llmMatch.repos).slice(0, MAX_CLARIFY_CANDIDATES)
+        card.state = 'clarifying'
+        card.repoClarifyCandidates = candidates
+        if (llmMatch.decision === 'scratch') {
+          card.routerNote = `LLM 判断更像临时沙箱任务${llmMatch.reason ? `：${llmMatch.reason}` : ''}（可点选「临时沙箱」或搜索指定仓库）`
+        } else if (llmMatch.decision === 'new_project') {
+          card.routerNote = `LLM 判断更像新建空白项目${llmMatch.reason ? `：${llmMatch.reason}` : ''}（可点选「新建空白项目」或搜索指定仓库）`
+        } else if (candidates.length > 0) {
+          card.routerNote = `LLM 筛选出 ${candidates.length} 个候选仓库${llmMatch.reason ? `：${llmMatch.reason}` : ''}，请点选确认（支持多选跨仓）`
+        } else {
+          card.routerNote = `LLM 未能匹配到已监控仓库${llmMatch.reason ? `：${llmMatch.reason}` : ''}，请搜索仓库或选择新建项目/沙箱`
+        }
+        card.updatedAt = Date.now()
+        this.store.addEval({
+          id: newId('ev'),
+          decision: 'pending',
+          rule: 'llm-clarify-repo',
+          reason: `LLM（${llmMatch.model}）返回 ${llmMatch.decision}（conf=${llmMatch.confidence.toFixed(2)}，候选 ${candidates.length} 个）${llmMatch.reason ? `：${llmMatch.reason}` : ''}`,
+          requestId: card.id,
+          createdAt: Date.now(),
+        })
+        this.store.save()
+        return card
+      }
+
       const hits = matchGitLabReposFuzzy(text, enabledRepos)
       if (hits.length === 1) {
         await this.handleSingleGitLabRepoRequest(card, hits[0].repo)
         return card
       }
       card.state = 'clarifying'
+      const fallbackCandidates = hits.length > 1
+        ? hits.slice(0, MAX_CLARIFY_CANDIDATES).map(h => h.repo)
+        : (enabledRepos.length <= MAX_CLARIFY_CANDIDATES ? enabledRepos.map(r => r.repo) : [])
       card.routerNote = hits.length > 1
-        ? `自然语言同时命中 ${hits.map(h => h.repo).join(' / ')}，请点选确认（支持多选跨仓）`
-        : '自然语言未唯一命中已监控仓库，请点选确认（支持多选跨仓）或选择新建项目/沙箱'
-      card.repoClarifyCandidates = hits.length > 1 ? hits.map(h => h.repo) : enabledRepos.map(r => r.repo)
+        ? `LLM 暂不可用，关键词同时命中 ${fallbackCandidates.join(' / ')}，请点选确认（支持多选跨仓）`
+        : 'LLM 暂不可用且关键词未命中已监控仓库，请搜索仓库或选择新建项目/沙箱'
+      card.repoClarifyCandidates = fallbackCandidates
       card.updatedAt = Date.now()
       this.store.addEval({
         id: newId('ev'),
@@ -2751,12 +2819,191 @@ export class SuperAgentRuntime {
     return managed
   }
 
-  private async callSummaryLlm(prompt: string, systemPrompt?: string): Promise<{ text: string; model: string } | undefined> {
-    const pickLlm = async (): Promise<ScopedLlmLike | undefined> => {
-      if (this.scopedLlm && typeof this.scopedLlm.stream === 'function') {
+  private getRepoShortDescription(monitor: GitLabRepoMonitor): string {
+    if (monitor.localPath) {
+      const ws = this.store.getWorkspaceByCwd(monitor.localPath)
+      if (ws?.description?.trim()) return ws.description.trim().replace(/\s+/g, ' ').slice(0, 90)
+      const cached = this.repoDescCache.get(monitor.localPath)
+      if (cached !== undefined) return cached
+      let desc = ''
+      try {
+        const pkgPath = path.join(monitor.localPath, 'package.json')
+        if (existsSync(pkgPath)) {
+          const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { description?: unknown }
+          if (typeof pkg.description === 'string' && pkg.description.trim()) {
+            desc = pkg.description.trim()
+          }
+        }
+      } catch { /* ignore */ }
+      if (!desc) {
         try {
-          if ((this.scopedLlm.listProviders?.() ?? []).length > 0) return this.scopedLlm
+          for (const readmeName of ['README.md', 'README.zh-CN.md', 'readme.md']) {
+            const readmePath = path.join(monitor.localPath, readmeName)
+            if (!existsSync(readmePath)) continue
+            const lines = readFileSync(readmePath, 'utf8').split(/\r?\n/)
+            for (const rawLine of lines) {
+              const line = rawLine.trim()
+              if (!line || line.startsWith('#') || line.startsWith('![') || line.startsWith('[!') || line.startsWith('```') || line.startsWith('<!--') || line.startsWith('>')) continue
+              desc = line
+              break
+            }
+            if (desc) break
+          }
         } catch { /* ignore */ }
+      }
+      const normalized = desc.replace(/\s+/g, ' ').slice(0, 90)
+      this.repoDescCache.set(monitor.localPath, normalized)
+      return normalized
+    }
+    return ''
+  }
+
+  private async resolveReposWithLlm(
+    text: string,
+    enabledRepos: readonly GitLabRepoMonitor[],
+  ): Promise<{
+    decision: 'single' | 'multi' | 'clarify' | 'scratch' | 'new_project'
+    repos: string[]
+    candidates: string[]
+    confidence: number
+    reason: string
+    model: string
+  } | undefined> {
+    if (enabledRepos.length === 0) return undefined
+
+    const docFreq = new Map<string, number>()
+    for (const r of enabledRepos) {
+      const seen = new Set((r.aliases ?? []).map(a => a.trim().toLowerCase()).filter(Boolean))
+      for (const tok of seen) docFreq.set(tok, (docFreq.get(tok) ?? 0) + 1)
+    }
+    const noiseThreshold = enabledRepos.length >= 4 ? Math.max(3, Math.ceil(enabledRepos.length * 0.25)) : Number.POSITIVE_INFINITY
+
+    const catalogLines = enabledRepos.map((r) => {
+      const parts = r.repo.split('/')
+      const leaf = parts[parts.length - 1] || r.repo
+      const aliases = (r.aliases ?? [])
+        .map(a => a.trim())
+        .filter(a => a.length >= 2 && (docFreq.get(a.toLowerCase()) ?? 0) < noiseThreshold)
+        .slice(0, 6)
+      const desc = this.getRepoShortDescription(r)
+      const chunks = [`- ${r.repo}`, `dir: ${leaf}`]
+      if (aliases.length > 0) chunks.push(`aliases: ${aliases.join(', ')}`)
+      if (desc) chunks.push(`desc: ${desc}`)
+      return chunks.join(' | ')
+    })
+
+    const systemPrompt = [
+      '你是 SuperAgent 的仓库路由器。请根据用户的自然语言需求，从给定的候选仓库列表中识别目标仓库。',
+      '严格只输出一段合法 JSON，不要包含解释文字或 Markdown 围栏：',
+      '{"decision":"single"|"multi"|"clarify"|"scratch"|"new_project","repos":["..."],"candidates":["..."],"confidence":0.0,"reason":"简短中文理由"}',
+      '规则：',
+      '1. repos 和 candidates 中的仓库名必须逐字来自给定列表，严禁编造。',
+      '2. 结合中英文语义、简称、功能描述和目录说明判断（例如“语音插件”→dsh-voice，“审批策略”→fan56/dsh-approval-policy）。',
+      '3. 明确指向单个仓库时返回 decision="single"，repos 放 1 个仓库。',
+      '4. 明确跨 2 个及以上仓库协作时返回 decision="multi"，repos 放对应仓库。',
+      '5. 与现有仓库都无关的调研/文档/临时脚本返回 decision="scratch"；全新独立项目返回 decision="new_project"。',
+      '6. 确实存在歧义时返回 decision="clarify"，candidates 最多只放 5 个最相关的仓库，绝不要返回全部仓库。',
+      '7. confidence 取值 0 到 1。',
+    ].join('\n')
+
+    const userPrompt = [
+      '可用仓库列表：',
+      ...catalogLines,
+      '',
+      '用户需求：',
+      text,
+    ].join('\n')
+
+    let res: { text: string; model: string } | undefined
+    try {
+      res = await this.callHostLlm(userPrompt, systemPrompt, { maxTokens: 512, timeoutMs: 20_000 })
+    } catch (err) {
+      this.ctx.logger?.warn?.(`dsh-superagent: LLM repo matching failed, falling back to fuzzy match: ${err instanceof Error ? err.message : String(err)}`)
+      return undefined
+    }
+    if (!res?.text) return undefined
+
+    const stripped = res.text.trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, '')
+    const jsonMatch = stripped.match(/\{[\s\S]*\}/)
+    if (!jsonMatch) return undefined
+
+    let parsed: Record<string, unknown>
+    try {
+      parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>
+    } catch {
+      return undefined
+    }
+
+    const decisionRaw = typeof parsed.decision === 'string' ? parsed.decision.trim().toLowerCase() : ''
+    const validDecisions = new Set(['single', 'multi', 'clarify', 'scratch', 'new_project'])
+    if (!validDecisions.has(decisionRaw)) return undefined
+
+    const canonicalByLower = new Map<string, string>()
+    for (const r of enabledRepos) {
+      canonicalByLower.set(r.repo.toLowerCase(), r.repo)
+      const leaf = r.repo.split('/').pop()?.toLowerCase()
+      if (leaf && !canonicalByLower.has(leaf)) canonicalByLower.set(leaf, r.repo)
+    }
+
+    const normalizeRepoList = (val: unknown, cap: number): string[] => {
+      if (!Array.isArray(val)) return []
+      const out: string[] = []
+      const seen = new Set<string>()
+      for (const item of val) {
+        if (typeof item !== 'string') continue
+        const key = item.trim().toLowerCase()
+        const canonical = canonicalByLower.get(key)
+        if (!canonical || seen.has(canonical)) continue
+        seen.add(canonical)
+        out.push(canonical)
+        if (out.length >= cap) break
+      }
+      return out
+    }
+
+    const repos = normalizeRepoList(parsed.repos, 5)
+    const candidates = normalizeRepoList(parsed.candidates, 5)
+    const confidenceNum = Number(parsed.confidence)
+    const confidence = Number.isFinite(confidenceNum) ? Math.max(0, Math.min(1, confidenceNum)) : 0
+    const reason = typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, 120) : ''
+
+    return {
+      decision: decisionRaw as 'single' | 'multi' | 'clarify' | 'scratch' | 'new_project',
+      repos,
+      candidates,
+      confidence,
+      reason,
+      model: res.model,
+    }
+  }
+
+  private async callSummaryLlm(prompt: string, systemPrompt?: string): Promise<{ text: string; model: string } | undefined> {
+    return await this.callHostLlm(prompt, systemPrompt, { maxTokens: 4096, timeoutMs: 60_000 })
+  }
+
+  private async callHostLlm(
+    prompt: string,
+    systemPrompt?: string,
+    opts?: { maxTokens?: number; timeoutMs?: number },
+  ): Promise<{ text: string; model: string } | undefined> {
+    const maxTokens = opts?.maxTokens ?? 4096
+    const timeoutMs = opts?.timeoutMs ?? 60_000
+    const hasCallableProviders = (cand?: ScopedLlmLike): cand is ScopedLlmLike => {
+      if (!cand) return false
+      if (typeof cand.stream !== 'function' && typeof cand.generate !== 'function') return false
+      if (typeof cand.listProviders !== 'function') return true
+      try {
+        return cand.listProviders().length > 0
+      } catch {
+        return false
+      }
+    }
+
+    const pickLlm = async (): Promise<ScopedLlmLike | undefined> => {
+      if (hasCallableProviders(this.scopedLlm)) {
+        return this.scopedLlm
       }
       const controller = this.ctx.get('sessionController')
       const probeIds: string[] = []
@@ -2770,7 +3017,7 @@ export class SuperAgentRuntime {
             const resolved = await controller.resolveAgent(sid as SessionId)
             if (resolved && !('error' in resolved)) {
               const cand = (resolved.agent as unknown as { ctx?: { get?(k: string): unknown } }).ctx?.get?.('llm') as ScopedLlmLike | undefined
-              if (cand && typeof cand.stream === 'function' && (cand.listProviders?.() ?? []).length > 0) {
+              if (hasCallableProviders(cand)) {
                 this.scopedLlm = cand
                 return cand
               }
@@ -2778,7 +3025,20 @@ export class SuperAgentRuntime {
           } catch { /* ignore */ }
         }
       }
-      return this.ctx.get('llm') as ScopedLlmLike | undefined
+      const rootLlm = this.ctx.get('llm') as ScopedLlmLike | undefined
+      if (hasCallableProviders(rootLlm)) return rootLlm
+
+      if (controller?.create) {
+        try {
+          const agent = await this.ensureRouterAgent()
+          const cand = (agent as unknown as { ctx?: { get?(k: string): unknown } }).ctx?.get?.('llm') as ScopedLlmLike | undefined
+          if (hasCallableProviders(cand)) {
+            this.scopedLlm = cand
+            return cand
+          }
+        } catch { /* ignore */ }
+      }
+      return rootLlm
     }
 
     const llm = await pickLlm()
@@ -2839,14 +3099,14 @@ export class SuperAgentRuntime {
 
     for (const { provider, model } of candidates) {
       try {
-        const signal = AbortSignal.timeout(60_000)
+        const signal = AbortSignal.timeout(timeoutMs)
         if (typeof llm.stream === 'function') {
           const options = deepFreezeObj({
             provider,
             model,
             ...(systemPrompt ? { system: systemPrompt } : {}),
             messages: [userMsg],
-            maxTokens: 4096,
+            maxTokens,
             signal,
           })
           let out = ''
@@ -2883,7 +3143,7 @@ export class SuperAgentRuntime {
             model,
             ...(systemPrompt ? { system: systemPrompt } : {}),
             messages: [userMsg],
-            maxTokens: 4096,
+            maxTokens,
             signal,
           })
           const text = typeof res?.text === 'string' ? res.text.trim() : ''
