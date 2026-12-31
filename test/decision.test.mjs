@@ -503,3 +503,70 @@ test('runtime persists custom OpenAI decision config, reloads it, and calls a re
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('OpenAI-compatible HTTP errors, malformed JSON, and timeouts fail open and never leak the API key', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-dec-errors-'))
+  const server = createServer((req, res) => {
+    if (req.url === '/error/v1/chat/completions') {
+      res.writeHead(500, { 'content-type': 'text/plain' })
+      res.end(`upstream rejected key ${req.headers.authorization}`)
+      return
+    }
+    if (req.url === '/bad/v1/chat/completions') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ choices: [{ message: { content: 'this is not json' } }] }))
+      return
+    }
+    if (req.url === '/slow/v1/chat/completions') {
+      setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end('{}')
+        }
+      }, 2000)
+      return
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+  const fakeCtx = {
+    get: () => undefined,
+    on: () => () => {},
+    logger: { info: () => {}, warn: () => {} },
+  }
+  const testKey = 'sk-test-t5-error-key-1234567890'
+  const runtime = new SuperAgentRuntime(fakeCtx, { stateDir: dir })
+  try {
+    await dispatchRpc(runtime, 'config/update', {
+      decisionEnabled: true,
+      decisionTimeoutMs: 500,
+      decisionProvider: 'custom',
+      decisionProtocol: 'openai',
+      decisionModel: 'mock-model',
+      decisionApiKey: testKey,
+    })
+    const questions = { q: { type: 'noul', criteria: { true: 'yes', false: 'no' } } }
+    for (const [route, expectedCode] of [['error', 'error'], ['bad', 'error'], ['slow', 'timeout']]) {
+      await dispatchRpc(runtime, 'config/update', { decisionBaseUrl: `http://127.0.0.1:${port}/${route}/v1` })
+      const res = await runtime.decision.classify({ site: 'intake_triage', state: 'hello', questions })
+      assert.equal(res.kind, 'failed')
+      assert.equal(res.code, expectedCode)
+      assert.equal(res.message.includes(testKey), false)
+      assert.equal(JSON.stringify(res).includes(testKey), false)
+    }
+    const telemetryDir = path.join(dir, 'telemetry')
+    const telemetryFiles = existsSync(telemetryDir) ? readdirSync(telemetryDir) : []
+    assert.ok(telemetryFiles.length > 0)
+    for (const file of telemetryFiles) {
+      assert.equal(readFileSync(path.join(telemetryDir, file), 'utf8').includes(testKey), false)
+    }
+  } finally {
+    runtime.stop()
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(resolve))
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
