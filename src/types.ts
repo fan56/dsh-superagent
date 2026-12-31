@@ -80,11 +80,13 @@ export type DecisionSite =
   | 'delivery_gate'
 
 export type GitLabAuthMode = 'token' | 'glab'
+export type SourceProvider = 'github' | 'gitlab'
 export type IssuePolicy = 'auto' | 'force_new' | 'issue_only'
 export type ExecutionTargetMode = 'worktree' | 'new-project' | 'scratch' | 'local'
 export type NotifyScope = 'attention_only' | 'with_done' | 'mute'
 
 export interface GitLabRepoMonitor {
+  provider?: 'gitlab'
   repo: string
   localPath: string
   branch: string
@@ -97,6 +99,30 @@ export interface GitLabRepoMonitor {
   filtered24h: number
   labelOverride?: string
   aliases: string[]
+}
+
+export interface GitHubRepoMonitor {
+  provider?: 'github'
+  repo: string
+  localPath: string
+  branch: string
+  enabled: boolean
+  status: 'healthy' | 'warn' | 'error'
+  statusNote?: string
+  lastPollAt?: number
+  cursorIso?: string
+  arrived24h: number
+  filtered24h: number
+  labelOverride?: string
+  aliases: string[]
+}
+
+export interface SourceConnectionStatus {
+  ok: boolean
+  host: string
+  testedAt: number
+  username?: string
+  error?: string
 }
 
 export interface GitLabFilteredItem {
@@ -112,6 +138,7 @@ export interface GitLabIssueLink {
   iid: number
   title: string
   url: string
+  provider?: SourceProvider
 }
 
 export interface GitLabDeliverableMr {
@@ -372,6 +399,7 @@ export interface UserRequestCard {
   disambiguationOptions?: DisambiguationOption[]
   dispatchIds: string[]
   attachments?: PromptImageRef[]
+  requestedSkills?: string[]
   error?: string
 }
 
@@ -568,6 +596,17 @@ export interface SuperAgentSettings {
   gitlabWatchIssueComment: boolean
   gitlabRequireLabelOrMention: boolean
   gitlabIssueLabels: string
+  gitlabGroupScope: string
+  githubEnabled: boolean
+  githubHost: string
+  githubUsername: string
+  githubScope: string
+  githubAllowInsecureTls: boolean
+  githubPollIntervalSec: number
+  githubWatchIssueCreate: boolean
+  githubWatchIssueComment: boolean
+  githubRequireLabelOrMention: boolean
+  githubIssueLabels: string
   newProjectRoot: string
   scratchRoot: string
   tracksDir: string
@@ -576,6 +615,7 @@ export interface SuperAgentSettings {
   notifyScope: NotifyScope
   notifyDesktop: boolean
   notifyGitlabComment: boolean
+  notifyGitHubComment: boolean
   notifyFeishuPush: boolean
 }
 
@@ -591,6 +631,8 @@ export interface SuperAgentStateData {
   routerInbox: RouterInboxItem[]
   gitlabRepos: GitLabRepoMonitor[]
   gitlabFiltered: GitLabFilteredItem[]
+  githubRepos: GitHubRepoMonitor[]
+  githubFiltered: GitLabFilteredItem[]
   gitlabSeenNoteIds: string[]
   tracks: LocalTrackRecord[]
   worktrees: TrackedWorktreeRecord[]
@@ -645,6 +687,8 @@ export interface DashboardSnapshot {
   routerInbox: RouterInboxItem[]
   gitlabRepos: GitLabRepoMonitor[]
   gitlabFiltered: GitLabFilteredItem[]
+  githubRepos: GitHubRepoMonitor[]
+  githubFiltered: GitLabFilteredItem[]
   tracks: LocalTrackRecord[]
   worktrees: TrackedWorktreeRecord[]
   evals: EvalRecord[]
@@ -652,6 +696,10 @@ export interface DashboardSnapshot {
   recentCompleted: RecentCompletedItem[]
   gitlabTokenConfigured: boolean
   gitlabTokenMask: string
+  githubTokenConfigured: boolean
+  githubTokenMask: string
+  githubConnection?: SourceConnectionStatus
+  gitlabConnection?: SourceConnectionStatus
   decisionKeyStatus: Record<DecisionProviderId, { configured: boolean; mask: string; source: DecisionKeySource }>
   glabStatus?: GlabStatus
   settings: Omit<SuperAgentSettings, 'stateDir'> & { stateDir: string }

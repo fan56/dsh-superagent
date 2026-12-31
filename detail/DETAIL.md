@@ -9,6 +9,8 @@ One entry for all your workspaces. A router turns what you type into tasks, Work
 - **Pick models from lists.** Router, Worker and Decision models are chosen from your live provider catalog, not typed by hand.
 - **Optional Decision layer, off by default.** A fast decision model can pre-screen requests and questions; when off, no decision calls are made.
 - **Built-in monitoring.** Redacted daily telemetry, a metrics tab and CSV / JSONL export help you tune how often you get interrupted.
+- **Compact sources page.** Segmented GitHub / GitLab switching with instance URL, masked token, scope & polling, Test connection and inline status/error feedback; GitHub issue polling works alongside existing GitLab repo monitors.
+- **Better composer.** Paste, drop or pick images with thumbnail preview/removal; type `/` to reference available skills as requirement text (multi-select chips). Skills and images travel with the request to the execution session, with an explicit instruction to load and follow the referenced skills instead of executing anything in the panel.
 
 ## Where things are
 

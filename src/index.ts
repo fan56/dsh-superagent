@@ -59,6 +59,28 @@ export {
 } from './gitlab.ts'
 export type { GitLabRemoteProject, LocalRepoDirCandidate } from './gitlab.ts'
 export {
+  readGitHubToken,
+  writeGitHubToken,
+  normalizeGitHubHost,
+  githubApiBase,
+  githubApiRequest,
+  testGitHubConnection,
+  searchGitHubRepos,
+  createGitHubIssue,
+  commentGitHubIssue,
+  normalizeGitHubIssueState,
+  mapGitHubPrStatus,
+  pollGitHubRepo,
+} from './github.ts'
+export type { GitHubRemoteRepo, GitHubClientOptions, GitHubConnectionResult } from './github.ts'
+export {
+  listAvailableSkills,
+  formatSkillRequirementHint,
+  extractSkillTokensFromText,
+  isValidSkillName,
+} from './skills.ts'
+export type { SkillCatalogItem, SkillCatalogResult } from './skills.ts'
+export {
   slugifyProjectName,
   createLocalTrack,
   syncLocalTrackFile,
