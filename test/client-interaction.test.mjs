@@ -300,6 +300,26 @@ function mountClient(runtime, options = {}) {
       observe() { this.cb([{ contentRect: { width: 1100 } }]) }
       disconnect() {}
     },
+    FileReader: class {
+      constructor() {
+        this.result = ''
+        this.onload = null
+        this.onerror = null
+        this.error = null
+      }
+      readAsDataURL(file) {
+        Promise.resolve(typeof file?.arrayBuffer === 'function' ? file.arrayBuffer() : new Uint8Array([1, 2, 3]).buffer)
+          .then((buf) => {
+            const b64 = Buffer.from(new Uint8Array(buf)).toString('base64')
+            this.result = `data:${file?.type || 'image/png'};base64,${b64}`
+            if (typeof this.onload === 'function') this.onload()
+          })
+          .catch((err) => {
+            this.error = err
+            if (typeof this.onerror === 'function') this.onerror()
+          })
+      }
+    },
     __ModuleLoader__: {
       load(entry) { sandbox.__entry = entry },
     },
@@ -943,5 +963,279 @@ test('worktreeRoot half-width tilde creates on confirm and file target shows a p
     if (prevHome === undefined) delete process.env.HOME
     else process.env.HOME = prevHome
     rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('source page shows compact GitHub/GitLab segmented panels, folded advanced options, persisted settings, and inline connection status', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-source-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir, defaultWorktreeIsolation: false, githubEnabled: true, githubHost: 'https://github.com' })
+    runtime.store.upsertGitLabRepo({
+      repo: 'fan56/legacy-repo', localPath: dir, branch: 'main', enabled: true, status: 'healthy',
+      arrived24h: 1, filtered24h: 0, aliases: [],
+    })
+    runtime.store.upsertGitHubRepo({
+      repo: 'fan56/dsh-superagent', localPath: dir, branch: 'main', enabled: true, status: 'healthy',
+      arrived24h: 2, filtered24h: 1, aliases: [],
+    })
+    runtime.store.upsertGitHubRepo({
+      repo: 'fan56/broken-repo', localPath: '', branch: 'main', enabled: true, status: 'warn',
+      statusNote: 'HTTP 401 bad token', arrived24h: 0, filtered24h: 0, aliases: [],
+    })
+    runtime.testGitHubConnection = async () => ({ ok: true, host: 'https://github.com', username: 'octocat', name: 'Octo' })
+    runtime.testGitLabConnection = async () => ({ ok: true, host: 'https://gitlab.com', username: 'gluser' })
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    const sourceTab = findAll(ui.tree, n => n.props && n.props['data-tab'] === 'source' && typeof n.props.onClick === 'function')[0]
+    assert.ok(sourceTab)
+    await click(sourceTab)
+    await ui.settle()
+
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-provider-tabs').length, 1)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-panel-github').length, 1)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-panel-gitlab').length, 0)
+    // Advanced options and repo manager are folded by default (keeps the page compact).
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-advanced').length, 0)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-manager').length, 0)
+    const connStatus = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-conn-status')[0]
+    assert.ok(textOf(connStatus).includes('异常'))
+    assert.ok(textOf(connStatus).includes('HTTP 401 bad token'))
+    const ghRows = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-row')
+    assert.equal(ghRows.length, 2)
+    assert.ok(ghRows.every(r => r.props['data-provider'] === 'github'))
+    const source = CLIENT_SOURCE()
+    assert.ok(source.includes('.sa-src-repo-list {'))
+    assert.ok(source.includes('max-height: 200px; overflow-y: auto;'))
+
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-advanced-toggle')[0])
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-manager-toggle')[0])
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-advanced').length, 1)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-manager').length, 1)
+
+    // Edit host, enable, and save via the UI -> settings persist to disk.
+    const hostInput = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-host-input')[0]
+    hostInput.props.onChange({ target: { value: 'https://ghe.example.com' } })
+    await ui.settle()
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-enabled-toggle')[0])
+    await ui.settle()
+    assert.equal(runtime.getSettings().githubEnabled, false)
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-enabled-toggle')[0])
+    await ui.settle()
+    assert.equal(runtime.getSettings().githubEnabled, true)
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-save-config')[0])
+    await ui.settle()
+    assert.equal(runtime.getSettings().githubHost, 'https://ghe.example.com')
+    const persisted = JSON.parse(readFileSync(path.join(dir, 'settings.json'), 'utf8'))
+    assert.equal(persisted.githubHost, 'https://ghe.example.com')
+    assert.equal(persisted.githubEnabled, true)
+
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-test-connection')[0])
+    await ui.settle()
+    const result = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-test-result')[0]
+    assert.ok(result)
+    assert.ok(textOf(result).includes('连接成功：@octocat'))
+
+    // Switch segmented tab to GitLab: GitHub panel disappears, legacy repo + GitLab controls remain.
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-tab-gitlab')[0])
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-panel-github').length, 0)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-panel-gitlab').length, 1)
+    const glRows = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-row')
+    assert.equal(glRows.length, 1)
+    assert.equal(glRows[0].props['data-repo'], 'fan56/legacy-repo')
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-advanced-toggle')[0])
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-manager-toggle')[0])
+    await ui.settle()
+    const pageText = textOf(ui.tree)
+    assert.ok(pageText.includes('一键安装 glab'))
+    assert.ok(findAll(ui.tree, n => n.type === 'input' && String(n.props?.placeholder || '').includes('搜索或输入 group/repo')).length >= 1)
+
+    // Settings tab reuses the same compact source page instead of the old long form.
+    await click(findAll(ui.tree, n => n.props && n.props['data-tab'] === 'settings' && typeof n.props.onClick === 'function')[0])
+    await ui.settle()
+    assert.ok(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-page').length >= 1)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('composer slash picker filters skills, selects via keyboard, inserts reference tokens, supports multiple chips, and submits requestedSkills', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-skills-'))
+  let ui
+  try {
+    const host = createFakeRuntimeHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, defaultWorktreeIsolation: false })
+    runtime.listSkills = async () => ({
+      skills: [
+        { name: 'code-review', description: '审查代码' },
+        { name: 'grilling', description: '需求澄清' },
+        { name: 'tdd', description: '测试驱动开发' },
+      ],
+    })
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    const textarea = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-textarea')[0]
+    const options = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-option')
+    const chips = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-skill-chip')
+
+    textarea().props.onChange({ target: { value: '/', selectionStart: 1 } })
+    await ui.settle()
+    const picker = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-picker')[0]
+    assert.ok(picker, 'slash should open the skill picker')
+    assert.ok(textOf(picker).includes('引用 skill（仅作为需求指定使用，不立即执行）'))
+    assert.deepEqual(options().map(o => o.props['data-skill-name']), ['code-review', 'grilling', 'tdd'])
+
+    textarea().props.onChange({ target: { value: '/td', selectionStart: 3 } })
+    await ui.settle()
+    assert.deepEqual(options().map(o => o.props['data-skill-name']), ['tdd'])
+
+    textarea().props.onKeyDown({ key: 'ArrowDown', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    const active = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-option' && n.className.includes('active'))[0]
+    assert.equal(active.props['data-skill-name'], 'tdd')
+    textarea().props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(runtime.store.data.requests.length, 0, 'selecting a skill must not submit/execute immediately')
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-picker').length, 0)
+    assert.equal(textarea().props.value, '/tdd ')
+    assert.deepEqual(chips().map(c => c.props['data-skill']), ['tdd'])
+
+    const typed = '/tdd 实现紧凑来源页 /gr'
+    textarea().props.onChange({ target: { value: typed, selectionStart: typed.length } })
+    await ui.settle()
+    assert.deepEqual(options().map(o => o.props['data-skill-name']), ['grilling'])
+    await click(options()[0])
+    await ui.settle()
+    assert.equal(textarea().props.value, '/tdd 实现紧凑来源页 /grilling ')
+    assert.deepEqual(chips().map(c => c.props['data-skill']), ['tdd', 'grilling'])
+
+    const withUnknown = '/tdd 实现紧凑来源页 /grilling 再看看 /zz'
+    textarea().props.onChange({ target: { value: withUnknown, selectionStart: withUnknown.length } })
+    await ui.settle()
+    assert.equal(options().length, 0)
+    assert.ok(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-picker-empty').length >= 1)
+    textarea().props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-picker').length, 0)
+    assert.equal(textarea().props.value, withUnknown)
+
+    textarea().props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(runtime.store.data.requests.length, 1)
+    const card = runtime.store.data.requests[0]
+    assert.ok(card.text.includes('/tdd'))
+    assert.ok(card.text.includes('/grilling'))
+    assert.deepEqual([...card.requestedSkills].sort(), ['grilling', 'tdd'])
+    assert.equal(chips().length, 0, 'composer chips clear after submit')
+
+    // Esc on an unknown slash token then Enter submits it as plain text (no skill selected).
+    textarea().props.onChange({ target: { value: '/unknown', selectionStart: 8 } })
+    await ui.settle()
+    assert.equal(options().length, 0)
+    textarea().props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    textarea().props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(runtime.store.data.requests.length, 2)
+    const plain = runtime.store.data.requests[1]
+    assert.equal(plain.text, '/unknown')
+    assert.equal(plain.requestedSkills, undefined)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('composer accepts chosen, dropped and pasted images with thumbnail preview, removal, and forwards attachments on submit', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-images-'))
+  let ui
+  try {
+    const host = createFakeRuntimeHost()
+    let saved = 0
+    host.services.attachments = {
+      imageLimits: { maxImagesPerMessage: 8, maxImageBytes: 10 * 1024 * 1024 },
+      saveImages: async (inputs) => inputs.map(input => ({
+        attachmentId: `att_${++saved}`,
+        mediaType: input.mediaType,
+        bytes: input.data.byteLength,
+        width: 1,
+        height: 1,
+        ...(input.name ? { name: input.name } : {}),
+      })),
+    }
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, defaultWorktreeIsolation: false })
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    const makePng = (name) => ({
+      name,
+      type: 'image/png',
+      size: 8,
+      arrayBuffer: async () => new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]).buffer,
+    })
+    const attachments = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-card')[0]
+    const thumbs = () => findAll(ui.tree, n => n.className && n.className.split(/\s+/).includes('sa-composer-attachment'))
+
+    // File chooser path.
+    const fileInput = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-image-file-input')[0]
+    assert.ok(fileInput)
+    fileInput.props.onChange({ target: { files: [makePng('picked.png')], value: 'shot.png' } })
+    await ui.settle()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await ui.settle()
+    assert.equal(thumbs().length, 1)
+    const img = findAll(ui.tree, n => n.type === 'img' && String(n.props?.src || '').startsWith('data:image/png;base64,'))
+    assert.ok(img.length >= 1)
+    assert.ok(textOf(thumbs()[0]).includes('picked.png'))
+
+    // Drag-and-drop path.
+    attachments().props.onDrop({ preventDefault() {}, dataTransfer: { files: [makePng('dropped.png')] } })
+    await ui.settle()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await ui.settle()
+    assert.equal(thumbs().length, 2)
+    assert.ok(textOf(findAll(ui.tree, n => n.className && n.className.includes('sa-composer-attachments'))[0]).includes('dropped.png'))
+
+    // Remove the first thumbnail.
+    const removes = findAll(ui.tree, n => n.className && n.className.split(/\s+/).includes('sa-composer-attachment-remove'))
+    removes[0].props.onClick()
+    await ui.settle()
+    assert.equal(thumbs().length, 1)
+    assert.ok(textOf(thumbs()[0]).includes('dropped.png'))
+
+    // Paste path.
+    const ta = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-textarea')[0]
+    let prevented = false
+    ta.props.onPaste({
+      preventDefault() { prevented = true },
+      clipboardData: { items: [{ kind: 'file', getAsFile: () => makePng('pasted.png') }], files: [] },
+    })
+    assert.equal(prevented, true)
+    await ui.settle()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await ui.settle()
+    assert.equal(thumbs().length, 2)
+    assert.ok(textOf(thumbs()[1]).includes('pasted.png'))
+
+    // Submit image-only request: images are admitted and attached to the request card.
+    const sendBtn = findAll(ui.tree, n => n.className && n.className.split(/\s+/).includes('sa-send-btn'))[0]
+    assert.ok(sendBtn)
+    assert.equal(sendBtn.props.disabled, false)
+    await click(sendBtn)
+    await ui.settle()
+    assert.equal(runtime.store.data.requests.length, 1)
+    const card = runtime.store.data.requests[0]
+    assert.equal(card.text, '请查看并处理这些图片。')
+    assert.equal(card.attachments.length, 2)
+    assert.deepEqual(card.attachments.map(a => a.name), ['dropped.png', 'pasted.png'])
+    assert.equal(sendBtn ? findAll(ui.tree, n => n.className && n.className.split(/\s+/).includes('sa-composer-attachment')).length : -1, 0)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -165,6 +165,17 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   gitlabWatchIssueComment: true,
   gitlabRequireLabelOrMention: true,
   gitlabIssueLabels: 'superagent',
+  gitlabGroupScope: '',
+  githubEnabled: false,
+  githubHost: 'https://github.com',
+  githubUsername: '',
+  githubScope: '',
+  githubAllowInsecureTls: false,
+  githubPollIntervalSec: 30,
+  githubWatchIssueCreate: true,
+  githubWatchIssueComment: true,
+  githubRequireLabelOrMention: true,
+  githubIssueLabels: 'superagent',
   newProjectRoot: DEFAULT_NEW_PROJECT_ROOT,
   scratchRoot: DEFAULT_SCRATCH_ROOT,
   tracksDir: DEFAULT_TRACKS_DIR,
@@ -173,6 +184,7 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   notifyScope: 'with_done',
   notifyDesktop: true,
   notifyGitlabComment: true,
+  notifyGitHubComment: true,
   notifyFeishuPush: false,
 }
 
@@ -222,6 +234,17 @@ export const Config = z.object({
   gitlabWatchIssueComment: z.boolean().default(true),
   gitlabRequireLabelOrMention: z.boolean().default(true),
   gitlabIssueLabels: z.string().default('superagent'),
+  gitlabGroupScope: z.string().default(''),
+  githubEnabled: z.boolean().default(false),
+  githubHost: z.string().default('https://github.com'),
+  githubUsername: z.string().default(''),
+  githubScope: z.string().default(''),
+  githubAllowInsecureTls: z.boolean().default(false),
+  githubPollIntervalSec: z.number().default(30),
+  githubWatchIssueCreate: z.boolean().default(true),
+  githubWatchIssueComment: z.boolean().default(true),
+  githubRequireLabelOrMention: z.boolean().default(true),
+  githubIssueLabels: z.string().default('superagent'),
   newProjectRoot: z.string().default(DEFAULT_NEW_PROJECT_ROOT),
   scratchRoot: z.string().default(DEFAULT_SCRATCH_ROOT),
   tracksDir: z.string().default(DEFAULT_TRACKS_DIR),
@@ -230,6 +253,7 @@ export const Config = z.object({
   notifyScope: z.union(['attention_only', 'with_done', 'mute']).default('with_done'),
   notifyDesktop: z.boolean().default(true),
   notifyGitlabComment: z.boolean().default(true),
+  notifyGitHubComment: z.boolean().default(true),
   notifyFeishuPush: z.boolean().default(false),
 })
 
@@ -260,6 +284,12 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.gitlabUsername = String(merged.gitlabUsername ?? '').trim().replace(/^@/, '')
   merged.gitlabIssueLabels = String(merged.gitlabIssueLabels ?? 'superagent').trim()
   merged.gitlabPollIntervalSec = Math.max(10, Math.min(600, Math.floor(merged.gitlabPollIntervalSec || 30)))
+  merged.gitlabGroupScope = String(merged.gitlabGroupScope ?? '').trim()
+  merged.githubHost = String(merged.githubHost ?? '').trim()
+  merged.githubUsername = String(merged.githubUsername ?? '').trim().replace(/^@/, '')
+  merged.githubScope = String(merged.githubScope ?? '').trim()
+  merged.githubIssueLabels = String(merged.githubIssueLabels ?? 'superagent').trim()
+  merged.githubPollIntervalSec = Math.max(10, Math.min(600, Math.floor(merged.githubPollIntervalSec || 30)))
   merged.scratchRetentionDays = Math.max(1, Math.min(90, Math.floor(merged.scratchRetentionDays || 7)))
   const rawWtRoot = String(merged.worktreeRoot ?? '').trim()
   merged.worktreeRoot = rawWtRoot
