@@ -825,6 +825,36 @@ export async function commentGitLabIssue(
   )
 }
 
+export function mapGitLabMrStatus(mr: { state?: string; draft?: boolean }): GitLabDeliverableMr['status'] {
+  const state = String(mr?.state ?? '').toLowerCase()
+  if (state === 'merged') return 'Merged'
+  if (state === 'closed') return 'Closed'
+  if (mr?.draft) return 'Draft'
+  return 'Open'
+}
+
+export async function fetchMergeRequest(
+  opts: GitLabClientOptions,
+  repo: string,
+  iid: number,
+): Promise<GitLabDeliverableMr | undefined> {
+  const enc = encodeURIComponent(repo)
+  const raw = await gitlabApiRequest<{ iid?: number; title?: string; state?: string; draft?: boolean; web_url?: string }>(
+    opts,
+    'GET',
+    `projects/${enc}/merge_requests/${iid}`,
+  )
+  const num = Number(raw?.iid ?? iid)
+  if (!Number.isFinite(num) || num <= 0) return undefined
+  return {
+    iid: `!${num}`,
+    title: raw?.title ?? '',
+    status: mapGitLabMrStatus(raw ?? {}),
+    commits: 0,
+    url: raw?.web_url ?? `${normalizeGitLabHost(opts.host)}/${repo}/-/merge_requests/${num}`,
+  }
+}
+
 export async function fetchIssueRelatedMrs(
   opts: GitLabClientOptions,
   repo: string,
@@ -840,7 +870,7 @@ export async function fetchIssueRelatedMrs(
   return list.map(mr => ({
     iid: `!${mr.iid}`,
     title: mr.title,
-    status: mr.state === 'merged' ? 'Merged' : (mr.state === 'closed' ? 'Closed' : (mr.draft ? 'Draft' : 'Open')),
+    status: mapGitLabMrStatus(mr),
     commits: 0,
     url: mr.web_url,
   }))

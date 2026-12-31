@@ -1,0 +1,243 @@
+
+> @aiwayds/dsh-superagent@0.3.19 check
+> tsc --noEmit -p tsconfig.json
+
+
+> @aiwayds/dsh-superagent@0.3.19 pretest
+> npm run build
+
+
+> @aiwayds/dsh-superagent@0.3.19 build
+> tsc -p tsconfig.json && node scripts/build-client.mjs
+
+build-client: OK — lib/client.js verified as classic script
+
+> @aiwayds/dsh-superagent@0.3.19 test
+> node --test test/*.test.mjs
+
+✔ question queue registers prepended waterfall next to ask surface and dedupes a router race (5.827208ms)
+✔ question queue waterfall delegates unclaimed sessions to next() (0.702292ms)
+✔ abortOpenFor rejects the pending waiter and marks the question aborted (3.525458ms)
+✔ managed worker prompts are user-sourced and instruct grilling/wayfinder clarification (43.906667ms)
+✔ continuing/aborted session aborts open questions and late continued answers fall back to steer (17.878708ms)
+✔ syncLocalTrackFile keeps idle awaiting-review sessions active; finishTrack closes only explicitly (18.227292ms)
+✔ replyInIssue answers a single open question with the reply and rejects while multiple questions remain (65.463541ms)
+✔ real Cordis userQuestions.ask -> SuperAgent queue -> issue question/answer -> QA clarification (57.819292ms)
+✔ lib/client.js loads as classic script and registers sidebar + main slots (17.194666ms)
+✔ repo picker sorts by stable usage + recency with explicit hover highlight and persists clicks (194.414584ms)
+✔ overview renders capped needs panel with total count, live orbit in place of recent panel, and grey done rows (64.472583ms)
+✔ issue detail shows running/pending sessions, renders option question cards, and submits exact answers (5265.987291ms)
+✔ confirming track completion and session approval returns to overview and closes detail (4427.273542ms)
+✔ orbit removes user-confirmed done after 10m and folds completed list beyond latest 2 (73.153667ms)
+✔ runtime stamps confirmedAt on user confirmation without overwriting turn endedAt (2.959917ms)
+✔ worktreeRoot full-width tilde previews and cancel neither creates nor saves the directory (127.994917ms)
+✔ worktreeRoot half-width tilde creates on confirm and file target shows a persistent error without saving (151.727125ms)
+✔ source page shows compact GitHub/GitLab segmented panels, folded advanced options, persisted settings, and inline connection status (215.7485ms)
+✔ composer slash picker filters skills, selects via keyboard, inserts reference tokens, supports multiple chips, and submits requestedSkills (5683.3235ms)
+✔ composer accepts chosen, dropped and pasted images with thumbnail preview, removal, and forwards attachments on submit (1716.484333ms)
+✔ composer compact: collapsed by default, click/focus/toggle expand full controls (121.501791ms)
+✔ composer compact: open menus keep card expanded and Escape collapses them (157.898125ms)
+✔ composer compact: blur, Escape and outside pointer collapse while preserving draft (189.561958ms)
+✔ composer compact: skill Escape closes only picker, Enter submits, Shift+Enter does not, drag expands (4128.850208ms)
+✔ source page keeps GitHub repos out of GitLab tab and GitLab remote search after legacy pollution (297.643292ms)
+✔ decision layer returns off when disabled and makes zero calls (1.488791ms)
+✔ decision layer supports small-llm happy path and fails open on error (9.945834ms)
+✔ decision provider presets expose four providers and legacy settings migrate without persisting API keys (2.309792ms)
+✔ decision key file stores keys with 0600 permissions and removes the file when cleared (0.997ms)
+✔ preset providers speak SystemOne with defaults and parse normalized kind/value answers (3.17875ms)
+✔ decision key resolution prefers saved key over env and fails open without network when missing (0.799583ms)
+✔ gemini-decision-1 uses input wire shape on opencode-go and is rejected on other providers (0.384792ms)
+✔ runtime persists custom OpenAI decision config, reloads it, and calls a real local HTTP mock (180.6755ms)
+✔ OpenAI-compatible HTTP errors, malformed JSON, and timeouts fail open and never leak the API key (548.630916ms)
+✔ runtime decisionKeyStatus resolves DSH credentials and masks the key (18.023ms)
+✔ decision describeKey reports keychain source without exposing the key (0.308583ms)
+✔ github host/api-base normalization, issue/PR status mapping, and token vault (1.812125ms)
+✔ github REST client (mock server): connection, search, issue create/comment, and polling filters (19.485916ms)
+✔ runtime GitHub settings/token/repo/config persist across restart, leave GitLab config intact, and poll issues (436.966583ms)
+✔ gitlab provider connection and polling still work through runtime (mock server) with status mapping (51.819833ms)
+✔ gitlab host normalization, remote parsing, and fuzzy repo matching (3.133833ms)
+✔ gitlab token secret vault persists with 0600 permissions and masks cleanly (2.640834ms)
+✔ gitlab REST client tests connection, creates issue, comments, and suppresses bot echoes on poll (11.684959ms)
+✔ searchGitLabProjects supports empty membership listing and search query (2.327583ms)
+✔ scanLocalGitDirs discovers git repos with remotes and completes path prefixes (124.797666ms)
+✔ matchGitLabReposFuzzy ignores shared org/prefix noise across many repos (0.481958ms)
+✔ extractExplicitTicketKey parses #T-n and standalone T-n case-insensitively (1.015167ms)
+✔ extractEntities and extractTouchedPath produce compact normalized fingerprints (0.363792ms)
+✔ rankSessionCandidates prioritizes explicit ticket, entities, files, and follow-up nudge (0.426791ms)
+✔ resolveSettings normalizes legacy dsh-orchestrator combo id (1.771834ms)
+✔ panel rpc handles workspace CRUD, config updates, orchestrator combos, and metrics (138.99225ms)
+✔ settings persist to settings.json and override Cordis schema defaults on restart (76.05925ms)
+✔ panel rpc persists decision provider settings and masks decision keys (42.478208ms)
+✔ question queue releases slot, blocks router on security, and answers from dashboard (5.512667ms)
+✔ question queue settles elsewhere and reconciles persisted questions after restart (2.530709ms)
+✔ buildRecentCompleted dedupes issues and tracks, and only includes confirmed done work (2.401916ms)
+✔ completionDedupeKey and store.addCompletion upsert by task/issue key (2.005708ms)
+✔ buildRecentCompleted dedupes an issue shared by a complete Track and a non-complete Track (0.403958ms)
+✔ admitPromptImages validates input and saves durable refs through the host attachment store (1.006208ms)
+✔ runtime carries image refs from submit through explicit-session attach and session/steer (81.087666ms)
+✔ queued follow-up persists pendingImages and drain sends the image block (4.877833ms)
+✔ sendToAgent falls back to controller.prompt with durable image blocks when the agent has no steer/followup (1.001708ms)
+✔ loadTalkLikeHumanSkill loads bundled markdown skill without frontmatter (0.516042ms)
+✔ writeSessionReport preserves full multiline Markdown while redacting secrets (0.887333ms)
+✔ evaluateSessionAcceptance parses PASS/FAIL proof, flags missing proof on code changes, and spots attention markers (4.490667ms)
+✔ readProofArtifactFile reads valid text/image artifacts and rejects path traversal (1.796125ms)
+✔ synthesizeTrackSummaryWithLlm injects talk-like-human skill, preserves proof links, and falls back deterministically (16.007958ms)
+✔ answerIssueQuestionWithLlm injects talk-like-human rules, persists QA history, and falls back cleanly (1.912834ms)
+✔ discoverProofForSession discovers ticket-matched proofs under extra global proof roots and ignores unrelated dirs (1.104167ms)
+✔ parseQaActionDirective strips trailing action comment and extracts valid dispatch payload (0.292834ms)
+✔ extractSummaryLead extracts the ## 总结 section cleanly up to the next heading (0.12325ms)
+✔ answerIssueQuestionWithLlm returns dispatch directive only when allowDispatch is true (0.206417ms)
+✔ formatOrchestratorPhase maps planner review passes and other roles (0.774042ms)
+✔ isSessionAwaitingReview and deriveRequestState treat idle awaitingReview as attention (0.341042ms)
+✔ syncLocalTrackFile marks awaiting-review sessions unchecked and review-labelled (3.311417ms)
+✔ runtime syncs orchestrator review phase on events, enters idle review, and reaches done on approve (17.7345ms)
+✔ compiled client derives review stage for both awaitingReview and orchestrator review phase (1.312083ms)
+✔ attachToSession steers running session without creating duplicates and resumes idle session (25.166417ms)
+✔ resolveRequest and stranded routing recovery settle cards cleanly (20.271167ms)
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: will change to "main" in Git 3.0. To configure the initial branch name
+hint: to use in all of your new repositories, which will suppress this warning,
+hint: call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+hint:
+hint: Disable this message with "git config set advice.defaultBranchName false"
+✔ concurrency saturation queues without sending and drains FIFO on slot release (78.211958ms)
+✔ strict router mode, L0 #T-n attach, clarify disambiguation, timeline/touchedFiles, and router rotation (16.148458ms)
+✔ dispatchTask with worktreeIsolation uses cwd directly without creating DSH sidebar workspaces (163.990291ms)
+✔ reconcileRunningSessions marks idle host agents as idle awaitingReview and leaves running agents alone (1.388167ms)
+✔ submitRequest with targetTrackId attaches to matching repo session inside Track without creating duplicates (6.247542ms)
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: will change to "main" in Git 3.0. To configure the initial branch name
+hint: to use in all of your new repositories, which will suppress this warning,
+hint: call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+hint:
+hint: Disable this message with "git config set advice.defaultBranchName false"
+✔ generateTrackSummary deduplicates concurrent calls for the same track (44.172792ms)
+✔ askTrack auto-dispatches via SUPERAGENT_ACTION, sets pendingFollowUpReport, and appends result turn on summary regen (14.401209ms)
+✔ askSession with mode dispatch wakes idle standalone session via submitRequest instead of raw steer (4.076ms)
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: will change to "main" in Git 3.0. To configure the initial branch name
+hint: to use in all of your new repositories, which will suppress this warning,
+hint: call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+hint:
+hint: Disable this message with "git config set advice.defaultBranchName false"
+✔ dispatchTask tracks worktrees, cleans up on create failure, and approveSession cleans up clean worktree (213.136875ms)
+✔ haltAllWork cancels running sessions, preserves worktrees across restart, and resumeAllWork drains them (179.187417ms)
+✔ submitRequest uses LLM for natural-language repo identification and caps clarify candidates (16.168583ms)
+✔ router tool lifecycle: stop() disposes all 9 tools so reloaded runtime rebinds cleanly (4.930833ms)
+✔ router tool lifecycle: cross-instance replace cleans prior disposer without stop() (3.927209ms)
+✔ router tool lifecycle: legacy leaked scope rotates routerSessionId and clears routerError (5.031583ms)
+✔ router tool lifecycle: stopped runtime closure rejects tool calls without mutating state (7.521667ms)
+✔ router tool lifecycle: concurrent ensureRouterAgent calls deduplicate to one session (8.376ms)
+✔ router tool lifecycle: partial registration error rolls back earlier tools (2.621292ms)
+✔ formatSkillRequirementHint emits the exact Chinese instruction and handles empty lists (0.324167ms)
+✔ extractSkillTokensFromText respects known skill names and ignores paths/URLs (0.345542ms)
+✔ listAvailableSkills maps registry summaries and falls back to filesystem SKILL.md discovery (10.917958ms)
+✔ runtime carries requested skills and images through Router, Worker, attach, and steer prompts (71.974625ms)
+✔ hostKeyOfHost and classifyRemoteHost distinguish github.com, gitlab.com, configured hosts and unknown hosts (0.745709ms)
+✔ mixed local repos stay separated in discovery, provider-aware local search, and upsert routing (697.438417ms)
+✔ legacy state.json with GitHub repos misplaced in gitlabRepos migrates safely without deleting unproven entries (92.728667ms)
+✔ state machine derives worker and request states deterministically (2.884292ms)
+✔ telemetry redacts secrets, aggregates metrics, and exports CSV/JSONL (3.03775ms)
+✔ local tracks create, sync sub-ticket status, and read TRACK.md (2.45975ms)
+✔ new project provisioning, scratch provisioning, and expired scratch GC (22.629875ms)
+✔ expandHome and resolveWorktreeRoot expand half-width and full-width tilde inputs (1.01075ms)
+✔ inspectWorktreeRoot validates missing, existing, file, parent-file and invalid paths without creating dirs (1.865625ms)
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: will change to "main" in Git 3.0. To configure the initial branch name
+hint: to use in all of your new repositories, which will suppress this warning,
+hint: call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+hint:
+hint: Disable this message with "git config set advice.defaultBranchName false"
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: will change to "main" in Git 3.0. To configure the initial branch name
+hint: to use in all of your new repositories, which will suppress this warning,
+hint: call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+hint:
+hint: Disable this message with "git config set advice.defaultBranchName false"
+✔ worktree/validate and config/update confirm, create and persist unified worktreeRoot consistently (35.366667ms)
+✔ new single-repo and track worktrees land under unified root while running old worktree stays untouched (420.962125ms)
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: will change to "main" in Git 3.0. To configure the initial branch name
+hint: to use in all of your new repositories, which will suppress this warning,
+hint: call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+hint:
+hint: Disable this message with "git config set advice.defaultBranchName false"
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: will change to "main" in Git 3.0. To configure the initial branch name
+hint: to use in all of your new repositories, which will suppress this warning,
+hint: call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+hint:
+hint: Disable this message with "git config set advice.defaultBranchName false"
+✔ worktree lifecycle: clean auto-clean, dirty retention, unmerged retention, force cleanup, and orphan GC (541.139292ms)
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: will change to "main" in Git 3.0. To configure the initial branch name
+hint: to use in all of your new repositories, which will suppress this warning,
+hint: call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+hint:
+hint: Disable this message with "git config set advice.defaultBranchName false"
+✔ createTicketWorktree honors unified worktreeRoot without modifying base repo (139.718583ms)
+✔ gcWorktrees cleans unused worktrees, protects active ones, enforces TTL, and enforces maxCount cap (346.51875ms)
+ℹ tests 114
+ℹ suites 0
+ℹ pass 114
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 22954.494542

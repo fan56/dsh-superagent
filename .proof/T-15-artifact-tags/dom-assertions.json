@@ -1,0 +1,102 @@
+{
+  "cards": [
+    {
+      "clientWidth": 1231,
+      "id": "TRK-M1",
+      "overflow": true,
+      "scrollWidth": 1231,
+      "tags": [
+        {
+          "className": "sa-tag sa-artifact-tag mono ok",
+          "href": "http://127.0.0.1:50244/fan56/dsh-superagent/pull/101",
+          "key": "pr:127.0.0.1:50244/fan56/dsh-superagent#101",
+          "rel": "noopener noreferrer",
+          "target": "_blank",
+          "text": "PR #101",
+          "title": "PR · Open · fan56/dsh-superagent · Add task artifact tags · 点击在新窗口打开"
+        },
+        {
+          "className": "sa-tag sa-artifact-tag mono purple",
+          "href": "http://127.0.0.1:50244/fan56/dsh-superagent/pull/102",
+          "key": "pr:127.0.0.1:50244/fan56/dsh-superagent#102",
+          "rel": "noopener noreferrer",
+          "target": "_blank",
+          "text": "PR #102",
+          "title": "PR · Merged · fan56/dsh-superagent · Merge artifact extraction · 点击在新窗口打开"
+        },
+        {
+          "className": "sa-tag sa-artifact-tag mono warn",
+          "href": "http://127.0.0.1:50244/fan56/dsh-superagent/pull/103",
+          "key": "pr:127.0.0.1:50244/fan56/dsh-superagent#103",
+          "rel": "noopener noreferrer",
+          "target": "_blank",
+          "text": "PR #103Draft",
+          "title": "PR · Draft · fan56/dsh-superagent · Draft release docs · 点击在新窗口打开"
+        },
+        {
+          "className": "sa-tag sa-artifact-tag mono",
+          "href": "http://127.0.0.1:50244/fan56/dsh-superagent/pull/104",
+          "key": "pr:127.0.0.1:50244/fan56/dsh-superagent#104",
+          "rel": "noopener noreferrer",
+          "target": "_blank",
+          "text": "PR #104",
+          "title": "PR · Closed · fan56/dsh-superagent · Superseded fix · 点击在新窗口打开"
+        },
+        {
+          "className": "sa-tag sa-artifact-tag mono purple",
+          "href": "http://127.0.0.1:50244/gl/repo/-/merge_requests/55",
+          "key": "mr:127.0.0.1:50244/gl/repo!55",
+          "rel": "noopener noreferrer",
+          "target": "_blank",
+          "text": "MR !55",
+          "title": "MR · Merged · gl/repo · Related merged MR · 点击在新窗口打开"
+        },
+        {
+          "className": "sa-tag sa-artifact-tag mono warn",
+          "href": "http://127.0.0.1:50244/gl/repo/-/merge_requests/77",
+          "key": "mr:127.0.0.1:50244/gl/repo!77",
+          "rel": "noopener noreferrer",
+          "target": "_blank",
+          "text": "MR !77Draft",
+          "title": "MR · Draft · gl/repo · Draft GitLab MR · 点击在新窗口打开"
+        },
+        {
+          "className": "sa-tag sa-artifact-tag mono teal",
+          "href": "http://127.0.0.1:50244/fan56/dsh-superagent/releases/tag/v0.1.2",
+          "key": "release:127.0.0.1:50244/fan56/dsh-superagent:v0.1.2",
+          "rel": "noopener noreferrer",
+          "target": "_blank",
+          "text": "Release v0.1.2",
+          "title": "Release · 已发布 · fan56/dsh-superagent · 点击在新窗口打开"
+        }
+      ]
+    },
+    {
+      "clientWidth": 1231,
+      "id": "TRK-EMPTY",
+      "overflow": true,
+      "scrollWidth": 1231,
+      "tags": []
+    }
+  ],
+  "flexWrap": "wrap",
+  "maxWidth": "100%",
+  "sessionCards": [
+    {
+      "id": "sess_ui_empty",
+      "tags": []
+    },
+    {
+      "id": "sess_ui_a",
+      "tags": [
+        "PR #101",
+        "PR #102",
+        "PR #103Draft",
+        "MR !55",
+        "Release v0.1.2"
+      ]
+    }
+  ],
+  "tagCount": 12,
+  "viewedTab": "execution"
+}

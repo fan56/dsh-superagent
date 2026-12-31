@@ -1,0 +1,17 @@
+{
+  "providerRequestCount": 11,
+  "warmed": 6,
+  "providerRequests": [
+    "GET /api/v3/repos/fan56/dsh-superagent/pulls/101",
+    "GET /api/v3/repos/fan56/dsh-superagent/pulls/102",
+    "GET /api/v3/repos/fan56/dsh-superagent/pulls/103",
+    "GET /api/v3/repos/fan56/dsh-superagent/pulls/104",
+    "GET /api/v4/projects/gl%2Frepo/merge_requests/77",
+    "GET /api/v4/projects/gl%2Frepo/issues/9/related_merge_requests",
+    "GET /api/v3/repos/fan56/dsh-superagent/pulls/101",
+    "GET /api/v3/repos/fan56/dsh-superagent/pulls/103",
+    "GET /api/v4/projects/gl%2Frepo/merge_requests/77",
+    "GET /fan56/dsh-superagent/pull/101",
+    "GET /favicon.ico"
+  ]
+}

@@ -149,6 +149,24 @@ export interface GitLabDeliverableMr {
   url?: string
 }
 
+export type TaskArtifactKind = 'pr' | 'mr' | 'release'
+
+export type TaskArtifactStatus = 'Open' | 'Draft' | 'Merged' | 'Closed' | 'Released' | 'Unknown'
+
+export interface TaskArtifact {
+  key: string
+  provider: SourceProvider
+  kind: TaskArtifactKind
+  repo: string
+  host: string
+  number?: number
+  tag?: string
+  label: string
+  url: string
+  status: TaskArtifactStatus
+  title?: string
+}
+
 export type ProofVerdict = 'pass' | 'attention' | 'missing' | 'fail'
 
 export interface ProofArtifactRef {
@@ -214,6 +232,8 @@ export interface LocalTrackRecord {
   summaryModel?: string
   summaryVerdict?: ProofVerdict
   summaryGenerating?: boolean
+  /** Snapshot-computed PR/MR/Release tags; never persisted on the track record. */
+  artifacts?: TaskArtifact[]
   createdAt: number
   updatedAt: number
 }
@@ -431,6 +451,10 @@ export interface ManagedSession {
   trackId?: string
   issue?: GitLabIssueLink
   deliverables?: { mrs: GitLabDeliverableMr[]; commitCount: number }
+  /** Persisted raw PR/MR/Release URLs extracted from assistant/tool events (max 30). */
+  artifactUrls?: string[]
+  /** Snapshot-computed PR/MR/Release tags; never persisted on the session record. */
+  artifacts?: TaskArtifact[]
   awaitingReview?: boolean
   state: SessionState
   /** Sub-stage label read from dsh-orchestrator projection or turn events. */

@@ -1,0 +1,22 @@
+{
+  "detail": true,
+  "hasBlank": true,
+  "tagCount": 15,
+  "tagTexts": [
+    "PR #101",
+    "PR #102",
+    "PR #103Draft",
+    "PR #104",
+    "MR !55",
+    "MR !77Draft",
+    "Release v0.1.2",
+    "PR #101",
+    "PR #104",
+    "MR !77Draft",
+    "PR #101",
+    "PR #102",
+    "PR #103Draft",
+    "MR !55",
+    "Release v0.1.2"
+  ]
+}
