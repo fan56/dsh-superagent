@@ -61,6 +61,7 @@ export const API_ENDPOINTS = [
   'track/read',
   'track/report',
   'track/ask',
+  'issue/reply',
   'track/finish',
   'track/cancel',
   'metrics',
@@ -317,6 +318,16 @@ export async function dispatchRpc(
       if (!trackId || !question) throw new Error('trackId and question are required')
       const res = await runtime.askTrack(trackId, question, { mode })
       if (!res) throw new Error(`Track ${trackId} not found`)
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'issue/reply': {
+      const text = typeof body.text === 'string' ? body.text : ''
+      const trackId = typeof body.trackId === 'string' && body.trackId.trim() ? body.trackId.trim() : undefined
+      const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined
+      if (!text.trim()) throw new Error('text is required')
+      const res = await runtime.replyInIssue({ ...(trackId ? { trackId } : {}), ...(sessionId ? { sessionId } : {}), text })
+      if (!res.ok) throw new Error(res.error || 'issue/reply failed')
       return { ...res, snapshot: await runtime.snapshotAsync() }
     }
 

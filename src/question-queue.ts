@@ -13,7 +13,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import type { AskUserQuestionAnswer, AskUserQuestionRequest } from '@deepseek-ai/dsh-user-questions'
+import { UserQuestionError, type AskUserQuestionAnswer, type AskUserQuestionRequest } from '@deepseek-ai/dsh-user-questions'
 import {
   detectHardHumanGate,
   isQuestionOpen,
@@ -33,6 +33,7 @@ import type {
 interface PendingWaiter {
   resolve: (answer: AskUserQuestionAnswer) => void
   reject: (error: Error) => void
+  promise: Promise<AskUserQuestionAnswer>
   signal?: AbortSignal
   onAbort?: () => void
 }
@@ -55,6 +56,8 @@ export interface QuestionQueueDeps {
   deliverContinuedAnswer?: (question: QueuedQuestion, answer: QuestionAnswerPayload) => Promise<boolean>
   /** Notify runtime when a session enters or leaves pending (slot release / reacquire). */
   onSessionPendingChange?: (sessionId: string, pending: boolean, question: QueuedQuestion) => void
+  /** Called once after a question receives an answer (dashboard/router), before returning. */
+  onQuestionAnswered?: (question: QueuedQuestion, answer: QuestionAnswerPayload, by: string) => void
 }
 
 function snapshotItems(request: AskUserQuestionRequest): QuestionItemSnapshot[] {
@@ -91,6 +94,8 @@ export class QuestionQueue {
   private readonly deps: QuestionQueueDeps
   private readonly waiters = new Map<string, PendingWaiter>()
   private readonly callIdToQuestionId = new Map<string, string>()
+  private readonly questionIdToCallKey = new Map<string, string>()
+  private readonly requestPromises = new WeakMap<object, Promise<AskUserQuestionAnswer>>()
 
   constructor(deps: QuestionQueueDeps) {
     this.deps = deps
@@ -112,13 +117,16 @@ export class QuestionQueue {
 
     if (askSurfaces && typeof askSurfaces.register === 'function') {
       disposers.push(askSurfaces.register(surface))
-    } else {
-      const disposeWaterfall = ctx.on('user-questions/request', async (request, next) => {
-        if (!this.shouldClaim(request)) return next()
-        return this.enqueueAndWait(request)
-      }, { global: true })
-      if (typeof disposeWaterfall === 'function') disposers.push(disposeWaterfall)
     }
+    // Always register the waterfall answerer as well: ahead of the host GUI
+    // bridge when our surface wins, and as a standalone fallback when
+    // dsh-ask-router is not mounted. enqueueAndWait deduplicates by request
+    // object and callId, so racing surface + waterfall yields one question.
+    const disposeWaterfall = ctx.on('user-questions/request', async (request, next) => {
+      if (!this.shouldClaim(request)) return next()
+      return this.enqueueAndWait(request)
+    }, { global: true, prepend: true })
+    if (typeof disposeWaterfall === 'function') disposers.push(disposeWaterfall)
 
     return () => {
       for (const d of disposers) {
@@ -158,14 +166,25 @@ export class QuestionQueue {
   }
 
   async enqueueAndWait(request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer> {
+    const priorPromise = this.requestPromises.get(request as unknown as object)
+    if (priorPromise) return priorPromise
     const sid = String(request.agent?.id ?? '')
+    const explicitCallId = requestCallId(request)
+    if (explicitCallId) {
+      const existingQid = this.callIdToQuestionId.get(`${sid}:${explicitCallId}`)
+      const existingWaiter = existingQid ? this.waiters.get(existingQid) : undefined
+      const existingRecord = existingQid ? this.deps.store.data.questions.find(q => q.id === existingQid) : undefined
+      if (existingWaiter && existingRecord && isQuestionOpen(existingRecord.state)) {
+        return existingWaiter.promise
+      }
+    }
     const session = this.deps.store.getSession(sid)
     const workspaceId = session?.workspaceId ?? 'unknown'
     const items = snapshotItems(request)
     const hardHumanGate = detectHardHumanGate(items)
     const initialCategory: QuestionCategory = hardHumanGate ? 'security' : 'other'
     const now = Date.now()
-    const callId = requestCallId(request) ?? `call:${randomUUID()}`
+    const callId = explicitCallId ?? `call:${randomUUID()}`
     const qid = `q_${now}_${randomUUID().slice(0, 6)}`
 
     const record: QueuedQuestion = {
@@ -183,7 +202,9 @@ export class QuestionQueue {
     }
 
     this.deps.store.upsertQuestion(record)
-    this.callIdToQuestionId.set(`${sid}:${callId}`, qid)
+    const callKey = `${sid}:${callId}`
+    this.callIdToQuestionId.set(callKey, qid)
+    this.questionIdToCallKey.set(qid, callKey)
 
     if (session) {
       session.state = 'pending'
@@ -215,18 +236,23 @@ export class QuestionQueue {
 
     this.deps.onSessionPendingChange?.(sid, true, record)
 
+    let resolveWaiter!: (answer: AskUserQuestionAnswer) => void
+    let rejectWaiter!: (error: Error) => void
     const answerPromise = new Promise<AskUserQuestionAnswer>((resolve, reject) => {
-      const waiter: PendingWaiter = { resolve, reject }
-      if (request.signal) {
-        const onAbort = () => {
-          this.markAborted(qid)
-        }
-        waiter.signal = request.signal
-        waiter.onAbort = onAbort
-        request.signal.addEventListener('abort', onAbort, { once: true })
-      }
-      this.waiters.set(qid, waiter)
+      resolveWaiter = resolve
+      rejectWaiter = reject
     })
+    const waiter: PendingWaiter = { resolve: resolveWaiter, reject: rejectWaiter, promise: answerPromise }
+    if (request.signal) {
+      const onAbort = () => {
+        this.markAborted(qid)
+      }
+      waiter.signal = request.signal
+      waiter.onAbort = onAbort
+      request.signal.addEventListener('abort', onAbort, { once: true })
+    }
+    this.waiters.set(qid, waiter)
+    this.requestPromises.set(request as unknown as object, answerPromise)
 
     // Fire optional triage asynchronously so persistence & UI hand-raise never block.
     void this.runTriage(record)
@@ -339,6 +365,17 @@ export class QuestionQueue {
 
     latest.state = 'pending_human'
     this.deps.store.upsertQuestion(latest)
+    this.deps.store.pushInbox({
+      id: `inbox_${Date.now()}_${randomUUID().slice(0, 5)}`,
+      kind: 'question_escalated',
+      title: '🟡 需求/问题待澄清',
+      body: `${latest.items[0]?.question ?? 'Worker 请求你澄清需求'}${latest.items[0]?.detail ? ` — ${latest.items[0].detail}` : ''}`.slice(0, 300),
+      ...(latest.requestId ? { requestId: latest.requestId } : {}),
+      workspaceId: latest.workspaceId,
+      sessionId: latest.sessionId,
+      questionId: latest.id,
+      createdAt: Date.now(),
+    })
   }
 
   /** Answer a queued question from Dashboard, Router, or an external surface. */
@@ -399,6 +436,7 @@ export class QuestionQueue {
     }
 
     this.deps.store.upsertQuestion(record)
+    this.cleanupQuestionMaps(record.id)
     this.resumeSessionState(record)
 
     this.deps.telemetry.emit({
@@ -422,6 +460,12 @@ export class QuestionQueue {
         questionId: record.id,
         createdAt: now,
       })
+    }
+
+    try {
+      this.deps.onQuestionAnswered?.(record, payload, by)
+    } catch {
+      // QA journal write is best-effort and must never break the answer path.
     }
 
     return { ok: true, question: record }
@@ -466,8 +510,9 @@ export class QuestionQueue {
         waiter.signal.removeEventListener('abort', waiter.onAbort)
       }
       this.waiters.delete(qid)
-      waiter.reject(new Error(`answered on ${winnerName}`))
+      waiter.reject(new UserQuestionError(`ask_user_question was answered on ${winnerName}`, 'ASK_ABORTED'))
     }
+    this.cleanupQuestionMaps(qid)
     const record = this.deps.store.data.questions.find(q => q.id === qid)
     if (!record || !isQuestionOpen(record.state)) return
     const now = Date.now()
@@ -494,14 +539,33 @@ export class QuestionQueue {
         waiter.signal.removeEventListener('abort', waiter.onAbort)
       }
       this.waiters.delete(questionId)
-      waiter.reject(new Error('question aborted'))
+      waiter.reject(new UserQuestionError('ask_user_question was aborted: question aborted', 'ASK_ABORTED'))
     }
+    this.cleanupQuestionMaps(questionId)
     const record = this.deps.store.data.questions.find(q => q.id === questionId)
     if (!record || !isQuestionOpen(record.state)) return
     record.state = 'aborted'
     record.answeredAt = Date.now()
     this.deps.store.upsertQuestion(record)
     this.resumeSessionState(record)
+  }
+
+  /** Reject and settle every open question matching a session/request filter. */
+  abortOpenFor(filter: { sessionId?: string; requestId?: string }): void {
+    const matches = this.deps.store.data.questions.filter(q =>
+      isQuestionOpen(q.state)
+      && ((filter.sessionId && q.sessionId === filter.sessionId) || (filter.requestId && q.requestId === filter.requestId)),
+    )
+    for (const q of matches) {
+      this.markAborted(q.id)
+    }
+  }
+
+  private cleanupQuestionMaps(questionId: string): void {
+    const key = this.questionIdToCallKey.get(questionId)
+    if (!key) return
+    if (this.callIdToQuestionId.get(key) === questionId) this.callIdToQuestionId.delete(key)
+    this.questionIdToCallKey.delete(questionId)
   }
 
   private resumeSessionState(record: QueuedQuestion): void {
