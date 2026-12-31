@@ -386,6 +386,20 @@ test('panel rpc persists decision provider settings and masks decision keys', as
     assert.equal(JSON.stringify(keyRes).includes(key), false)
     const snap = await dispatchRpc(runtime, 'snapshot', {})
     assert.equal(JSON.stringify(snap).includes(key), false)
+
+    const customOnly = await dispatchRpc(runtime, 'config/update', { decisionProvider: 'custom' })
+    assert.equal(customOnly.settings.decisionProvider, 'custom')
+    assert.equal(customOnly.settings.decisionProtocol, 'openai')
+    const openrouterOnly = await dispatchRpc(runtime, 'config/update', { decisionProvider: 'openrouter' })
+    assert.equal(openrouterOnly.settings.decisionProtocol, 'systemone')
+    const customSystemOne = await dispatchRpc(runtime, 'config/update', {
+      decisionProvider: 'custom',
+      decisionProtocol: 'systemone',
+    })
+    assert.equal(customSystemOne.settings.decisionProtocol, 'systemone')
+    const backToOpenrouter = await dispatchRpc(runtime, 'config/update', { decisionProvider: 'openrouter' })
+    assert.equal(backToOpenrouter.settings.decisionProtocol, 'systemone')
+
     const reloaded = new SuperAgentRuntime(fakeCtx, { stateDir: dir })
     assert.equal(reloaded.getSettings().decisionProvider, 'openrouter')
     assert.equal(reloaded.getSettings().decisionProtocol, 'systemone')

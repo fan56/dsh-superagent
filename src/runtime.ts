@@ -169,6 +169,7 @@ export class SuperAgentRuntime {
   private cachedGlabStatus?: GlabStatus
   private scopedLlm?: ScopedLlmLike
   private repoDescCache = new Map<string, string>()
+  private decisionKeyStatusCache: Partial<Record<DecisionProviderId, DashboardSnapshot['decisionKeyStatus'][DecisionProviderId]>> = {}
   private summaryInFlight = new Map<string, Promise<{
     track: LocalTrackRecord
     summaryMarkdown: string
@@ -3564,7 +3565,7 @@ export class SuperAgentRuntime {
     return { configured: Boolean(current), mask: maskToken(current) }
   }
 
-  getDecisionKeyStatus(provider: DecisionProviderId): { configured: boolean; mask: string; source: 'saved' | 'env' | 'none' } {
+  private computeSyncDecisionKeyStatus(provider: DecisionProviderId): DashboardSnapshot['decisionKeyStatus'][DecisionProviderId] {
     const saved = readDecisionKeys(this.settings.stateDir)[provider]
     if (saved) return { configured: true, mask: maskToken(saved), source: 'saved' }
     const keyEnv = DECISION_PROVIDER_PRESETS[provider]?.keyEnv
@@ -3573,10 +3574,29 @@ export class SuperAgentRuntime {
     return { configured: false, mask: '', source: 'none' }
   }
 
-  setDecisionApiKey(provider: DecisionProviderId, apiKey: string): { configured: boolean; mask: string; source: 'saved' | 'env' | 'none' } {
+  getDecisionKeyStatus(provider: DecisionProviderId): DashboardSnapshot['decisionKeyStatus'][DecisionProviderId] {
+    return this.decisionKeyStatusCache[provider] ?? this.computeSyncDecisionKeyStatus(provider)
+  }
+
+  async refreshDecisionKeyStatus(): Promise<void> {
+    const entries = await Promise.all(DECISION_PROVIDER_IDS.map(async (provider) => {
+      try {
+        return [provider, await this.decision.describeKey(provider)] as const
+      } catch {
+        return [provider, this.computeSyncDecisionKeyStatus(provider)] as const
+      }
+    }))
+    for (const [provider, status] of entries) {
+      this.decisionKeyStatusCache[provider] = status
+    }
+  }
+
+  setDecisionApiKey(provider: DecisionProviderId, apiKey: string): DashboardSnapshot['decisionKeyStatus'][DecisionProviderId] {
     if (!isDecisionProviderId(provider)) throw new Error(`Unknown decision provider: ${String(provider)}`)
     writeDecisionKey(this.settings.stateDir, provider, apiKey)
-    return this.getDecisionKeyStatus(provider)
+    const status = this.computeSyncDecisionKeyStatus(provider)
+    this.decisionKeyStatusCache[provider] = status
+    return status
   }
 
   async testDecisionConnection(): Promise<{ ok: boolean; provider: DecisionProviderId; model: string; latencyMs: number; error?: string }> {
@@ -3899,6 +3919,7 @@ export class SuperAgentRuntime {
     if (this.store.data.sessions.some(s => s.state === 'running' && staleNow - s.updatedAt > 15_000)) {
       await this.reconcileRunningSessions({ includeStarting: false, minSilentMs: 15_000 }).catch(() => 0)
     }
+    await this.refreshDecisionKeyStatus().catch(() => {})
     const base = this.snapshot()
     const [{ combos, available }, llmCatalog] = await Promise.all([
       this.listOrchestratorCombos(),

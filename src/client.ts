@@ -5435,7 +5435,11 @@ void (function dshSuperAgentClient() {
                 ? `已保存：${keyStatus.mask}（掩码显示，不回显明文）`
                 : (keyStatus?.source === 'env'
                   ? `已使用环境变量 ${providerOpt.keyEnv}：${keyStatus.mask}`
-                  : (providerOpt.keyEnv ? `未配置 API Key（可保存 Key 或设置环境变量 ${providerOpt.keyEnv}）` : '未配置 API Key（本地网关可留空）'))
+                  : (keyStatus?.source === 'credential'
+                    ? `已使用 DSH 凭据 ${providerOpt.keyEnv}：${keyStatus.mask}`
+                    : (keyStatus?.source === 'keychain'
+                      ? `已使用本机钥匙串 ${providerOpt.keyEnv || providerOpt.label}：${keyStatus.mask}`
+                      : (providerOpt.keyEnv ? `未配置 API Key（可保存 Key 或设置环境变量 ${providerOpt.keyEnv}）` : '未配置 API Key（本地网关可留空）'))))
               const selectProvider = (opt: any) => {
                 if (pid === 'custom') {
                   customDecisionDraftRef.current = {
@@ -5445,6 +5449,7 @@ void (function dshSuperAgentClient() {
                   }
                 }
                 setDecisionTestMsg('')
+                setDecisionKeyDraft('')
                 if (opt.id === 'custom') {
                   const draft = customDecisionDraftRef.current
                   setDraftSettings((prev: any) => ({

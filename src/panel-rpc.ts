@@ -7,7 +7,12 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
-import { DEFAULT_WORKSPACE_CONCURRENCY, isDecisionProviderId, normalizeOrchestratorCombo } from './config.ts'
+import {
+  DECISION_PROVIDER_PRESETS,
+  DEFAULT_WORKSPACE_CONCURRENCY,
+  isDecisionProviderId,
+  normalizeOrchestratorCombo,
+} from './config.ts'
 import type { SuperAgentRuntime } from './runtime.ts'
 import type { GitLabRepoMonitor, IssuePolicy, QuestionAnswerPayload, SuperAgentSettings, WorkspaceConfig } from './types.ts'
 
@@ -547,6 +552,9 @@ export async function dispatchRpc(
         if (k in body && body[k] !== undefined) {
           ;(patch as Record<string, unknown>)[k] = body[k]
         }
+      }
+      if (patch.decisionProvider !== undefined && isDecisionProviderId(patch.decisionProvider) && patch.decisionProtocol === undefined) {
+        patch.decisionProtocol = DECISION_PROVIDER_PRESETS[patch.decisionProvider].protocol
       }
       const settings = runtime.updateSettings(patch)
       if (typeof body.decisionApiKey === 'string' && body.decisionApiKey.trim()) {

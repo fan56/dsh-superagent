@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, w
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { DecisionClient, SuperAgentRuntime, TelemetryCollector, dispatchRpc } from '../lib/index.js'
+import { DecisionClient, SuperAgentRuntime, TelemetryCollector, dispatchRpc, maskToken } from '../lib/index.js'
 import {
   DEFAULT_SETTINGS,
   DECISION_PROVIDER_IDS,
@@ -567,6 +567,64 @@ test('OpenAI-compatible HTTP errors, malformed JSON, and timeouts fail open and 
     runtime.stop()
     server.closeAllConnections?.()
     await new Promise(resolve => server.close(resolve))
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('runtime decisionKeyStatus resolves DSH credentials and masks the key', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-dec-cred-'))
+  const previous = process.env.OPENCODE_GO_API_KEY
+  delete process.env.OPENCODE_GO_API_KEY
+  try {
+    const fakeCtx = {
+      get: (name) => name === 'credentials'
+        ? { resolve: async (ref) => ref === 'OPENCODE_GO_API_KEY' ? { value: 'go-cred-key-1234567890' } : undefined }
+        : undefined,
+      on: () => () => {},
+      logger: { info: () => {}, warn: () => {} },
+    }
+    const runtime = new SuperAgentRuntime(fakeCtx, { stateDir: dir, decisionProvider: 'opencode-go' })
+    try {
+      const snap = await dispatchRpc(runtime, 'snapshot', {})
+      const expected = {
+        configured: true,
+        mask: maskToken('go-cred-key-1234567890'),
+        source: 'credential',
+      }
+      assert.deepEqual(snap.decisionKeyStatus['opencode-go'], expected)
+      assert.equal(snap.decisionKeyStatus['opencode-go'].mask.includes('go-cred-key-1234567890'), false)
+      assert.equal(JSON.stringify(snap).includes('go-cred-key-1234567890'), false)
+      assert.deepEqual(await runtime.decision.describeKey('opencode-go'), expected)
+    } finally {
+      runtime.stop()
+    }
+  } finally {
+    if (previous === undefined) delete process.env.OPENCODE_GO_API_KEY
+    else process.env.OPENCODE_GO_API_KEY = previous
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('decision describeKey reports keychain source without exposing the key', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-dec-keychain-'))
+  try {
+    const client = new DecisionClient({
+      getSettings: () => ({
+        ...DEFAULT_SETTINGS,
+        stateDir: dir,
+        decisionProvider: 'typesafe',
+      }),
+      env: {},
+      resolveCredential: async () => undefined,
+      keychainImpl: async () => 'keychain-key-abcdef1234',
+    })
+    const desc = await client.describeKey('typesafe')
+    assert.equal(desc.configured, true)
+    assert.equal(desc.source, 'keychain')
+    assert.equal(desc.mask, maskToken('keychain-key-abcdef1234'))
+    assert.equal(desc.mask.includes('keychain-key-abcdef1234'), false)
+    assert.equal(JSON.stringify(desc).includes('keychain-key-abcdef1234'), false)
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })

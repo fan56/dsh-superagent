@@ -70,6 +70,7 @@ export type QuestionPolicy = 'human_only' | 'router_triage' | 'router_first'
 export type DecisionBackend = 'systemone' | 'small-llm' | 'openai'
 export type DecisionProviderId = 'opencode-go' | 'typesafe' | 'openrouter' | 'custom'
 export type DecisionProtocol = 'systemone' | 'openai'
+export type DecisionKeySource = 'saved' | 'env' | 'credential' | 'keychain' | 'none'
 export type DecisionSystemOneProvider = 'native' | 'go'
 
 export type DecisionSite =
@@ -648,7 +649,7 @@ export interface DashboardSnapshot {
   recentCompleted: RecentCompletedItem[]
   gitlabTokenConfigured: boolean
   gitlabTokenMask: string
-  decisionKeyStatus: Record<DecisionProviderId, { configured: boolean; mask: string; source: 'saved' | 'env' | 'none' }>
+  decisionKeyStatus: Record<DecisionProviderId, { configured: boolean; mask: string; source: DecisionKeySource }>
   glabStatus?: GlabStatus
   settings: Omit<SuperAgentSettings, 'stateDir'> & { stateDir: string }
   decisionHealth: {

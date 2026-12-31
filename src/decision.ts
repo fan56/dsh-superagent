@@ -24,9 +24,11 @@ import {
   isDecisionProviderId,
   readDecisionKeys,
 } from './config.ts'
+import { maskToken } from './gitlab.ts'
 import { redactText, type TelemetryCollector } from './telemetry.ts'
 import type {
   DecisionBackend,
+  DecisionKeySource,
   DecisionProtocol,
   DecisionProviderId,
   DecisionSite,
@@ -112,6 +114,12 @@ export interface DecisionTestResult {
   model: string
   latencyMs: number
   error?: string
+}
+
+export interface DecisionKeyDescription {
+  configured: boolean
+  mask: string
+  source: DecisionKeySource
 }
 
 type DecisionCallSettings = Pick<
@@ -345,29 +353,53 @@ export class DecisionClient {
     }
   }
 
-  private async resolveApiKey(settings: SuperAgentSettings, cfg: ResolvedDecisionCallConfig): Promise<string | undefined> {
+  private async lookupKey(settings: SuperAgentSettings, cfg: ResolvedDecisionCallConfig): Promise<{ key?: string; source: DecisionKeySource }> {
     const saved = readDecisionKeys(settings.stateDir)[cfg.provider]
-    if (saved) return saved
+    if (saved) return { key: saved, source: 'saved' }
     const env = this.deps.env ?? process.env
     if (cfg.keyEnv) {
       const fromEnv = env[cfg.keyEnv]?.trim()
-      if (fromEnv) return fromEnv
+      if (fromEnv) return { key: fromEnv, source: 'env' }
     }
     if (cfg.credentialRef && this.deps.resolveCredential) {
       try {
         const resolved = await this.deps.resolveCredential(cfg.credentialRef)
         const fromCred = typeof resolved === 'string' ? resolved.trim() : ''
-        if (fromCred) return fromCred
+        if (fromCred) return { key: fromCred, source: 'credential' }
       } catch { /* fall through */ }
     }
     if (cfg.keychainService) {
       try {
         const lookup = this.deps.keychainImpl ?? readKeychain
         const fromKeychain = (await lookup(cfg.keychainService))?.trim()
-        if (fromKeychain) return fromKeychain
+        if (fromKeychain) return { key: fromKeychain, source: 'keychain' }
       } catch { /* fall through */ }
     }
-    return undefined
+    return { source: 'none' }
+  }
+
+  private async resolveApiKey(settings: SuperAgentSettings, cfg: ResolvedDecisionCallConfig): Promise<string | undefined> {
+    return (await this.lookupKey(settings, cfg)).key
+  }
+
+  async describeKey(provider: DecisionProviderId): Promise<DecisionKeyDescription> {
+    const settings = this.deps.getSettings()
+    const preset = DECISION_PROVIDER_PRESETS[provider]
+    const cfg: ResolvedDecisionCallConfig = {
+      provider,
+      protocol: preset.protocol,
+      baseUrl: preset.endpoint,
+      url: preset.endpoint,
+      model: preset.defaultModel,
+      keyEnv: preset.keyEnv,
+      credentialRef: preset.credentialRef,
+      keychainService: preset.keychainService,
+      requiresKey: preset.requiresKey,
+    }
+    const { key, source } = await this.lookupKey(settings, cfg)
+    return key
+      ? { configured: true, mask: maskToken(key), source }
+      : { configured: false, mask: '', source: 'none' }
   }
 
   private async callOpenAiCompatible(
