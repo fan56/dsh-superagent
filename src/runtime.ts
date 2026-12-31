@@ -22,9 +22,14 @@ import {
   DEFAULT_ORCHESTRATOR_COMBO,
   DEFAULT_ORCHESTRATOR_PROVIDER,
   DEFAULT_WORKSPACE_CONCURRENCY,
+  DECISION_PROVIDER_IDS,
+  DECISION_PROVIDER_PRESETS,
+  isDecisionProviderId,
   normalizeOrchestratorCombo,
+  readDecisionKeys,
   readPersistedSettings,
   resolveSettings,
+  writeDecisionKey,
   writePersistedSettings,
 } from './config.ts'
 import { DecisionClient } from './decision.ts'
@@ -80,6 +85,7 @@ import { cleanupWorktree, createTicketWorktree, gcWorktrees, inspectWorktree, is
 import type { WorktreeGcResult } from './worktree.ts'
 import type {
   DashboardSnapshot,
+  DecisionProviderId,
   DisambiguationOption,
   ExecutionTargetMode,
   GitLabIssueLink,
@@ -186,8 +192,18 @@ export class SuperAgentRuntime {
       getSettings: () => this.settings,
       telemetry: this.telemetry,
       resolveCredential: async (ref) => {
-        const creds = this.ctx.get('credentials') as { resolve?(r: string): Promise<string | undefined> } | undefined
-        return creds?.resolve?.(ref)
+        try {
+          const creds = this.ctx.get('credentials') as { resolve?(r: string): Promise<unknown> } | undefined
+          const resolved = await creds?.resolve?.(ref)
+          if (typeof resolved === 'string') return resolved || undefined
+          if (resolved && typeof resolved === 'object' && typeof (resolved as { value?: unknown }).value === 'string') {
+            const value = (resolved as { value: string }).value
+            return value || undefined
+          }
+          return undefined
+        } catch {
+          return undefined
+        }
       },
       smallLlm: async ({ provider, model, prompt, reasoningEffort, signal }) => {
         const llm = this.ctx.get('llm') as {
@@ -3548,6 +3564,25 @@ export class SuperAgentRuntime {
     return { configured: Boolean(current), mask: maskToken(current) }
   }
 
+  getDecisionKeyStatus(provider: DecisionProviderId): { configured: boolean; mask: string; source: 'saved' | 'env' | 'none' } {
+    const saved = readDecisionKeys(this.settings.stateDir)[provider]
+    if (saved) return { configured: true, mask: maskToken(saved), source: 'saved' }
+    const keyEnv = DECISION_PROVIDER_PRESETS[provider]?.keyEnv
+    const fromEnv = keyEnv ? process.env[keyEnv]?.trim() : undefined
+    if (fromEnv) return { configured: true, mask: maskToken(fromEnv), source: 'env' }
+    return { configured: false, mask: '', source: 'none' }
+  }
+
+  setDecisionApiKey(provider: DecisionProviderId, apiKey: string): { configured: boolean; mask: string; source: 'saved' | 'env' | 'none' } {
+    if (!isDecisionProviderId(provider)) throw new Error(`Unknown decision provider: ${String(provider)}`)
+    writeDecisionKey(this.settings.stateDir, provider, apiKey)
+    return this.getDecisionKeyStatus(provider)
+  }
+
+  async testDecisionConnection(): Promise<{ ok: boolean; provider: DecisionProviderId; model: string; latencyMs: number; error?: string }> {
+    return await this.decision.testConnection()
+  }
+
   async testGitLabConnection() {
     const res = await testGitLabConnection(this.getGitLabClientOptions())
     if (res.ok && res.username && !this.settings.gitlabUsername) {
@@ -3762,6 +3797,10 @@ export class SuperAgentRuntime {
     const sortedQs = sortQuestions(this.store.data.questions)
     const pendingQuestionsTotal = sortedQs.filter(q => isQuestionOpen(q.state)).length
     const token = readGitLabToken(this.settings.stateDir)
+    const decisionKeyStatus = {} as DashboardSnapshot['decisionKeyStatus']
+    for (const provider of DECISION_PROVIDER_IDS) {
+      decisionKeyStatus[provider] = this.getDecisionKeyStatus(provider)
+    }
     return {
       now: Date.now(),
       runtime: { ...this.store.data.runtime },
@@ -3783,6 +3822,7 @@ export class SuperAgentRuntime {
       recentCompleted: buildRecentCompleted(this.store.data.sessions, this.store.data.tracks),
       gitlabTokenConfigured: Boolean(token),
       gitlabTokenMask: maskToken(token),
+      decisionKeyStatus,
       ...(this.cachedGlabStatus ? { glabStatus: this.cachedGlabStatus } : {}),
       settings: { ...this.settings },
       decisionHealth: this.decision.health(),
