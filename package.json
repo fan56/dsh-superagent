@@ -1,6 +1,6 @@
 {
   "name": "@aiwayds/dsh-superagent",
-  "version": "0.3.19",
+  "version": "0.3.20",
   "description": "Route requests, run parallel Workers, and resolve questions in one dashboard.",
   "type": "module",
   "main": "lib/index.js",
