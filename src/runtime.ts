@@ -123,6 +123,19 @@ function newId(prefix: string): string {
   return `${prefix}_${Date.now()}_${randomUUID().slice(0, 6)}`
 }
 
+export function formatOrchestratorPhase(orch: Record<string, unknown> | undefined | null): string | undefined {
+  if (!orch || typeof orch !== 'object') return undefined
+  const role = typeof orch.role === 'string' ? orch.role : undefined
+  if (role !== 'planner' && role !== 'executor') return undefined
+  const round = typeof orch.reviewRound === 'number' && orch.reviewRound > 0 ? Math.floor(orch.reviewRound) : 0
+  const reason = typeof orch.reason === 'string' ? orch.reason : ''
+  const hasPlan = typeof orch.plan === 'string' && orch.plan.trim().length > 0
+  if (role === 'planner' && reason !== 'done' && (reason === 'review' || hasPlan)) {
+    return round > 0 ? `review R${round}` : 'review'
+  }
+  return round > 0 ? `${role} R${round}` : role
+}
+
 function deepFreezeObj<T>(val: T, seen = new WeakSet<object>()): T {
   if (val === null || typeof val !== 'object') return val
   if (typeof AbortSignal !== 'undefined' && val instanceof AbortSignal) return val
@@ -443,6 +456,7 @@ export class SuperAgentRuntime {
           managed.holdsSlot = false
           managed.endedAt = now
           managed.acceptance = this.evaluateSessionSync(managed)
+          this.readOrchestratorPhase((agent as unknown as { session?: unknown }).session, managed)
           slotFreed = true
           this.telemetry.emit({
             event: 'session.ended',
@@ -504,6 +518,7 @@ export class SuperAgentRuntime {
       if (!managed) return
       const now = Date.now()
       let slotFreed = false
+      const phaseChanged = this.readOrchestratorPhase(session, managed)
       if (ev.type === 'tool/call' && typeof ev.data?.name === 'string') {
         managed.currentTool = ev.data.name
         managed.toolCalls = (managed.toolCalls ?? 0) + 1
@@ -545,7 +560,6 @@ export class SuperAgentRuntime {
           }
         }
         managed.updatedAt = now
-        this.readOrchestratorPhase(session, managed)
         this.readTimelineProjection(session, managed)
         this.store.save()
       } else if (ev.type === 'compaction/summary' || ev.type === 'compaction/applied') {
@@ -586,20 +600,18 @@ export class SuperAgentRuntime {
           void this.drainQueuedSessions()
         }
       }
+      if (phaseChanged) this.store.save()
     }, { global: true })
     if (typeof eventDispose === 'function') this.disposers.push(eventDispose)
   }
 
-  private readOrchestratorPhase(session: unknown, managed: ManagedSession): void {
+  private readOrchestratorPhase(session: unknown, managed: ManagedSession): boolean {
     try {
       const projections = this.ctx.get('sessionProjections') as {
         stateOf?(s: unknown, key: string): Record<string, unknown> | undefined
       } | undefined
       const orch = projections?.stateOf?.(session, 'orchestrator')
-      if (!orch) return
-      const role = typeof orch.role === 'string' ? orch.role : undefined
-      const round = typeof orch.reviewRound === 'number' ? orch.reviewRound : undefined
-      const nextPhase = role ? (round && round > 0 ? `${role} R${round}` : role) : undefined
+      const nextPhase = formatOrchestratorPhase(orch)
       if (nextPhase && nextPhase !== managed.phase) {
         const prev = managed.phase
         managed.phase = nextPhase
@@ -610,10 +622,12 @@ export class SuperAgentRuntime {
           sessionId: managed.id,
           data: { from: prev ?? 'none', to: nextPhase },
         })
+        return true
       }
     } catch {
       // Orchestrator plugin may not be installed.
     }
+    return false
   }
 
   private readTimelineProjection(session: unknown, managed: ManagedSession): void {

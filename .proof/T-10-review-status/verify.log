@@ -1,0 +1,90 @@
+=== Section 1: real Context runtime lifecycle ===
+STEP 1 running/executor: {"state":"running","phase":"executor"}
+ASSERT OK: initial running/executor state
+ASSERT OK: client stage executing while executor runs
+STEP 2 planner review: {"state":"running","phase":"review R1"}
+ASSERT OK: phase becomes review R1 on orchestrator review event | {"phase":"review R1"}
+ASSERT OK: client orbit stage review during planner review | {"stage":"review","label":"评审中"}
+STEP 3 idle awaitingReview: {"state":"idle","phase":"planner R1","awaitingReview":true,"requestState":"attention","stage":"review","label":"评审中"}
+ASSERT OK: worker idle marks awaitingReview | {"state":"idle","awaitingReview":true}
+ASSERT OK: phase falls back to planner R1 after done reason | {"phase":"planner R1"}
+ASSERT OK: request rollup is attention (not done) while awaiting review | {"requestState":"attention"}
+ASSERT OK: client orbit stage review while awaitingReview | {"stage":"review"}
+ASSERT OK: session label shows 评审中 | {"label":"评审中"}
+STEP 4 approved done: {"state":"done","phase":"planner R1","awaitingReview":false,"requestState":"done","stage":"done","label":"已完成"}
+ASSERT OK: approveSession confirms done | {"state":"done","awaitingReview":false}
+ASSERT OK: request rollup done only after approval | {"requestState":"done","completedAt":1798718173407}
+ASSERT OK: client orbit stage done after approval
+ASSERT OK: session label shows 已完成 after approval
+=== Section 2: read-only local runtime evidence ===
+events-2026-12-30.jsonl: session.phase_changed=20, review-containing=0
+events-2026-12-31.jsonl: session.phase_changed=29, review-containing=0
+phase_changed total: 49
+phase_changed to distribution: {"planner":21,"executor":12,"executor R1":6,"planner R1":6,"executor R2":2,"planner R2":2}
+phase_changed with review: 0
+session.ended state distribution: {"idle":13}
+ASSERT OK: local telemetry has phase_changed events
+ASSERT OK: historical telemetry had zero review phases (pre-fix evidence)
+state.json sessions: [
+  {
+    "ticketKey": "T-1",
+    "state": "done",
+    "awaitingReview": false,
+    "phase": "planner R2"
+  },
+  {
+    "ticketKey": "T-2",
+    "state": "done",
+    "awaitingReview": false,
+    "phase": "planner"
+  },
+  {
+    "ticketKey": "T-3",
+    "state": "done",
+    "awaitingReview": false,
+    "phase": "planner R1"
+  },
+  {
+    "ticketKey": "T-4",
+    "state": "done",
+    "awaitingReview": false,
+    "phase": "planner R1"
+  },
+  {
+    "ticketKey": "T-5",
+    "state": "done",
+    "awaitingReview": false,
+    "phase": "planner R2"
+  },
+  {
+    "ticketKey": "T-6",
+    "state": "done",
+    "awaitingReview": false,
+    "phase": "planner"
+  },
+  {
+    "ticketKey": "T-7",
+    "state": "done",
+    "awaitingReview": false,
+    "phase": "planner"
+  },
+  {
+    "ticketKey": "T-8",
+    "state": "running",
+    "awaitingReview": false,
+    "phase": "executor"
+  },
+  {
+    "ticketKey": "T-9",
+    "state": "running",
+    "awaitingReview": false,
+    "phase": "executor"
+  },
+  {
+    "ticketKey": "T-10",
+    "state": "running",
+    "awaitingReview": false,
+    "phase": "executor"
+  }
+]
+=== SUMMARY: 15 assertions passed ===

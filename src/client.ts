@@ -1365,6 +1365,24 @@ void (function dshSuperAgentClient() {
     if (stage === 'review') return 1
     return 0
   }
+  function isSessionInReviewStage(s: any): boolean {
+    if (!s || s.state === 'done' || s.state === 'aborted' || s.state === 'failed') return false
+    if (s.awaitingReview) return true
+    return (s.state === 'running' || s.state === 'starting') && /review|评审|verify/i.test(String(s.phase ?? ''))
+  }
+  function sessionStateLabel(s: any): string {
+    if (!s) return ''
+    const state = String(s.state ?? '')
+    if (isSessionInReviewStage(s)) return '评审中'
+    if (s.pendingQuestionCount > 0 || state === 'pending') return '待回答'
+    if (state === 'running' || state === 'starting') return '执行中'
+    if (state === 'queued') return '排队中'
+    if (state === 'idle') return '待继续'
+    if (state === 'done') return '已完成'
+    if (state === 'failed') return '异常'
+    if (state === 'aborted') return '已取消'
+    return state
+  }
   function distributeSpokeAngles(count: number): number[] {
     if (count <= 0) return []
     if (count === 1) return [Math.PI / 6]
@@ -3507,8 +3525,8 @@ void (function dshSuperAgentClient() {
             let stage = 'executing'
             if (openQ || s.state === 'pending') stage = 'ask'
             else if (s.state === 'failed') stage = 'error'
+            else if (isSessionInReviewStage(s)) stage = 'review'
             else if (s.state === 'done' || s.state === 'idle') stage = 'done'
-            else if (s.awaitingReview || /review|评审|verify/i.test(phaseText)) stage = 'review'
             else if (/plan|规划/i.test(phaseText) || s.state === 'queued' || s.state === 'starting') stage = 'planning'
             const repoName = (s.issue?.repo ? String(s.issue.repo).split('/').pop() : '') || wsObj?.name || s.title.slice(0, 18)
             const groupId = s.trackId
@@ -3517,7 +3535,7 @@ void (function dshSuperAgentClient() {
             const groupKey = s.trackId || (s.issue ? `${String(s.issue.repo).split('/').pop()}#${s.issue.iid}` : s.ticketKey)
             const groupTitle = tr?.title || s.issue?.title || (reqObj?.text ? String(reqObj.text).slice(0, 48) : s.title)
             const startTs = s.startedAt || s.createdAt
-            const endTs = (s.state === 'done' || s.state === 'idle' || s.state === 'failed') ? (s.endedAt || s.updatedAt) : undefined
+            const endTs = (stage === 'done' || stage === 'error') ? (s.endedAt || s.updatedAt) : undefined
             orbitTasks.push({
               id: `sess:${s.id}`,
               sessionId: s.id,
@@ -4173,7 +4191,7 @@ void (function dshSuperAgentClient() {
                 activeSessions.length > 0 || activeRequests.length > 0 ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
                   ...activeRequests.map((r: any) => h('span', { key: r.id, className: 'sa-tag mono accent' }, `[路由] ${String(r.text || '').slice(0, 24)}`)),
                   ...activeSessions.map((s: any) => {
-                    const stLabel = s.state === 'pending' ? 'ASK' : (s.state === 'queued' ? '排队' : (/plan|规划/i.test(String(s.phase || '')) ? '规划' : '执行'))
+                    const stLabel = sessionStateLabel(s)
                     return h('button', {
                       key: s.id,
                       type: 'button',
@@ -4521,7 +4539,7 @@ void (function dshSuperAgentClient() {
                   h('div', { className: 'sa-row-body' },
                     h('div', { className: 'sa-row-title-line' },
                       h('span', { className: 'sa-row-key' }, `#${s.ticketKey}`),
-                      h('span', { className: `sa-tag ${s.state === 'failed' ? 'err' : (s.state === 'running' ? 'accent' : (s.state === 'done' ? 'ok' : ''))}` }, s.state),
+                      h('span', { className: `sa-tag ${s.state === 'failed' ? 'err' : (s.pendingQuestionCount > 0 || s.state === 'pending' ? 'warn' : (isSessionInReviewStage(s) ? 'purple' : (s.state === 'running' || s.state === 'starting' ? 'accent' : (s.state === 'done' ? 'ok' : ''))))}` }, sessionStateLabel(s)),
                       activeAcc ? h('span', { className: `sa-verdict ${verdictClass(activeAcc.verdict)}` }, activeAcc.verdictLabel) : null,
                       s.targetMode ? h('span', { className: `sa-tag ${s.targetMode === 'new-project' ? 'purple' : (s.targetMode === 'scratch' ? 'teal' : 'accent')}` }, s.targetMode) : null,
                       s.trackId ? h('span', { className: 'sa-tag mono purple' }, s.trackId) : null,
@@ -4631,6 +4649,7 @@ void (function dshSuperAgentClient() {
             if (execFilter === 'active') return s.state !== 'done' && s.state !== 'aborted'
             if (execFilter === 'pending') return s.state === 'pending' || s.state === 'failed' || s.state === 'queued'
             if (execFilter === 'running') return s.state === 'running' || s.state === 'starting'
+            if (execFilter === 'review') return isSessionInReviewStage(s)
             if (execFilter === 'waiting') return s.awaitingReview || s.pendingQuestionCount > 0
             return s.state === 'done' || s.state === 'aborted'
           })
@@ -4653,6 +4672,7 @@ void (function dshSuperAgentClient() {
                 { id: 'active', label: '进行中' },
                 { id: 'pending', label: '待处理' },
                 { id: 'running', label: '执行中' },
+                { id: 'review', label: '评审中' },
                 { id: 'waiting', label: '等待新触发' },
                 { id: 'done', label: '已结束' },
               ].map((p) => h('button', { key: p.id, type: 'button', className: `sa-pill ${execFilter === p.id ? 'active' : ''}`, onClick: () => setExecFilter(p.id) }, p.label)),
@@ -4663,14 +4683,14 @@ void (function dshSuperAgentClient() {
                   const tone = s.state === 'failed' ? 'tone-error' : (s.pendingQuestionCount > 0 ? 'tone-warn' : (s.awaitingReview ? 'tone-review' : (s.state === 'running' || s.state === 'starting' ? 'tone-run' : 'tone-done')))
                   return h('div', { key: s.id, className: `sa-task-card ${tone}`, onClick: () => setSelectedSessionId(s.id) },
                     h('div', { className: 'sa-row-main' },
-                      h('span', { className: `sa-dot ${s.state === 'failed' ? 'err' : (s.pendingQuestionCount > 0 ? 'warn' : (s.state === 'running' ? 'accent' : (s.state === 'done' ? 'ok' : '')))}` }),
+                      h('span', { className: `sa-dot ${s.state === 'failed' ? 'err' : (s.pendingQuestionCount > 0 ? 'warn' : (isSessionInReviewStage(s) ? 'ok' : (s.state === 'running' ? 'accent' : (s.state === 'done' ? 'ok' : ''))))}` }),
                       h('div', { className: 'sa-row-body' },
                         h('div', { className: 'sa-row-title-line' },
                           h('span', { className: 'sa-row-key' }, `#${s.ticketKey}`),
                           s.trackId ? h('span', { className: 'sa-tag mono purple' }, s.trackId) : null,
                           s.issue ? h('span', { className: 'sa-tag mono accent' }, `${s.issue.repo}#${s.issue.iid}`) : null,
                           h('span', { className: 'sa-row-title' }, s.title),
-                          h('span', { className: 'sa-tag' }, s.state),
+                          h('span', { className: isSessionInReviewStage(s) ? 'sa-tag purple' : 'sa-tag' }, sessionStateLabel(s)),
                           s.worktree?.branch ? h('span', { className: 'sa-wt-pill sa-mono' }, s.worktree.branch) : null,
                         ),
                         h('div', { className: 'sa-row-meta' },
