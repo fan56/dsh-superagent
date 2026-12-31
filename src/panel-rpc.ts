@@ -7,7 +7,12 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
-import { DEFAULT_WORKSPACE_CONCURRENCY, normalizeOrchestratorCombo } from './config.ts'
+import {
+  DECISION_PROVIDER_PRESETS,
+  DEFAULT_WORKSPACE_CONCURRENCY,
+  isDecisionProviderId,
+  normalizeOrchestratorCombo,
+} from './config.ts'
 import type { SuperAgentRuntime } from './runtime.ts'
 import type { GitLabRepoMonitor, IssuePolicy, QuestionAnswerPayload, SuperAgentSettings, WorkspaceConfig } from './types.ts'
 
@@ -35,6 +40,8 @@ export const API_ENDPOINTS = [
   'workspace/remove',
   'workspace/import',
   'config/update',
+  'decision/key/set',
+  'decision/test',
   'runtime/halt',
   'runtime/resume',
   'completions/mark-read',
@@ -148,6 +155,18 @@ export async function dispatchRpc(
 
     case 'gitlab/test': {
       const result = await runtime.testGitLabConnection()
+      return { result, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'decision/key/set': {
+      const provider = isDecisionProviderId(body.provider) ? body.provider : runtime.getSettings().decisionProvider
+      const apiKey = typeof body.apiKey === 'string' ? body.apiKey : ''
+      const status = runtime.setDecisionApiKey(provider, apiKey)
+      return { status, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'decision/test': {
+      const result = await runtime.testDecisionConnection()
       return { result, snapshot: await runtime.snapshotAsync() }
     }
 
@@ -495,6 +514,9 @@ export async function dispatchRpc(
         'decisionEnabled',
         'decisionBackend',
         'decisionSystemOneProvider',
+        'decisionProvider',
+        'decisionBaseUrl',
+        'decisionProtocol',
         'decisionModel',
         'decisionEffort',
         'decisionTimeoutMs',
@@ -531,14 +553,20 @@ export async function dispatchRpc(
           ;(patch as Record<string, unknown>)[k] = body[k]
         }
       }
+      if (patch.decisionProvider !== undefined && isDecisionProviderId(patch.decisionProvider) && patch.decisionProtocol === undefined) {
+        patch.decisionProtocol = DECISION_PROVIDER_PRESETS[patch.decisionProvider].protocol
+      }
       const settings = runtime.updateSettings(patch)
+      if (typeof body.decisionApiKey === 'string' && body.decisionApiKey.trim()) {
+        runtime.setDecisionApiKey(settings.decisionProvider, body.decisionApiKey)
+      }
       if (patch.routerProvider !== undefined || patch.routerModel !== undefined || patch.routerEffort !== undefined) {
         await runtime.applyRouterModel()
       }
       if (patch.maxConcurrentWorkers !== undefined || body.paused === false) {
         await runtime.drainQueuedSessions()
       }
-      return { settings, snapshot: await runtime.snapshotAsync() }
+      return { settings: runtime.getSettings(), snapshot: await runtime.snapshotAsync() }
     }
 
     case 'metrics': {

@@ -5,11 +5,11 @@
  * zero external calls and stays strictly on the LLM/human path until opted in.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import z from '@deepseek-ai/schemastery'
-import type { SuperAgentSettings } from './types.ts'
+import type { DecisionProtocol, DecisionProviderId, SuperAgentSettings } from './types.ts'
 
 export const DEFAULT_STATE_DIR = path.join(homedir(), '.dsh', 'superagent')
 export const DEFAULT_TRACKS_DIR = path.join(DEFAULT_STATE_DIR, 'tracks')
@@ -18,6 +18,71 @@ export const DEFAULT_NEW_PROJECT_ROOT = path.join(homedir(), 'workspace', 'proje
 export const DEFAULT_ORCHESTRATOR_PROVIDER = 'dsh-orchestrator'
 export const DEFAULT_ORCHESTRATOR_COMBO = 'orchestrator'
 export const DEFAULT_WORKSPACE_CONCURRENCY = 10
+
+export type DecisionProviderPreset = {
+  id: DecisionProviderId
+  label: string
+  endpoint: string
+  defaultModel: string
+  protocol: DecisionProtocol
+  keyEnv: string
+  credentialRef: string
+  keychainService: string
+  requiresKey: boolean
+}
+
+export const DECISION_PROVIDER_IDS = ['opencode-go', 'typesafe', 'openrouter', 'custom'] as const
+
+export const DECISION_PROVIDER_PRESETS: Readonly<Record<DecisionProviderId, DecisionProviderPreset>> = {
+  'opencode-go': {
+    id: 'opencode-go',
+    label: 'opencode go',
+    endpoint: 'https://opencode.ai/inference/go/systemone/v1/systemone',
+    defaultModel: 'jev-1.14',
+    protocol: 'systemone',
+    keyEnv: 'OPENCODE_GO_API_KEY',
+    credentialRef: 'OPENCODE_GO_API_KEY',
+    keychainService: 'opencode-go',
+    requiresKey: true,
+  },
+  typesafe: {
+    id: 'typesafe',
+    label: 'TypeSafe',
+    endpoint: 'https://api.typesafe.ai/v1/systemone',
+    defaultModel: 'jev-1.13.0',
+    protocol: 'systemone',
+    keyEnv: 'TYPESAFE_API_KEY',
+    credentialRef: 'TYPESAFE_API_KEY',
+    keychainService: 'typesafe.ai',
+    requiresKey: true,
+  },
+  openrouter: {
+    id: 'openrouter',
+    label: 'openrouter',
+    endpoint: 'https://openrouter.ai/api/alpha/decisions',
+    defaultModel: 'typesafe/jev-1.13',
+    protocol: 'systemone',
+    keyEnv: 'OPENROUTER_API_KEY',
+    credentialRef: 'OPENROUTER_API_KEY',
+    keychainService: 'openrouter-inference',
+    requiresKey: true,
+  },
+  custom: {
+    id: 'custom',
+    label: '自定义',
+    endpoint: '',
+    defaultModel: '',
+    protocol: 'openai',
+    keyEnv: '',
+    credentialRef: '',
+    keychainService: '',
+    requiresKey: false,
+  },
+}
+
+export function isDecisionProviderId(value: unknown): value is DecisionProviderId {
+  return typeof value === 'string' && (DECISION_PROVIDER_IDS as readonly string[]).includes(value)
+}
 
 export function normalizeOrchestratorCombo(raw?: string): string {
   const trimmed = (raw ?? '').trim()
@@ -53,6 +118,9 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   decisionEnabled: false,
   decisionBackend: 'systemone',
   decisionSystemOneProvider: 'native',
+  decisionProvider: 'opencode-go',
+  decisionBaseUrl: '',
+  decisionProtocol: 'systemone',
   decisionModel: '',
   decisionEffort: '',
   decisionTimeoutMs: 3_000,
@@ -107,6 +175,9 @@ export const Config = z.object({
   decisionEnabled: z.boolean().default(false),
   decisionBackend: z.union(['systemone', 'small-llm']).default('systemone'),
   decisionSystemOneProvider: z.union(['native', 'go']).default('native'),
+  decisionProvider: z.union(['opencode-go', 'typesafe', 'openrouter', 'custom']).default('opencode-go'),
+  decisionBaseUrl: z.string().default(''),
+  decisionProtocol: z.union(['systemone', 'openai']).default('systemone'),
   decisionModel: z.string().default(''),
   decisionEffort: z.string().default(''),
   decisionTimeoutMs: z.number().default(3_000),
@@ -150,6 +221,11 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.routerEffort = String(merged.routerEffort ?? '').trim()
   merged.workerEffort = String(merged.workerEffort ?? '').trim()
   merged.decisionEffort = String(merged.decisionEffort ?? '').trim()
+  merged.decisionProvider = isDecisionProviderId(merged.decisionProvider) ? merged.decisionProvider : 'opencode-go'
+  merged.decisionProtocol = merged.decisionProtocol === 'openai' || merged.decisionProtocol === 'systemone'
+    ? merged.decisionProtocol
+    : 'systemone'
+  merged.decisionBaseUrl = String(merged.decisionBaseUrl ?? '').trim()
   merged.routerRotateTurns = Math.max(5, Math.min(200, Math.floor(merged.routerRotateTurns || 40)))
   merged.routerRotateTokens = Math.max(10_000, Math.min(500_000, Math.floor(merged.routerRotateTokens || 60_000)))
   merged.routerTriageTimeoutMs = Math.max(2_000, Math.min(120_000, Math.floor(merged.routerTriageTimeoutMs || 15_000)))
@@ -185,6 +261,12 @@ export function readPersistedSettings(stateDir: string): Partial<SuperAgentSetti
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
     const copy = { ...(raw as Record<string, unknown>) }
     delete copy.stateDir
+    delete copy.decisionApiKey
+    if (!isDecisionProviderId(copy.decisionProvider)) {
+      if (copy.decisionSystemOneProvider === 'go') copy.decisionProvider = 'opencode-go'
+      else if (copy.decisionSystemOneProvider === 'native') copy.decisionProvider = 'typesafe'
+      else delete copy.decisionProvider
+    }
     return copy as Partial<SuperAgentSettings>
   } catch {
     return {}
@@ -196,7 +278,47 @@ export function writePersistedSettings(stateDir: string, settings: SuperAgentSet
   mkdirSync(path.dirname(filePath), { recursive: true })
   const copy = { ...settings } as Record<string, unknown>
   delete copy.stateDir
+  delete copy.decisionApiKey
   const tmp = `${filePath}.tmp.${process.pid}`
   writeFileSync(tmp, JSON.stringify(copy, null, 2), 'utf8')
   renameSync(tmp, filePath)
+}
+
+export function decisionKeysFilePath(stateDir: string): string {
+  return path.join(stateDir, 'decision-keys.json')
+}
+
+export function readDecisionKeys(stateDir: string): Partial<Record<DecisionProviderId, string>> {
+  const filePath = decisionKeysFilePath(stateDir)
+  if (!existsSync(filePath)) return {}
+  try {
+    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const out: Partial<Record<DecisionProviderId, string>> = {}
+    for (const id of DECISION_PROVIDER_IDS) {
+      const value = (raw as Record<string, unknown>)[id]
+      if (typeof value === 'string' && value.trim() !== '') out[id] = value.trim()
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function writeDecisionKey(stateDir: string, provider: DecisionProviderId, apiKey: string): void {
+  if (!isDecisionProviderId(provider)) throw new Error(`unknown decision provider: ${String(provider)}`)
+  const filePath = decisionKeysFilePath(stateDir)
+  const keys = readDecisionKeys(stateDir)
+  const trimmed = String(apiKey ?? '').trim()
+  if (trimmed) keys[provider] = trimmed
+  else delete keys[provider]
+  if (Object.keys(keys).length === 0) {
+    if (existsSync(filePath)) rmSync(filePath, { force: true })
+    return
+  }
+  mkdirSync(stateDir, { recursive: true })
+  const tmp = `${filePath}.tmp.${process.pid}`
+  writeFileSync(tmp, JSON.stringify(keys, null, 2), { encoding: 'utf8', mode: 0o600 })
+  renameSync(tmp, filePath)
+  try { chmodSync(filePath, 0o600) } catch { /* ignore on non-POSIX */ }
 }

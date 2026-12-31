@@ -356,3 +356,57 @@ test('settings persist to settings.json and override Cordis schema defaults on r
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('panel rpc persists decision provider settings and masks decision keys', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-rpc-decision-'))
+  try {
+    const fakeCtx = {
+      get: () => undefined,
+      on: () => () => {},
+      logger: { info: () => {} },
+    }
+    const runtime = new SuperAgentRuntime(fakeCtx, { stateDir: dir })
+    const updated = await dispatchRpc(runtime, 'config/update', {
+      decisionEnabled: true,
+      decisionProvider: 'openrouter',
+      decisionBaseUrl: 'https://openrouter.ai/api/alpha/decisions',
+      decisionProtocol: 'systemone',
+      decisionModel: '',
+    })
+    assert.equal(updated.settings.decisionProvider, 'openrouter')
+    assert.equal(updated.settings.decisionBaseUrl, 'https://openrouter.ai/api/alpha/decisions')
+    assert.equal(updated.settings.decisionProtocol, 'systemone')
+    const key = 'sk-or-v1-test-abcdef1234567890'
+    const keyRes = await dispatchRpc(runtime, 'decision/key/set', { provider: 'openrouter', apiKey: key })
+    assert.equal(keyRes.status.configured, true)
+    assert.equal(keyRes.status.source, 'saved')
+    assert.equal(keyRes.snapshot.decisionKeyStatus.openrouter.configured, true)
+    assert.equal(keyRes.snapshot.decisionKeyStatus.openrouter.source, 'saved')
+    assert.equal(keyRes.snapshot.decisionKeyStatus.openrouter.mask.includes(key), false)
+    assert.equal(JSON.stringify(keyRes).includes(key), false)
+    const snap = await dispatchRpc(runtime, 'snapshot', {})
+    assert.equal(JSON.stringify(snap).includes(key), false)
+
+    const customOnly = await dispatchRpc(runtime, 'config/update', { decisionProvider: 'custom' })
+    assert.equal(customOnly.settings.decisionProvider, 'custom')
+    assert.equal(customOnly.settings.decisionProtocol, 'openai')
+    const openrouterOnly = await dispatchRpc(runtime, 'config/update', { decisionProvider: 'openrouter' })
+    assert.equal(openrouterOnly.settings.decisionProtocol, 'systemone')
+    const customSystemOne = await dispatchRpc(runtime, 'config/update', {
+      decisionProvider: 'custom',
+      decisionProtocol: 'systemone',
+    })
+    assert.equal(customSystemOne.settings.decisionProtocol, 'systemone')
+    const backToOpenrouter = await dispatchRpc(runtime, 'config/update', { decisionProvider: 'openrouter' })
+    assert.equal(backToOpenrouter.settings.decisionProtocol, 'systemone')
+
+    const reloaded = new SuperAgentRuntime(fakeCtx, { stateDir: dir })
+    assert.equal(reloaded.getSettings().decisionProvider, 'openrouter')
+    assert.equal(reloaded.getSettings().decisionProtocol, 'systemone')
+    assert.equal(reloaded.getDecisionKeyStatus('openrouter').source, 'saved')
+    runtime.stop()
+    reloaded.stop()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -22,6 +22,45 @@ void (function dshSuperAgentClient() {
   const PANEL_ORDER = 15
   const API_PREFIX = '/api/superagent'
 
+  const DECISION_PROVIDER_OPTIONS = [
+    {
+      id: 'opencode-go',
+      label: 'opencode go',
+      endpoint: 'https://opencode.ai/inference/go/systemone/v1/systemone',
+      defaultModel: 'jev-1.14',
+      protocol: 'systemone',
+      keyEnv: 'OPENCODE_GO_API_KEY',
+      requiresKey: true,
+    },
+    {
+      id: 'typesafe',
+      label: 'TypeSafe',
+      endpoint: 'https://api.typesafe.ai/v1/systemone',
+      defaultModel: 'jev-1.13.0',
+      protocol: 'systemone',
+      keyEnv: 'TYPESAFE_API_KEY',
+      requiresKey: true,
+    },
+    {
+      id: 'openrouter',
+      label: 'openrouter',
+      endpoint: 'https://openrouter.ai/api/alpha/decisions',
+      defaultModel: 'typesafe/jev-1.13',
+      protocol: 'systemone',
+      keyEnv: 'OPENROUTER_API_KEY',
+      requiresKey: true,
+    },
+    {
+      id: 'custom',
+      label: '自定义',
+      endpoint: '',
+      defaultModel: '',
+      protocol: 'openai',
+      keyEnv: '',
+      requiresKey: false,
+    },
+  ]
+
   const loader = (globalThis as any).__ModuleLoader__
   if (!loader) return
 
@@ -2314,6 +2353,9 @@ void (function dshSuperAgentClient() {
         // GitLab settings inputs
         const [glTokenDraft, setGlTokenDraft] = useState('')
         const [glTestMsg, setGlTestMsg] = useState('')
+        const [decisionKeyDraft, setDecisionKeyDraft] = useState('')
+        const [decisionTestMsg, setDecisionTestMsg] = useState('')
+        const customDecisionDraftRef = useRef({ baseUrl: '', model: '', protocol: 'openai' } as { baseUrl: string; model: string; protocol: string })
         const [glabLog, setGlabLog] = useState('')
         const [newRepoPath, setNewRepoPath] = useState('')
         const [newRepoLocal, setNewRepoLocal] = useState('')
@@ -5381,22 +5423,223 @@ void (function dshSuperAgentClient() {
               ),
             ) : null,
 
-            settingsSub === 'decision' ? h('div', { className: 'sa-section' },
-              h('div', { className: 'sa-field' },
-                h('div', { className: 'sa-field-info' },
-                  h('div', { className: 'sa-field-label' }, '启用 Decision 快速决策层'),
-                  h('div', { className: 'sa-field-hint' }, '可选 SystemOne（如 gemini-decision-1）或小模型'),
-                ),
-                h('button', { type: 'button', className: `sa-switch ${d.decisionEnabled ? 'on' : ''}`, onClick: () => setField('decisionEnabled', !d.decisionEnabled) }),
-              ),
-              h('div', { className: 'sa-field' },
-                h('div', { className: 'sa-field-info' }, h('div', { className: 'sa-field-label' }, 'Decision 后端与 Thinking')),
-                h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-                  h('select', { className: 'sa-select', value: d.decisionBackend || 'systemone', onChange: (e: any) => setField('decisionBackend', e.target.value) },
-                    h('option', { value: 'systemone' }, 'SystemOne（单步分类）'),
-                    h('option', { value: 'small-llm' }, 'Small LLM'),
+            settingsSub === 'decision' ? (() => {
+              const pid = DECISION_PROVIDER_OPTIONS.some((o: any) => o.id === d.decisionProvider) ? d.decisionProvider : 'opencode-go'
+              const providerOpt = DECISION_PROVIDER_OPTIONS.find((o: any) => o.id === pid) ?? DECISION_PROVIDER_OPTIONS[0]
+              const isCustom = pid === 'custom'
+              const keyStatus = snap?.decisionKeyStatus?.[pid]
+              const health = snap?.decisionHealth
+              const healthLabel = DECISION_PROVIDER_OPTIONS.find((o: any) => o.id === health?.provider)?.label ?? health?.provider ?? '—'
+              const missingKey = Boolean(d.decisionEnabled) && providerOpt.requiresKey && !keyStatus?.configured
+              const keyHint = keyStatus?.source === 'saved'
+                ? `已保存：${keyStatus.mask}（掩码显示，不回显明文）`
+                : (keyStatus?.source === 'env'
+                  ? `已使用环境变量 ${providerOpt.keyEnv}：${keyStatus.mask}`
+                  : (keyStatus?.source === 'credential'
+                    ? `已使用 DSH 凭据 ${providerOpt.keyEnv}：${keyStatus.mask}`
+                    : (keyStatus?.source === 'keychain'
+                      ? `已使用本机钥匙串 ${providerOpt.keyEnv || providerOpt.label}：${keyStatus.mask}`
+                      : (providerOpt.keyEnv ? `未配置 API Key（可保存 Key 或设置环境变量 ${providerOpt.keyEnv}）` : '未配置 API Key（本地网关可留空）'))))
+              const selectProvider = (opt: any) => {
+                if (pid === 'custom') {
+                  customDecisionDraftRef.current = {
+                    baseUrl: d.decisionBaseUrl || '',
+                    model: d.decisionModel || '',
+                    protocol: d.decisionProtocol || 'openai',
+                  }
+                }
+                setDecisionTestMsg('')
+                setDecisionKeyDraft('')
+                if (opt.id === 'custom') {
+                  const draft = customDecisionDraftRef.current
+                  setDraftSettings((prev: any) => ({
+                    ...(prev ?? settings),
+                    decisionProvider: opt.id,
+                    decisionBackend: 'systemone',
+                    decisionBaseUrl: draft.baseUrl || '',
+                    decisionModel: draft.model || '',
+                    decisionProtocol: draft.protocol || 'openai',
+                  }))
+                  return
+                }
+                setDraftSettings((prev: any) => ({
+                  ...(prev ?? settings),
+                  decisionProvider: opt.id,
+                  decisionBackend: 'systemone',
+                  decisionBaseUrl: opt.endpoint,
+                  decisionModel: opt.defaultModel,
+                  decisionProtocol: opt.protocol,
+                }))
+              }
+              const updateBaseUrl = (value: string) => {
+                if (isCustom) customDecisionDraftRef.current.baseUrl = value
+                setField('decisionBaseUrl', value)
+              }
+              const updateModel = (value: string) => {
+                if (isCustom) customDecisionDraftRef.current.model = value
+                setField('decisionModel', value)
+              }
+              const updateProtocol = (value: string) => {
+                if (isCustom) customDecisionDraftRef.current.protocol = value
+                setField('decisionProtocol', value)
+              }
+              const modelHint = pid === 'opencode-go'
+                ? '默认 jev-1.14；也可选择 gemini-decision-1（仅 opencode go 支持）'
+                : (pid === 'typesafe'
+                  ? '默认 jev-1.13.0（TypeSafe 官方直连）'
+                  : (pid === 'openrouter'
+                    ? '默认 typesafe/jev-1.13，可填 OpenRouter 上的 Jev 模型 ID'
+                    : 'OpenAI 兼容接口的模型 ID'))
+              const baseUrlHint = providerOpt.endpoint
+                ? `预设默认值 ${providerOpt.endpoint}；SystemOne 直接请求，OpenAI 兼容自动拼接 /chat/completions`
+                : '填写 OpenAI 兼容服务的 Base URL（如 https://api.openai.com/v1）；SystemOne 协议则直接请求该地址'
+              return h('div', { className: 'sa-section' },
+                h('div', { className: 'sa-field' },
+                  h('div', { className: 'sa-field-info' },
+                    h('div', { className: 'sa-field-label' }, '启用 Decision 快速决策层'),
+                    h('div', { className: 'sa-field-hint' }, '从下方 4 个提供方中选择；未配置 Key 或调用失败时严格 Fail-Open，不影响人工与宿主 LLM 流程。'),
                   ),
-                  h('input', { className: 'sa-input', style: { width: 170 }, placeholder: '模型 ID（如 gemini-decision-1）', value: d.decisionModel || '', onChange: (e: any) => setField('decisionModel', e.target.value) }),
+                  h('button', { type: 'button', className: `sa-switch ${d.decisionEnabled ? 'on' : ''}`, onClick: () => setField('decisionEnabled', !d.decisionEnabled) }),
+                ),
+                h('div', { className: 'sa-field' },
+                  h('div', { className: 'sa-field-info' },
+                    h('div', { className: 'sa-field-label' }, '当前运行状态'),
+                    h('div', { className: 'sa-field-hint', 'data-testid': 'decision-health' },
+                      `提供方 ${healthLabel} · 模型 ${health?.model ?? '—'} · 调用 ${health?.calls ?? 0} · 失败 ${health?.failures ?? 0} · 平均延迟 ${health?.avgLatencyMs ?? 0} ms`),
+                    missingKey ? h('div', { className: 'sa-tag warn', 'data-testid': 'decision-missing-key-warning' }, `未配置 ${providerOpt.label} 的 API Key，启用后将自动降级跳过 Decision 调用`) : null,
+                  ),
+                ),
+                h('div', { className: 'sa-field' },
+                  h('div', { className: 'sa-field-info' },
+                    h('div', { className: 'sa-field-label' }, 'Decision 提供方'),
+                    h('div', { className: 'sa-field-hint' }, '仅支持以下 4 个提供方；点击后预填默认参数，保存后生效。'),
+                  ),
+                  h('div', { className: 'sa-seg', 'data-testid': 'decision-provider-seg' },
+                    ...DECISION_PROVIDER_OPTIONS.map((opt: any) => h('button', {
+                      key: opt.id,
+                      type: 'button',
+                      'data-provider': opt.id,
+                      'aria-pressed': pid === opt.id,
+                      className: `sa-seg-opt ${pid === opt.id ? 'active' : ''}`,
+                      onClick: () => selectProvider(opt),
+                    }, opt.label)),
+                  ),
+                ),
+                isCustom ? h('div', { className: 'sa-field' },
+                  h('div', { className: 'sa-field-info' },
+                    h('div', { className: 'sa-field-label' }, '接口协议'),
+                    h('div', { className: 'sa-field-hint' }, '默认 OpenAI 兼容；需要直连 SystemOne 决策模型时可切换 SystemOne 决策协议。'),
+                  ),
+                  h('select', { className: 'sa-select', 'data-testid': 'decision-protocol-select', value: d.decisionProtocol || 'openai', onChange: (e: any) => updateProtocol(e.target.value) },
+                    h('option', { value: 'openai' }, 'OpenAI 兼容（/chat/completions）'),
+                    h('option', { value: 'systemone' }, 'SystemOne 决策协议'),
+                  ),
+                ) : null,
+                h('div', { className: 'sa-field' },
+                  h('div', { className: 'sa-field-info' },
+                    h('div', { className: 'sa-field-label' }, 'Base URL'),
+                    h('div', { className: 'sa-field-hint' }, baseUrlHint),
+                  ),
+                  h('input', {
+                    className: 'sa-input',
+                    'data-testid': 'decision-baseurl-input',
+                    style: { width: 340 },
+                    placeholder: providerOpt.endpoint || 'https://api.openai.com/v1',
+                    value: d.decisionBaseUrl || '',
+                    onChange: (e: any) => updateBaseUrl(e.target.value),
+                  }),
+                ),
+                h('div', { className: 'sa-field' },
+                  h('div', { className: 'sa-field-info' },
+                    h('div', { className: 'sa-field-label' }, 'Model'),
+                    h('div', { className: 'sa-field-hint' }, modelHint),
+                  ),
+                  h('input', {
+                    className: 'sa-input',
+                    'data-testid': 'decision-model-input',
+                    style: { width: 260 },
+                    placeholder: providerOpt.defaultModel || '模型 ID（如 typesafe/jev-1.13）',
+                    value: d.decisionModel || '',
+                    onChange: (e: any) => updateModel(e.target.value),
+                  }),
+                ),
+                h('div', { className: 'sa-field' },
+                  h('div', { className: 'sa-field-info' },
+                    h('div', { className: 'sa-field-label' }, isCustom ? 'API Key（可选，本地网关可留空）' : 'API Key'),
+                    h('div', { className: 'sa-field-hint', 'data-testid': 'decision-key-status' }, keyHint),
+                  ),
+                  h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                    h('input', {
+                      type: 'password',
+                      className: 'sa-input',
+                      'data-testid': 'decision-apikey-input',
+                      autoComplete: 'off',
+                      style: { width: 220 },
+                      placeholder: '输入新 Key（留空保持不变）',
+                      value: decisionKeyDraft,
+                      onChange: (e: any) => setDecisionKeyDraft(e.target.value),
+                    }),
+                    h('button', {
+                      type: 'button',
+                      className: 'sa-btn sa-btn-primary sa-btn-sm',
+                      disabled: !decisionKeyDraft.trim() || busy,
+                      onClick: async () => {
+                        const res = await runRpc('decision/key/set', { provider: pid, apiKey: decisionKeyDraft }, 'Decision API Key 已保存')
+                        if (res) {
+                          setDecisionKeyDraft('')
+                          setDecisionTestMsg('')
+                        }
+                      },
+                    }, '保存 Key'),
+                    keyStatus?.source === 'saved' ? h('button', {
+                      type: 'button',
+                      className: 'sa-btn sa-btn-danger sa-btn-sm',
+                      onClick: async () => {
+                        const res = await runRpc('decision/key/set', { provider: pid, apiKey: '' }, '已清除已保存 Key')
+                        if (res) setDecisionTestMsg('')
+                      },
+                    }, '清除') : null,
+                    h('button', {
+                      type: 'button',
+                      className: 'sa-btn sa-btn-sm',
+                      disabled: busy,
+                      onClick: async () => {
+                        setDecisionTestMsg('检测中…')
+                        if (decisionKeyDraft.trim()) {
+                          const saved = await runRpc('decision/key/set', { provider: pid, apiKey: decisionKeyDraft })
+                          if (!saved) {
+                            setDecisionTestMsg('保存 API Key 失败')
+                            return
+                          }
+                          setDecisionKeyDraft('')
+                        }
+                        if (settingsDirty) await saveDraftSettings()
+                        const res = await runRpc('decision/test', {})
+                        const r = res?.result
+                        setDecisionTestMsg(r?.ok
+                          ? `连接成功：${DECISION_PROVIDER_OPTIONS.find((o: any) => o.id === r.provider)?.label ?? r.provider} · ${r.model} (${r.latencyMs} ms)`
+                          : `连接失败：${r?.error ?? 'unknown'}`)
+                      },
+                    }, '测试连接'),
+                  ),
+                ),
+                decisionTestMsg ? h('div', { className: 'sa-section-sub', 'data-testid': 'decision-test-msg', style: { paddingLeft: 6 } }, decisionTestMsg) : null,
+                h('div', { className: 'sa-field' },
+                  h('div', { className: 'sa-field-info' },
+                    h('div', { className: 'sa-field-label' }, '超时阈值（秒）'),
+                    h('div', { className: 'sa-field-hint' }, '单次 Decision 调用总预算（1–30 秒）'),
+                  ),
+                  h('input', {
+                    type: 'number', min: 1, max: 30, className: 'sa-input sa-inline-num',
+                    value: Math.round((d.decisionTimeoutMs ?? 3000) / 1000),
+                    onChange: (e: any) => setField('decisionTimeoutMs', Math.max(1, Number(e.target.value)) * 1000),
+                  }),
+                ),
+                h('div', { className: 'sa-field' },
+                  h('div', { className: 'sa-field-info' },
+                    h('div', { className: 'sa-field-label' }, 'Thinking Level'),
+                    h('div', { className: 'sa-field-hint' }, '仅对支持 reasoning 的模型生效'),
+                  ),
                   h('select', { className: 'sa-select', value: d.decisionEffort || '', onChange: (e: any) => setField('decisionEffort', e.target.value) },
                     h('option', { value: '' }, '默认 Thinking'),
                     h('option', { value: 'low' }, 'low'),
@@ -5404,24 +5647,17 @@ void (function dshSuperAgentClient() {
                     h('option', { value: 'high' }, 'high'),
                   ),
                 ),
-              ),
-              h('div', { className: 'sa-field' },
-                h('div', { className: 'sa-field-info' }, h('div', { className: 'sa-field-label' }, '超时阈值（秒）')),
-                h('input', {
-                  type: 'number', min: 1, max: 30, className: 'sa-input sa-inline-num',
-                  value: Math.round((d.decisionTimeoutMs ?? 3000) / 1000),
-                  onChange: (e: any) => setField('decisionTimeoutMs', Math.max(1, Number(e.target.value)) * 1000),
-                }),
-              ),
-              h('div', { className: 'sa-field' },
-                h('div', { className: 'sa-field-info' }, h('div', { className: 'sa-field-label' }, '遥测与导出')),
-                h('div', { className: 'sa-row-actions' },
-                  h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: async () => { const m = await runRpc('metrics', { windowDays: 7 }); if (m) setMetrics(m) } }, '刷新 7 天指标'),
-                  h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('metrics/export', { windowDays: 7, format: 'jsonl' }, '已生成 JSONL 导出') }, '导出 JSONL'),
+                h('div', { className: 'sa-section-sub', style: { paddingLeft: 6 } }, '配置保存至 <stateDir>/settings.json；API Key 单独保存至 <stateDir>/decision-keys.json（权限 0600，界面仅显示掩码）。'),
+                h('div', { className: 'sa-field' },
+                  h('div', { className: 'sa-field-info' }, h('div', { className: 'sa-field-label' }, '遥测与导出')),
+                  h('div', { className: 'sa-row-actions' },
+                    h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: async () => { const m = await runRpc('metrics', { windowDays: 7 }); if (m) setMetrics(m) } }, '刷新 7 天指标'),
+                    h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('metrics/export', { windowDays: 7, format: 'jsonl' }, '已生成 JSONL 导出') }, '导出 JSONL'),
+                  ),
                 ),
-              ),
-              metrics ? h('pre', { className: 'sa-pre' }, JSON.stringify({ attention: metrics.attention, execution: metrics.execution }, null, 2)) : null,
-            ) : null,
+                metrics ? h('pre', { className: 'sa-pre' }, JSON.stringify({ attention: metrics.attention, execution: metrics.execution }, null, 2)) : null,
+              )
+            })() : null,
 
             settingsSub === 'notify' ? h('div', { className: 'sa-section' },
               h('div', { className: 'sa-field' },

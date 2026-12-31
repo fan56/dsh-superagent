@@ -67,7 +67,10 @@ export type QuestionPriority = 0 | 1 | 2 // 0=security(P0), 1=requirement(P1), 2
 
 export type QuestionPolicy = 'human_only' | 'router_triage' | 'router_first'
 
-export type DecisionBackend = 'systemone' | 'small-llm'
+export type DecisionBackend = 'systemone' | 'small-llm' | 'openai'
+export type DecisionProviderId = 'opencode-go' | 'typesafe' | 'openrouter' | 'custom'
+export type DecisionProtocol = 'systemone' | 'openai'
+export type DecisionKeySource = 'saved' | 'env' | 'credential' | 'keychain' | 'none'
 export type DecisionSystemOneProvider = 'native' | 'go'
 
 export type DecisionSite =
@@ -538,6 +541,9 @@ export interface SuperAgentSettings {
   decisionEnabled: boolean
   decisionBackend: DecisionBackend
   decisionSystemOneProvider: DecisionSystemOneProvider
+  decisionProvider: DecisionProviderId
+  decisionBaseUrl: string
+  decisionProtocol: DecisionProtocol
   decisionModel: string
   decisionEffort: string
   decisionTimeoutMs: number
@@ -643,11 +649,13 @@ export interface DashboardSnapshot {
   recentCompleted: RecentCompletedItem[]
   gitlabTokenConfigured: boolean
   gitlabTokenMask: string
+  decisionKeyStatus: Record<DecisionProviderId, { configured: boolean; mask: string; source: DecisionKeySource }>
   glabStatus?: GlabStatus
   settings: Omit<SuperAgentSettings, 'stateDir'> & { stateDir: string }
   decisionHealth: {
     enabled: boolean
     backend: DecisionBackend
+    provider: DecisionProviderId
     model: string
     calls: number
     failures: number
