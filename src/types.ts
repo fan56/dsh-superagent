@@ -162,7 +162,7 @@ export interface IssueQaTurn {
   role: 'user' | 'assistant'
   content: string
   model?: string
-  kind?: 'qa' | 'dispatch' | 'result'
+  kind?: 'qa' | 'dispatch' | 'result' | 'clarify'
   dispatchedRepos?: string[]
   dispatchedRequestId?: string
   createdAt: number
@@ -177,6 +177,7 @@ export interface LocalTrackRecord {
   trackFile: string
   repos: string[]
   sessionIds: string[]
+  primarySessionId?: string
   issues: GitLabIssueLink[]
   followUps?: Array<{ id: string; text: string; createdAt: number }>
   pendingFollowUpReport?: boolean

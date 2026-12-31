@@ -119,8 +119,8 @@ const PARALLEL_WORKER_GUIDANCE = [
   '[SuperAgent Execution Policy]',
   'You are a managed Worker executing inside a parallel multi-workspace system.',
   '- Default to autonomous technical decisions: pick clean, idiomatic engineering defaults and verify with tests.',
-  '- Do NOT call ask_user_question for routine technical choices or facts discoverable in the repository.',
-  '- Only call ask_user_question for genuine requirement ambiguity or security/irreversible actions; batch into 1 concise question with concrete options.',
+  '- Never ask for facts you can discover yourself (code, config, git history): investigate first.',
+  '- Requirement clarification: when the request leaves user-owned decisions unresolved — scope, expected UX/interaction, acceptance criteria, priority trade-offs, or security/irreversible boundaries — first read the repository, then ask the user in ONE batched `ask_user_question` call (1–5 questions, each with concrete options; put your recommended option first and append "(Recommended)" to its label). Follow the Orchestrator `grilling` discipline; for larger open-ended requests, use the `wayfinder` skill to map unknown items. The user explicitly wants this clarification interview, so it overrides the plan-level decision-style self-decision default — do not silently assume the answer. If the request is already unambiguous, state your assumptions briefly and proceed; never spam questions about technical details.',
   '- For code, UI, config, or deploy changes: verify on the real surface and write `.proof/<ticket-key>-<slug>/report.md` (with `Gate`, `Result`, `Assertion status`, and raw logs/screenshots) before finishing.',
   '- For read-only checks or analysis: finish with a complete, self-contained Markdown report covering conclusion, tables/commands/outputs, and any risks or open issues.',
   '- Finish with a short, factual summary of changes, verification, and any risks.',
@@ -238,6 +238,7 @@ export class SuperAgentRuntime {
       telemetry: this.telemetry,
       onRequestRouterTriage: (q) => { void this.promptRouterForQuestion(q) },
       deliverContinuedAnswer: (q, ans) => this.deliverContinuedAnswer(q, ans),
+      onQuestionAnswered: (q, ans, by) => { this.recordQuestionAnswer(q, ans, by) },
       onSessionPendingChange: (_sid, pending) => {
         if (pending) void this.drainQueuedSessions()
       },
@@ -1539,6 +1540,9 @@ export class SuperAgentRuntime {
       const prompt = [
         `New Request Card: id=${card.id}`,
         `Mode: ${card.mode}`,
+        ...(card.mode === 'wayfinder'
+          ? ['[Intake Mode: wayfinder] 这是实质性需求，优先用 superagent_dispatch_task 派给 Worker 执行 wayfinder 需求澄清（grilling + wayfinder 技能）；不要在 Router 里当作闲聊用 superagent_resolve_request 直接答复。']
+          : []),
         ...(trackHint ? [trackHint] : []),
         ...(issueHint ? [issueHint] : []),
         targetHint,
@@ -2052,7 +2056,10 @@ export class SuperAgentRuntime {
     const wtNote = worktree?.state === 'active'
       ? `\n\n[Worktree Isolation]\nWorking in isolated git worktree ${worktree.path} on branch ${worktree.branch} (base ${worktree.baseRepo}).`
       : ''
-    const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}${wtNote}${trackNote}\n\n# Mandate (${ticketKey})\n${params.mandate}`
+    const clarifyHint = reqForTrack?.mode === 'wayfinder'
+      ? '\n\n[Intake Mode: wayfinder] 请先使用 wayfinder 技能（加载/遵循 `wayfinder` 与 `grilling` 技能）澄清目的地与关键未知项：用 `ask_user_question` 提出 1–5 个带选项的问题并等待用户回答，再拆解执行。'
+      : '\n\n[Requirement Clarification] 若需求存在用户才清楚的实质歧义（范围/交互/验收/优先级/安全边界），先读仓，再用一次 `ask_user_question` 集中发问（带具体 options 与推荐项）；用户希望被问到时不要自行假定。无实质歧义则直接推进。'
+    const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}${wtNote}${trackNote}${clarifyHint}\n\n# Mandate (${ticketKey})\n${params.mandate}`
     const requestImages = reqForTrack?.attachments ?? []
     const existing = this.store.getSession(sessionId)
     const targetMode: ExecutionTargetMode = params.targetMode
@@ -2101,6 +2108,7 @@ export class SuperAgentRuntime {
     this.store.upsertSession(managed)
     if (trackRecord) {
       if (!trackRecord.sessionIds.includes(sessionId)) trackRecord.sessionIds.push(sessionId)
+      if (!trackRecord.primarySessionId) trackRecord.primarySessionId = sessionId
       if (params.issue && !trackRecord.issues.some(i => i.repo === params.issue?.repo && i.iid === params.issue.iid)) {
         trackRecord.issues.push(params.issue)
       }
@@ -2240,6 +2248,7 @@ export class SuperAgentRuntime {
   }
 
   private abortOpenQuestionsFor(filter: { sessionId?: string; requestId?: string }): void {
+    this.questions.abortOpenFor(filter)
     const now = Date.now()
     const touchedSessions = new Set<string>()
     for (const q of this.store.data.questions) {
@@ -2487,7 +2496,8 @@ export class SuperAgentRuntime {
         r.updatedAt = now
       }
     }
-    syncLocalTrackFile(track, this.store.data.sessions)
+    track.state = 'done'
+    syncLocalTrackFile(track, this.store.data.sessions, { preserveState: true })
     this.store.upsertTrack(track)
     this.store.recomputeRollups()
     this.store.save()
@@ -2517,7 +2527,8 @@ export class SuperAgentRuntime {
         r.routerNote = '已由用户取消'
       }
     }
-    syncLocalTrackFile(track, this.store.data.sessions)
+    track.state = 'failed'
+    syncLocalTrackFile(track, this.store.data.sessions, { preserveState: true })
     this.store.upsertTrack(track)
     this.store.recomputeRollups()
     this.store.save()
@@ -3488,6 +3499,146 @@ export class SuperAgentRuntime {
     return { answer: res.answer, model: res.model, dispatched: false, qaHistory }
   }
 
+  /**
+   * Send a free-text reply from the Issue detail composer. The Issue (LocalTrack)
+   * stays the durable business carrier; the reply goes to its bound primary
+   * execution session (or answers the single open question) — never a new session.
+   */
+  async replyInIssue(params: {
+    trackId?: string
+    sessionId?: string
+    text: string
+  }): Promise<{
+    ok: boolean
+    error?: string
+    answer: string
+    model: string
+    dispatched: boolean
+    requestId?: string
+    replySessionId?: string
+    answeredQuestionId?: string
+    qaHistory?: IssueQaTurn[]
+  }> {
+    const text = params.text.trim()
+    if (!text) {
+      return { ok: false, error: '回复内容不能为空', answer: '', model: '', dispatched: false }
+    }
+    let target: ManagedSession | undefined
+    if (params.sessionId) {
+      target = this.store.getSession(params.sessionId)
+    } else if (params.trackId) {
+      const track = this.store.getTrack(params.trackId)
+      if (!track) {
+        return { ok: false, error: `Track ${params.trackId} not found`, answer: '', model: '', dispatched: false }
+      }
+      const linked = this.store.data.sessions.filter(s => s.trackId === track.id || track.sessionIds.includes(s.id))
+      if (track.primarySessionId) {
+        const primary = linked.find(s => s.id === track.primarySessionId)
+        if (primary && primary.state !== 'aborted') target = primary
+      }
+      if (!target) {
+        target = linked.find(s => this.store.data.questions.some(q => q.sessionId === s.id && isQuestionOpen(q.state)))
+      }
+      if (!target) {
+        target = linked.find(s => s.state === 'running' || s.state === 'starting' || s.state === 'pending' || s.state === 'queued')
+      }
+      if (!target) {
+        target = [...linked].filter(s => s.state !== 'aborted').sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0]
+      }
+    }
+    if (!target) {
+      return { ok: false, error: '该 Issue 暂无可交互的执行会话', answer: '', model: '', dispatched: false }
+    }
+    const ownerTrack = target.trackId
+      ? this.store.getTrack(target.trackId)
+      : (params.trackId ? this.store.getTrack(params.trackId) : undefined)
+    const qaFile = ownerTrack
+      ? getTrackQaPath(ownerTrack.trackDir)
+      : getSessionQaPath(this.settings.stateDir, target.ticketKey)
+    const openQs = this.store.data.questions.filter(q => q.sessionId === target!.id && isQuestionOpen(q.state))
+    if (openQs.length === 1 && openQs[0].items.length === 1) {
+      const q = openQs[0]
+      const item = q.items[0]
+      const res = await this.questions.answer(q.id, {
+        answers: [{ id: item.id, selected: [], custom: text }],
+      }, 'dashboard')
+      if (!res.ok) {
+        return { ok: false, error: res.error, answer: '', model: 'question/answer', dispatched: false, replySessionId: target.id, qaHistory: readQaHistory(qaFile) }
+      }
+      return {
+        ok: true,
+        answer: '已将回复作为答案提交给等待中的提问，执行会话将继续。',
+        model: 'question/answer',
+        dispatched: false,
+        replySessionId: target.id,
+        answeredQuestionId: q.id,
+        qaHistory: readQaHistory(qaFile),
+      }
+    }
+    if (openQs.length > 0) {
+      return {
+        ok: false,
+        error: '该 Issue 有待回答的提问，请先在上方的待回答问题卡片中逐项作答后再发送自由回复。',
+        answer: '',
+        model: '',
+        dispatched: false,
+        replySessionId: target.id,
+        qaHistory: readQaHistory(qaFile),
+      }
+    }
+    const card = await this.submitRequest({ text, targetSessionId: target.id })
+    const answer = `已直接发送至执行会话 #${target.ticketKey}（${target.id}），结果将在完成后回传汇总。`
+    const now = Date.now()
+    const qaHistory = appendQaTurns(qaFile, [
+      { id: newId('qa'), role: 'user', content: text, createdAt: now },
+      {
+        id: newId('qa'),
+        role: 'assistant',
+        kind: 'dispatch',
+        model: 'session',
+        dispatchedRequestId: card.id,
+        content: answer,
+        createdAt: now + 1,
+      },
+    ])
+    return {
+      ok: true,
+      answer,
+      model: 'session',
+      dispatched: true,
+      requestId: card.id,
+      replySessionId: target.id,
+      qaHistory,
+    }
+  }
+
+  /** Append an answered ask_user question to the Issue/session QA journal. */
+  private recordQuestionAnswer(question: QueuedQuestion, answer: QuestionAnswerPayload, by: string): void {
+    try {
+      const session = this.store.getSession(question.sessionId)
+      const track = session?.trackId ? this.store.getTrack(session.trackId) : undefined
+      const qaFile = track
+        ? getTrackQaPath(track.trackDir)
+        : getSessionQaPath(this.settings.stateDir, session?.ticketKey ?? question.sessionId)
+      const qText = question.items.map(it => it.question).join(' / ') || 'Worker 提问'
+      const answerText = answer.answers.map((a) => {
+        const item = question.items.find(it => it.id === a.id)
+        const parts = [...a.selected, ...(a.custom ? [a.custom] : [])].join(', ')
+        return `${item?.question ? `${item.question} → ` : ''}${parts || '(空)'}`
+      }).join('\n')
+      appendQaTurns(qaFile, [{
+        id: newId('qa'),
+        role: 'assistant',
+        kind: 'clarify',
+        model: 'ask_user',
+        content: `**需求澄清（${by === 'router' ? 'Router 代答' : '你的回答'}）**\n\n提问：${qText}\n\n回答：${answerText}`,
+        createdAt: Date.now(),
+      }])
+    } catch (err) {
+      this.ctx.logger?.warn?.(`dsh-superagent: failed to record clarify QA: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
   private async syncSessionTrackAndNotify(managed: ManagedSession): Promise<void> {
     if (managed.trackId) {
       const tr = this.store.getTrack(managed.trackId)
@@ -4001,13 +4152,24 @@ export class SuperAgentRuntime {
       const uq = this.ctx.get('userQuestions') as {
         answer?(agent: Agent, callId: string, ans: QuestionAnswerPayload): boolean
       } | undefined
-      if (uq?.answer?.(resolved.agent, question.callId, payload)) {
+      let deliveredByHost = false
+      try {
+        deliveredByHost = Boolean(uq?.answer?.(resolved.agent, question.callId, payload))
+      } catch {
+        deliveredByHost = false
+      }
+      if (deliveredByHost) {
         return true
       }
+      const questionSummary = question.items.map(it => it.question).join(' / ').slice(0, 300)
       const summary = payload.answers
         .map(a => `${a.id}: ${[...a.selected, ...(a.custom ? [a.custom] : [])].join(', ')}`)
         .join('; ')
-      await this.sendToAgent(resolved.agent, `[Late Answer to ${question.callId}] ${summary}`, 'steer')
+      await this.sendToAgent(
+        resolved.agent,
+        `[Late Answer to ${question.callId}]${questionSummary ? ` 之前的问题：${questionSummary}` : ''}\n用户的回答：${summary}`,
+        'steer',
+      )
       return true
     } catch {
       return false
@@ -4017,7 +4179,7 @@ export class SuperAgentRuntime {
   private async sendToAgent(agent: Agent, text: string, mode: 'queue' | 'steer' = 'queue', images: readonly PromptImageRef[] = []): Promise<void> {
     const msg = createUserMessage({
       content: buildPromptContent(text, images) as never,
-      source: { kind: 'dsh-superagent' } as never,
+      source: { kind: 'user' } as never,
     })
     const a = agent as unknown as {
       followup?(m: unknown): void | Promise<void>
@@ -4044,7 +4206,7 @@ export class SuperAgentRuntime {
         sessionId: agent.id,
         mode,
         content: promptContent as never,
-      }, AbortSignal.timeout(10_000))
+      }, { kind: 'user' } as never)
       return
     }
     void ReasoningEffortId

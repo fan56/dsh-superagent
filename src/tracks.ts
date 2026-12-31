@@ -134,9 +134,9 @@ export function syncLocalTrackFile(
 ): void {
   const linked = sessions.filter(s => track.sessionIds.includes(s.id) || s.trackId === track.id)
   if (!opts?.preserveState && linked.length > 0) {
-    if (linked.every(s => s.state === 'done' || s.state === 'idle')) {
+    if (linked.every(s => s.state === 'done')) {
       track.state = 'done'
-    } else if (linked.some(s => s.state === 'failed' || s.state === 'aborted') && linked.every(s => s.state === 'failed' || s.state === 'aborted' || s.state === 'done' || s.state === 'idle')) {
+    } else if (linked.some(s => s.state === 'failed' || s.state === 'aborted') && linked.every(s => s.state === 'failed' || s.state === 'aborted' || s.state === 'done')) {
       track.state = 'failed'
     } else {
       track.state = 'active'
