@@ -1,0 +1,10 @@
+{
+  "cardClientWidth": 751,
+  "cardScrollWidth": 751,
+  "docOverflow": true,
+  "flexWrap": "wrap",
+  "overflow": true,
+  "tags": 7,
+  "viewport": 800,
+  "wrapRows": 20
+}
