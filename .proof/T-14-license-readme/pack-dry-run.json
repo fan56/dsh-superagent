@@ -1,0 +1,306 @@
+[
+  {
+    "id": "@aiwayds/dsh-superagent@0.3.19",
+    "name": "@aiwayds/dsh-superagent",
+    "version": "0.3.19",
+    "size": 2565551,
+    "unpackedSize": 3953848,
+    "shasum": "5f68c6695f99fc2ce16a82c3c2571685e178491b",
+    "integrity": "sha512-nregVbrt75viADYJhzGH2xwtaDHh/nk4iVy7yjefhiW5Rat6GZKUZ5Yj/V6ON3KVA4j6xB5g0W9M3FrCg5/9mg==",
+    "filename": "aiwayds-dsh-superagent-0.3.19.tgz",
+    "files": [
+      {
+        "path": "LICENSE",
+        "size": 16330,
+        "mode": 420
+      },
+      {
+        "path": "README.md",
+        "size": 6402,
+        "mode": 420
+      },
+      {
+        "path": "README.zh-CN.md",
+        "size": 5996,
+        "mode": 420
+      },
+      {
+        "path": "cordis.patch.yml",
+        "size": 7445,
+        "mode": 420
+      },
+      {
+        "path": "detail/DETAIL.md",
+        "size": 2991,
+        "mode": 420
+      },
+      {
+        "path": "detail/DETAIL.zh-CN.md",
+        "size": 2695,
+        "mode": 420
+      },
+      {
+        "path": "detail/preview.svg",
+        "size": 310692,
+        "mode": 420
+      },
+      {
+        "path": "detail/preview.zh.svg",
+        "size": 233898,
+        "mode": 420
+      },
+      {
+        "path": "detail/screenshots/decision-settings.png",
+        "size": 361456,
+        "mode": 420
+      },
+      {
+        "path": "detail/screenshots/eval.png",
+        "size": 252101,
+        "mode": 420
+      },
+      {
+        "path": "detail/screenshots/issue-composer.png",
+        "size": 486527,
+        "mode": 420
+      },
+      {
+        "path": "detail/screenshots/overview.png",
+        "size": 557155,
+        "mode": 420
+      },
+      {
+        "path": "detail/screenshots/source-github.png",
+        "size": 359651,
+        "mode": 420
+      },
+      {
+        "path": "detail/screenshots/trigger.png",
+        "size": 296936,
+        "mode": 420
+      },
+      {
+        "path": "icon.svg",
+        "size": 460,
+        "mode": 420
+      },
+      {
+        "path": "lib/client.d.ts",
+        "size": 860,
+        "mode": 420
+      },
+      {
+        "path": "lib/client.js",
+        "size": 441791,
+        "mode": 420
+      },
+      {
+        "path": "lib/config.d.ts",
+        "size": 10292,
+        "mode": 420
+      },
+      {
+        "path": "lib/config.js",
+        "size": 16392,
+        "mode": 420
+      },
+      {
+        "path": "lib/decision.d.ts",
+        "size": 5147,
+        "mode": 420
+      },
+      {
+        "path": "lib/decision.js",
+        "size": 36684,
+        "mode": 420
+      },
+      {
+        "path": "lib/github.d.ts",
+        "size": 3186,
+        "mode": 420
+      },
+      {
+        "path": "lib/github.js",
+        "size": 13674,
+        "mode": 420
+      },
+      {
+        "path": "lib/gitlab.d.ts",
+        "size": 5730,
+        "mode": 420
+      },
+      {
+        "path": "lib/gitlab.js",
+        "size": 33754,
+        "mode": 420
+      },
+      {
+        "path": "lib/images.d.ts",
+        "size": 918,
+        "mode": 420
+      },
+      {
+        "path": "lib/images.js",
+        "size": 3132,
+        "mode": 420
+      },
+      {
+        "path": "lib/index.d.ts",
+        "size": 3589,
+        "mode": 420
+      },
+      {
+        "path": "lib/index.js",
+        "size": 3479,
+        "mode": 420
+      },
+      {
+        "path": "lib/matcher.d.ts",
+        "size": 1187,
+        "mode": 420
+      },
+      {
+        "path": "lib/matcher.js",
+        "size": 8620,
+        "mode": 420
+      },
+      {
+        "path": "lib/panel-rpc.d.ts",
+        "size": 1782,
+        "mode": 420
+      },
+      {
+        "path": "lib/panel-rpc.js",
+        "size": 45835,
+        "mode": 420
+      },
+      {
+        "path": "lib/question-queue.d.ts",
+        "size": 3847,
+        "mode": 420
+      },
+      {
+        "path": "lib/question-queue.js",
+        "size": 22532,
+        "mode": 420
+      },
+      {
+        "path": "lib/recent.d.ts",
+        "size": 888,
+        "mode": 420
+      },
+      {
+        "path": "lib/recent.js",
+        "size": 4663,
+        "mode": 420
+      },
+      {
+        "path": "lib/reports.d.ts",
+        "size": 3897,
+        "mode": 420
+      },
+      {
+        "path": "lib/reports.js",
+        "size": 36419,
+        "mode": 420
+      },
+      {
+        "path": "lib/runtime.d.ts",
+        "size": 15430,
+        "mode": 420
+      },
+      {
+        "path": "lib/runtime.js",
+        "size": 214526,
+        "mode": 420
+      },
+      {
+        "path": "lib/skills.d.ts",
+        "size": 1510,
+        "mode": 420
+      },
+      {
+        "path": "lib/skills.js",
+        "size": 6536,
+        "mode": 420
+      },
+      {
+        "path": "lib/store.d.ts",
+        "size": 3712,
+        "mode": 420
+      },
+      {
+        "path": "lib/store.js",
+        "size": 22673,
+        "mode": 420
+      },
+      {
+        "path": "lib/telemetry.d.ts",
+        "size": 1129,
+        "mode": 420
+      },
+      {
+        "path": "lib/telemetry.js",
+        "size": 14450,
+        "mode": 420
+      },
+      {
+        "path": "lib/tracks.d.ts",
+        "size": 1422,
+        "mode": 420
+      },
+      {
+        "path": "lib/tracks.js",
+        "size": 7092,
+        "mode": 420
+      },
+      {
+        "path": "lib/types.d.ts",
+        "size": 20297,
+        "mode": 420
+      },
+      {
+        "path": "lib/types.js",
+        "size": 404,
+        "mode": 420
+      },
+      {
+        "path": "lib/worktree.d.ts",
+        "size": 3502,
+        "mode": 420
+      },
+      {
+        "path": "lib/worktree.js",
+        "size": 22015,
+        "mode": 420
+      },
+      {
+        "path": "locale/en.json",
+        "size": 180,
+        "mode": 420
+      },
+      {
+        "path": "locale/zh.json",
+        "size": 219,
+        "mode": 420
+      },
+      {
+        "path": "package.json",
+        "size": 3637,
+        "mode": 420
+      },
+      {
+        "path": "scripts/link-dsh-closure.mjs",
+        "size": 2656,
+        "mode": 420
+      },
+      {
+        "path": "skills/talk-like-human.md",
+        "size": 3425,
+        "mode": 420
+      }
+    ],
+    "entryCount": 58,
+    "bundled": []
+  }
+]

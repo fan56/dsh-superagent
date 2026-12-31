@@ -1,19 +1,68 @@
-One entry for all your workspaces. A router turns what you type into tasks, Workers run them in parallel (with Orchestrator on by default), and every question a Worker asks is queued so nothing is lost.
+### [Give it a Star on GitHub](https://github.com/fan56/dsh-superagent/stargazers) · [Follow the author on Xiaohongshu](https://xhslink.cn/o/Qf1iWPJZiM)
+
+![SuperAgent feature preview](preview.svg)
+
+One dashboard for every workspace. Route requests with a read-only Router, run
+parallel Workers, and settle every question inside the Issue that asked it.
 
 ## Highlights
 
-- **One dashboard.** A SuperAgent page in the sidebar: requests flow in on the left, the router's hand-off in the middle, Workers and their sessions on the right.
-- **Attention-aware.** Workers decide technical details on their own. Only security and real requirement questions reach you, as a queue with a raised-hand marker on the session that is waiting.
-- **Clarifications stay inside the Issue.** An Issue is a durable LocalTrack carrier bound to its primary execution session and a clarification message stream; running/pending sessions show up in the Issue list and detail, and picking an option or replying sends the answer back to the waiting session.
-- **Orchestrator by default.** Workers use a planner → executor → review loop; pick the combination in Settings.
-- **Pick models from lists.** Router, Worker and Decision models are chosen from your live provider catalog, not typed by hand.
-- **Optional Decision layer, off by default.** A fast decision model can pre-screen requests and questions; when off, no decision calls are made.
-- **Built-in monitoring.** Redacted daily telemetry, a metrics tab and CSV / JSONL export help you tune how often you get interrupted.
-- **Compact sources page.** Segmented GitHub / GitLab switching with instance URL, masked token, scope & polling, Test connection and inline status/error feedback; GitHub issue polling works alongside existing GitLab repo monitors.
-- **Better composer.** Paste, drop or pick images with thumbnail preview/removal; type `/` to reference available skills as requirement text (multi-select chips). Skills and images travel with the request to the execution session, with an explicit instruction to load and follow the referenced skills instead of executing anything in the panel.
+- **Six tabs in one sidebar entry:** Overview, Sources, Triggers, Evaluation,
+  Execution and Settings.
+- **A read-only Router that dispatches without duplicating work.** Follow-ups
+  attach to the existing session, ambiguous matches ask you to pick, status
+  chat is answered directly, and only new tasks get a Worker.
+- **Workers run in parallel** with `dsh-orchestrator` on by default and an
+  isolated git worktree when the target is a repository.
+- **Questions are persisted before routing.** Security and approval questions
+  always go to a human; unanswered questions survive a restart and late
+  answers still reach the waiting session.
+- **Clarifications stay inside the Issue.** A local Track (`TRK-n` /
+  `TRACK.md`) binds the primary session and its clarification stream; reply
+  from the Issue composer.
+- **GitHub and GitLab sources** with masked tokens, polling, label / @mention
+  filters, connection testing and per-repo monitoring.
+- **Images and `/` skill references** in the composer, delivered with the
+  request to the execution session.
+- **Optional Decision layer, off by default**, strictly fail-open, plus redacted
+  daily telemetry and JSONL / CSV export.
 
-## Where things are
+## Demo
 
-- **Settings → Router & Execution:** concurrency, Router model, Orchestrator combination, Worker model.
-- **Settings → Questions & Attention:** how Worker questions are filtered, and the pre-screen timeout (seconds).
-- **Settings → Decision:** backend, model and timeout (seconds).
+![SuperAgent Overview with attention cards, live tasks, and the bottom composer](screenshots/overview.png)
+
+Overview: attention cards, live tasks, and the bottom composer.
+
+![SuperAgent Issue detail with worker sessions, clarification history and the composer dock](screenshots/issue-composer.png)
+
+Execution: sessions, proof verdict and clarifications inside one Issue.
+
+![SuperAgent Sources page with GitHub selected, masked token and repo monitors](screenshots/source-github.png)
+
+Sources: GitHub / GitLab segmented setup with masked tokens and repo monitors.
+
+## Install
+
+**Web**
+
+```bash
+dsh plugin --profile web add @aiwayds/dsh-superagent
+```
+
+**Desktop**
+
+```bash
+dsh plugin --profile desktop add @aiwayds/dsh-superagent
+```
+
+Restart the app after installing.
+
+## Where to start
+
+| Where | What to do |
+|---|---|
+| Overview | Click to expand the single-line bottom composer, then type a request; attach images or type `/` to reference a skill. |
+| Execution | Open a Track / Issue to follow sessions, proof and clarifications; reply from the Issue composer. |
+| Sources | Enable GitHub or GitLab, save a token, test the connection and toggle repos. |
+
+Full documentation: [Configuration and reference](https://github.com/fan56/dsh-superagent/blob/main/docs/configuration.md) · [README](https://github.com/fan56/dsh-superagent/blob/main/README.md) · [License](https://github.com/fan56/dsh-superagent/blob/main/LICENSE)

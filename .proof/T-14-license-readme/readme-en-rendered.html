@@ -1,0 +1,85 @@
+<div align="center" dir="auto">
+  <a target="_blank" rel="noopener noreferrer" href="icon.svg"><img src="icon.svg" width="72" height="72" alt="SuperAgent icon" style="max-width: 100%; height: auto; max-height: 72px;"></a>
+  <h1 align="center" dir="auto">@aiwayds/dsh-superagent</h1>
+  <p dir="auto">One dashboard for every workspace.<br>Route requests, run parallel Workers, and settle questions inside the Issue that asked them.</p>
+  <p dir="auto">
+    <a href="https://www.npmjs.com/package/@aiwayds/dsh-superagent" rel="nofollow"><img src="https://camo.githubusercontent.com/b513a3cb59324f45dee7ed05afb336534c542be34be5a7713ae4cf6afad25801/68747470733a2f2f696d672e736869656c64732e696f2f6e706d2f762f40616977617964732f6473682d73757065726167656e74" alt="npm version" data-canonical-src="https://img.shields.io/npm/v/@aiwayds/dsh-superagent" style="max-width: 100%;"></a>
+    <a target="_blank" rel="noopener noreferrer nofollow" href="https://camo.githubusercontent.com/3dac1da9572da4d38214ed34c2d6cd9162c8852ed8e40ccba67606c5f0454e7b/68747470733a2f2f696d672e736869656c64732e696f2f62616467652f6c6963656e73652d4170616368655f322e302d2d4e432d626c7565"><img src="https://camo.githubusercontent.com/3dac1da9572da4d38214ed34c2d6cd9162c8852ed8e40ccba67606c5f0454e7b/68747470733a2f2f696d672e736869656c64732e696f2f62616467652f6c6963656e73652d4170616368655f322e302d2d4e432d626c7565" alt="license" data-canonical-src="https://img.shields.io/badge/license-Apache_2.0--NC-blue" style="max-width: 100%;"></a>
+  </p>
+  <p dir="auto"><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a></p>
+</div>
+<div align="center" dir="auto">
+  <h3 dir="auto">Found it useful? <a href="https://github.com/fan56/dsh-superagent/stargazers">Give it a Star on GitHub</a>,<br>and follow the author on <a href="https://xhslink.cn/o/Qf1iWPJZiM" rel="nofollow">Xiaohongshu</a>.</h3>
+</div>
+<h2 dir="auto">Highlights</h2>
+<ul dir="auto">
+<li><strong>One sidebar entry, six tabs.</strong> SuperAgent opens a full dashboard — Overview, Sources, Triggers, Evaluation, Execution and Settings — instead of scattering work across separate chats.</li>
+<li><strong>A read-only Router that never duplicates work.</strong> A single Router session inspects, classifies and dispatches: follow-ups attach to the existing session, ambiguous matches ask you to pick, status chat is answered directly, and only genuinely new tasks get a Worker.</li>
+<li><strong>Parallel Workers, Orchestrator on by default.</strong> Workers run with <code class="notranslate">dsh-orchestrator</code> enabled and get an isolated git worktree when the target is a repo, so parallel tasks don't step on each other.</li>
+<li><strong>Questions are never lost.</strong> Every Worker <code class="notranslate">ask_user</code> is persisted before it reaches a queue; security and approval questions always go to a human. After a restart, unanswered questions are marked <code class="notranslate">continued</code> and a late answer still reaches the session.</li>
+<li><strong>Clarifications stay inside the Issue.</strong> Each local Track (<code class="notranslate">TRK-n</code> / <code class="notranslate">TRACK.md</code>) binds its primary execution session and clarification stream. Reply in the Issue composer — reply to session, smart dialog, report-only question, or direct dispatch.</li>
+<li><strong>GitHub and GitLab sources.</strong> Segmented provider setup for github.com / Enterprise and gitlab.com / self-hosted: masked tokens, polling, label / @mention filters, Test connection, and per-repo sub-monitoring. GitLab can also authenticate through the <code class="notranslate">glab</code> CLI.</li>
+<li><strong>Images and <code class="notranslate">/</code> skill references.</strong> Paste, drop or pick images with preview and removal; type <code class="notranslate">/</code> to reference environment skills as multi-select chips. References travel into Router / Worker prompts as "load and follow this skill" instructions.</li>
+<li><strong>Optional Decision layer, off by default.</strong> Point it at <code class="notranslate">opencode go</code>, <code class="notranslate">TypeSafe</code>, <code class="notranslate">openrouter</code> or a custom OpenAI-compatible endpoint; it fails open and never blocks a flow. Redacted daily telemetry, 7-day metrics and JSONL / CSV export round out the tooling.</li>
+</ul>
+<h2 dir="auto">Demo</h2>
+<p dir="auto"><a href="detail/screenshots/overview.png"><img src="detail/screenshots/overview.png" width="640" alt="SuperAgent Overview with attention cards, live tasks, and the bottom composer" style="max-width: 100%;"></a></p>
+<p dir="auto">Overview: attention cards, live tasks, and the bottom composer.</p>
+<p dir="auto"><a href="detail/screenshots/source-github.png"><img src="detail/screenshots/source-github.png" width="640" alt="SuperAgent Sources page with GitHub selected, masked token, polling settings and repo monitors" style="max-width: 100%;"></a></p>
+<p dir="auto">Sources: GitHub / GitLab segmented setup with masked tokens and repo monitors.</p>
+<p dir="auto"><a href="detail/screenshots/issue-composer.png"><img src="detail/screenshots/issue-composer.png" width="640" alt="SuperAgent Issue detail with worker sessions, clarification history and the composer dock" style="max-width: 100%;"></a></p>
+<p dir="auto">Execution: an Issue's sessions, proof and clarification history, with the composer dock.</p>
+<p dir="auto"><a href="detail/screenshots/decision-settings.png"><img src="detail/screenshots/decision-settings.png" width="640" alt="SuperAgent Decision and telemetry settings with the Decision layer switched off by default" style="max-width: 100%;"></a></p>
+<p dir="auto">Settings: Decision layer off by default; telemetry on.</p>
+<p dir="auto">Want to click around? Open the offline interactive mock at <a href="docs/superagent-preview.html">docs/superagent-preview.html</a>.</p>
+<h2 dir="auto">Install</h2>
+<p dir="auto"><strong>Web</strong></p>
+<div class="highlight highlight-source-shell" dir="auto"><pre class="notranslate">dsh plugin --profile web add @aiwayds/dsh-superagent</pre></div>
+<p dir="auto"><strong>Desktop</strong></p>
+<div class="highlight highlight-source-shell" dir="auto"><pre class="notranslate">dsh plugin --profile desktop add @aiwayds/dsh-superagent</pre></div>
+<p dir="auto">Restart the app after installing, then click <strong>SuperAgent</strong> in the sidebar. If the Desktop profile is managed by the app and the CLI refuses to install into it, use Desktop's Plugins page, or quit Desktop and re-run the command.</p>
+<h2 dir="auto">Turn it on</h2>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Where</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Overview</td>
+<td>Click the single-line bottom composer to expand it, then type a request. Pick a workspace, a multi-repo local Track, a new blank project, or a temporary sandbox; paste images or type <code class="notranslate">/</code> to reference a skill.</td>
+</tr>
+<tr>
+<td>Execution</td>
+<td>Open a Track / Issue to see its sessions, proof verdict and clarification history. The Issue composer replies to the bound session or dispatches a follow-up.</td>
+</tr>
+<tr>
+<td>Sources</td>
+<td>Enable GitHub or GitLab, save a token, test the connection and toggle repos. New issues / comments that match the label or @mention rules land in Triggers.</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<h2 dir="auto">More details</h2>
+<ul dir="auto">
+<li><a href="docs/configuration.md">Configuration and reference</a> (<a href="docs/configuration.zh-CN.md">简体中文</a>) — all 66 settings, state directory layout, routing rules, sources, Decision layer and notifications.</li>
+<li><a href="detail/DETAIL.md">Plugin page detail</a> (<a href="detail/DETAIL.zh-CN.md">简体中文</a>) — the compact in-app plugin description.</li>
+</ul>
+<h2 dir="auto">Development</h2>
+<div class="highlight highlight-source-shell" dir="auto"><pre class="notranslate">npm ci
+npm run check <span class="pl-k">&amp;&amp;</span> npm <span class="pl-c1">test</span>
+npm run smoke</pre></div>
+<h2 dir="auto">License</h2>
+<p dir="auto"><strong>Apache 2.0-NC License</strong> — SPDX <code class="notranslate">LicenseRef-Apache-2.0-NC</code>. This is a modified<br>
+derivative of Apache License 2.0 with <strong>Section 10 — No Claude Exclusion and<br>
+Reservation of Rights</strong>: no license or right of any kind is granted to Anthropic,<br>
+PBC, its affiliates, or Claude-family models / crawlers / tools to access, copy,<br>
+train on, evaluate or otherwise use the Work, including a no pass-through rule.<br>
+See <a href="LICENSE">LICENSE</a> for the full text (including the upstream<br>
+<code class="notranslate">try-works/apachenc</code> reference).</p>
+<div align="center" dir="auto">
+  <p dir="auto"><strong>If SuperAgent saves you time</strong></p>
+  <p dir="auto"><a href="https://github.com/fan56/dsh-superagent/stargazers">Star it on GitHub</a> · <a href="https://xhslink.cn/o/Qf1iWPJZiM" rel="nofollow">Follow the author on Xiaohongshu</a></p>
+  <p dir="auto"><sub>Apache 2.0-NC License · <a href="https://github.com/fan56/dsh-superagent">fan56/dsh-superagent</a></sub></p>
+</div>
