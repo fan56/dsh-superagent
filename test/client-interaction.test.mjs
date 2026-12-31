@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
@@ -788,5 +788,160 @@ test('runtime stamps confirmedAt on user confirmation without overwriting turn e
     assert.ok(finished.confirmedAt >= t0)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function findWorktreeInput(ui) {
+  return findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-input')[0]
+}
+
+function findSaveButton(ui) {
+  const bar = findAll(ui.tree, n => {
+    const cls = typeof n.className === 'string' ? n.className.split(/\s+/) : []
+    return cls.includes('sa-savebar')
+  })[0]
+  if (!bar) return undefined
+  return findAll(bar, n => n.type === 'button' && n.props && typeof n.props.onClick === 'function' && textOf(n).trim() === '保存')[0]
+}
+
+async function openWorktreeRootSettings(ui) {
+  const tab = findAll(ui.tree, n => n.props && n.props['data-tab'] === 'settings' && typeof n.props.onClick === 'function')[0]
+  assert.ok(tab, 'settings tab should exist')
+  await click(tab)
+  await ui.settle()
+  const sub = byText(ui.tree, 'sa-subtab', '执行与沙箱').find(n => n.props && typeof n.props.onClick === 'function')
+  assert.ok(sub, 'execution settings subtab should exist')
+  await click(sub)
+  await ui.settle()
+}
+
+test('worktreeRoot full-width tilde previews and cancel neither creates nor saves the directory', async () => {
+  const tempDir = mkdtempSync(path.join(tmpdir(), 'sa-ui-wt-cancel-'))
+  const fakeHome = path.join(tempDir, 'home')
+  mkdirSync(fakeHome, { recursive: true })
+  const prevHome = process.env.HOME
+  process.env.HOME = fakeHome
+  let ui
+  try {
+    assert.equal(homedir(), fakeHome)
+    const stateDir = path.join(tempDir, 'state')
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir })
+    ui = mountClient(runtime)
+    await ui.settle()
+    await openWorktreeRootSettings(ui)
+    const raw = '～/ui-wts/nested'
+    const expected = path.join(realpathSync(fakeHome), 'ui-wts', 'nested')
+    let input = findWorktreeInput(ui)
+    assert.ok(input)
+    input.props.onChange({ target: { value: raw } })
+    await ui.settle()
+    input = findWorktreeInput(ui)
+    await input.props.onBlur({ target: { value: raw } })
+    await ui.settle()
+    const resolved = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-resolved')[0]
+    assert.ok(resolved)
+    const resolvedText = textOf(resolved)
+    assert.ok(resolvedText.includes(expected))
+    assert.equal(resolvedText.includes('～/'), false)
+
+    const saveButton = findSaveButton(ui)
+    assert.ok(saveButton)
+    await click(saveButton)
+    await ui.settle()
+    assert.ok(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-confirm-modal')[0])
+    const confirmPath = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-confirm-path')[0]
+    assert.equal(textOf(confirmPath), expected)
+    assert.equal(existsSync(expected), false)
+    assert.equal(runtime.getSettings().worktreeRoot, '')
+    const settingsFile = path.join(stateDir, 'settings.json')
+    if (existsSync(settingsFile)) {
+      assert.equal(JSON.parse(readFileSync(settingsFile, 'utf8')).worktreeRoot ?? '', '')
+    }
+
+    const cancelButton = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-cancel')[0]
+    assert.ok(cancelButton)
+    await click(cancelButton)
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-confirm-modal').length, 0)
+    assert.equal(existsSync(expected), false)
+    assert.equal(findWorktreeInput(ui).props.value, runtime.getSettings().worktreeRoot)
+    assert.equal(findSaveButton(ui), undefined)
+  } finally {
+    if (ui) ui.unmount()
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('worktreeRoot half-width tilde creates on confirm and file target shows a persistent error without saving', async () => {
+  const tempDir = mkdtempSync(path.join(tmpdir(), 'sa-ui-wt-create-'))
+  const fakeHome = path.join(tempDir, 'home')
+  mkdirSync(fakeHome, { recursive: true })
+  const prevHome = process.env.HOME
+  process.env.HOME = fakeHome
+  let ui
+  try {
+    assert.equal(homedir(), fakeHome)
+    const stateDir = path.join(tempDir, 'state')
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir })
+    ui = mountClient(runtime)
+    await ui.settle()
+    await openWorktreeRootSettings(ui)
+    const raw = '~/ui-wts/nested'
+    const expected = path.join(realpathSync(fakeHome), 'ui-wts', 'nested')
+    let input = findWorktreeInput(ui)
+    assert.ok(input)
+    input.props.onChange({ target: { value: raw } })
+    await ui.settle()
+    const saveButton = findSaveButton(ui)
+    assert.ok(saveButton)
+    await click(saveButton)
+    await ui.settle()
+    const confirmPath = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-confirm-path')[0]
+    assert.ok(confirmPath)
+    assert.equal(textOf(confirmPath), expected)
+    assert.equal(existsSync(expected), false)
+
+    const createButton = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-create')[0]
+    assert.ok(createButton)
+    await click(createButton)
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-confirm-modal').length, 0)
+    assert.equal(existsSync(expected), true)
+    const settingsFile = path.join(stateDir, 'settings.json')
+    assert.equal(runtime.getSettings().worktreeRoot, expected)
+    assert.equal(JSON.parse(readFileSync(settingsFile, 'utf8')).worktreeRoot, expected)
+    input = findWorktreeInput(ui)
+    assert.equal(input.props.value, expected)
+    const active = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-active')[0]
+    assert.ok(textOf(active).includes(expected))
+    assert.equal(findSaveButton(ui), undefined)
+
+    const blockedFile = path.join(fakeHome, 'not-a-dir')
+    writeFileSync(blockedFile, 'x', 'utf8')
+    const blockedRaw = '～/not-a-dir'
+    const blockedExpected = realpathSync(blockedFile)
+    input = findWorktreeInput(ui)
+    input.props.onChange({ target: { value: blockedRaw } })
+    await ui.settle()
+    const saveButton2 = findSaveButton(ui)
+    assert.ok(saveButton2)
+    await click(saveButton2)
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-confirm-modal').length, 0)
+    const errorNode = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-error')[0]
+    assert.ok(errorNode)
+    const errorText = textOf(errorNode)
+    assert.ok(errorText.includes(blockedExpected))
+    assert.match(errorText, /不是目录|文件/)
+    assert.equal(runtime.getSettings().worktreeRoot, expected)
+    assert.equal(JSON.parse(readFileSync(settingsFile, 'utf8')).worktreeRoot, expected)
+    assert.equal(findWorktreeInput(ui).props.value, blockedRaw)
+  } finally {
+    if (ui) ui.unmount()
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    rmSync(tempDir, { recursive: true, force: true })
   }
 })

@@ -91,9 +91,32 @@ export function normalizeOrchestratorCombo(raw?: string): string {
 }
 
 export function expandHome(input: string): string {
-  if (input === '~') return homedir()
-  if (input.startsWith('~/')) return path.join(homedir(), input.slice(2))
+  if (input === '~' || input === '～') return homedir()
+  if (input.startsWith('~/') || input.startsWith('～/') || input.startsWith('~\\') || input.startsWith('～\\')) {
+    return path.join(homedir(), input.slice(2))
+  }
   return input
+}
+
+/** Normalize a configured worktree root without touching the filesystem. */
+export function resolveWorktreeRoot(raw: string): string {
+  let trimmed = String(raw ?? '').trim()
+  if (!trimmed) return ''
+  if (trimmed.length >= 2 && (
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+    || (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  )) {
+    trimmed = trimmed.slice(1, -1).trim()
+  }
+  if (!trimmed) return ''
+  if (trimmed.includes('\0')) {
+    throw new Error('路径不能包含空字符')
+  }
+  const expanded = expandHome(trimmed)
+  if (expanded.startsWith('~') || expanded.startsWith('～')) {
+    throw new Error(`不支持的目录写法「${raw}」：不支持 ~用户名 形式，请使用 ~/... 或绝对路径`)
+  }
+  return path.resolve(expanded)
 }
 
 export const DEFAULT_SETTINGS: SuperAgentSettings = {
@@ -239,7 +262,11 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.gitlabPollIntervalSec = Math.max(10, Math.min(600, Math.floor(merged.gitlabPollIntervalSec || 30)))
   merged.scratchRetentionDays = Math.max(1, Math.min(90, Math.floor(merged.scratchRetentionDays || 7)))
   const rawWtRoot = String(merged.worktreeRoot ?? '').trim()
-  merged.worktreeRoot = rawWtRoot ? path.resolve(expandHome(rawWtRoot)) : ''
+  merged.worktreeRoot = rawWtRoot
+    ? (() => {
+      try { return resolveWorktreeRoot(rawWtRoot) } catch { return '' }
+    })()
+    : ''
   merged.worktreeRetentionDays = Math.max(1, Math.min(365, Math.floor(merged.worktreeRetentionDays || 14)))
   merged.worktreeMaxCount = Math.max(1, Math.min(2000, Math.floor(merged.worktreeMaxCount || 200)))
   merged.newProjectRoot = path.resolve(expandHome(merged.newProjectRoot || DEFAULT_NEW_PROJECT_ROOT))
