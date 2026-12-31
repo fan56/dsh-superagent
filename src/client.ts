@@ -43,6 +43,19 @@ void (function dshSuperAgentClient() {
     }
   }
 
+  const isDomNodeInside = (root: any, node: any): boolean => {
+    if (!root || !node) return false
+    if (typeof root.contains === 'function') {
+      try { if (root.contains(node)) return true } catch { /* ignore */ }
+    }
+    let cur = node
+    while (cur) {
+      if (cur === root) return true
+      cur = cur.parentNode ?? cur.parent ?? null
+    }
+    return false
+  }
+
   const DECISION_PROVIDER_OPTIONS = [
     {
       id: 'opencode-go',
@@ -424,6 +437,7 @@ void (function dshSuperAgentClient() {
       background: var(--sa-cmp-new-bg); border: 1px solid var(--sa-cmp-new-border);
       border-radius: 16px; padding: 12px 14px 10px; display: flex; flex-direction: column; gap: 8px;
       box-shadow: var(--sa-shadow-pop); position: relative;
+      transition: padding 0.16s ease, border-radius 0.16s ease, box-shadow 0.16s ease;
     }
     .sa-composer-card.tone-purple { background: var(--sa-cmp-purple-bg); border-color: var(--sa-cmp-purple-border); }
     .sa-composer-card.tone-teal { background: var(--sa-cmp-teal-bg); border-color: var(--sa-cmp-teal-border); }
@@ -446,6 +460,25 @@ void (function dshSuperAgentClient() {
       background: var(--sa-accent); color: var(--sa-accent-fg); font-size: 12px; font-weight: 600; cursor: pointer;
     }
     .sa-send-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .sa-composer-card.is-collapsed { padding: 7px 12px; border-radius: 14px; gap: 0; }
+    .sa-composer-input-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .sa-composer-input-line .sa-composer-textarea { flex: 1; min-width: 0; }
+    .sa-composer-card.is-collapsed .sa-composer-textarea {
+      height: 24px; min-height: 24px; max-height: 24px; line-height: 20px; padding: 2px 0;
+      white-space: nowrap; overflow: hidden;
+    }
+    .sa-composer-card.is-collapsed .sa-composer-skills,
+    .sa-composer-card.is-collapsed .sa-composer-attachments { padding-top: 6px; }
+    .sa-composer-toggle {
+      flex-shrink: 0; height: 24px; padding: 0 9px; border-radius: 999px;
+      border: 1px solid var(--sa-border); background: var(--sa-surface); color: var(--sa-muted);
+      font-family: inherit; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .sa-composer-toggle:hover { background: var(--sa-surface-hover); color: var(--sa-fg); }
+    .sa-composer-draft-tag { flex-shrink: 0; }
+    @keyframes saComposerReveal { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+    .sa-composer-card.is-expanded .sa-composer-top,
+    .sa-composer-card.is-expanded .sa-composer-foot { animation: saComposerReveal 0.16s ease-out; }
 
     /* Pills & upward popovers inside composer */
     .sa-pop-anchor { position: relative; }
@@ -806,7 +839,8 @@ void (function dshSuperAgentClient() {
       .sa-orbit-canvas { margin: 0 auto; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .sa-live-beacon::after, .sa-mini-pip, .sa-orbit-core-glow, .sa-roster-row, .sa-serene-ring::after, .sa-issue-progress-bar, .sa-spin-dot {
+      .sa-live-beacon::after, .sa-mini-pip, .sa-orbit-core-glow, .sa-roster-row, .sa-serene-ring::after, .sa-issue-progress-bar, .sa-spin-dot,
+      .sa-composer-card, .sa-composer-card .sa-composer-top, .sa-composer-card .sa-composer-foot {
         animation: none !important; transition: none !important;
       }
     }
@@ -2634,6 +2668,7 @@ void (function dshSuperAgentClient() {
 
         // Composer state
         const [composerText, setComposerText] = useState('')
+        const [composerExpanded, setComposerExpanded] = useState(false)
         const [targetMode, setTargetMode] = useState('auto') // auto | new-project | scratch | gl:<repo> | local:<path>
         const [selectedRepos, setSelectedRepos] = useState([] as string[])
         const [issuePolicy, setIssuePolicy] = useState('auto')
@@ -2745,6 +2780,7 @@ void (function dshSuperAgentClient() {
 
         const rootRef = useRef(null as any)
         const textareaRef = useRef(null as any)
+        const composerCardRef = useRef(null as any)
         const imageFileInputRef = useRef(null as any)
         const skillCatalogAtRef = useRef(0)
         const slashTriggerRef = useRef(null as { start: number; end: number; query: string } | null)
@@ -2864,6 +2900,57 @@ void (function dshSuperAgentClient() {
             if (localTimerRef.current) clearTimeout(localTimerRef.current)
           }
         }, [refresh])
+
+        const hasComposerDraft = Boolean(composerText.trim() || composerImages.length > 0)
+        const collapseComposer = () => {
+          setRepoPickerOpen(false)
+          setModelPicker('')
+          setSkillPickerOpen(false)
+          setComposerExpanded(false)
+          // Blur composer focus so mini-React harness captureFocus() cannot re-focus and re-expand
+          try { textareaRef.current?.blur?.() } catch { /* ignore */ }
+          const doc = (globalThis as any).document
+          const active = doc?.activeElement
+          if (active && typeof active.blur === 'function' && isDomNodeInside(composerCardRef.current, active)) {
+            try { active.blur() } catch { /* ignore */ }
+          }
+        }
+
+        useEffect(() => {
+          if (dockedKey) setComposerExpanded(true)
+        }, [dockedKey])
+
+        useEffect(() => {
+          if (tab !== 'overview') {
+            setComposerExpanded(false)
+            setRepoPickerOpen(false)
+            setModelPicker('')
+            setSkillPickerOpen(false)
+          }
+        }, [tab])
+
+        useEffect(() => {
+          const doc = (globalThis as any).document
+          if (!doc || typeof doc.addEventListener !== 'function') return
+          const onPointerDown = (e: any) => {
+            const card = composerCardRef.current
+            if (!card || isDomNodeInside(card, e?.target)) return
+            if (!composerExpanded && !repoPickerOpen && !modelPicker && !skillPickerOpen) return
+            collapseComposer()
+          }
+          const onFocusIn = (e: any) => {
+            const card = composerCardRef.current
+            if (!card || isDomNodeInside(card, e?.target)) return
+            if (repoPickerOpen || modelPicker || skillPickerOpen) return
+            if (!hasComposerDraft) setComposerExpanded(false)
+          }
+          doc.addEventListener('pointerdown', onPointerDown)
+          doc.addEventListener('focusin', onFocusIn)
+          return () => {
+            doc.removeEventListener?.('pointerdown', onPointerDown)
+            doc.removeEventListener?.('focusin', onFocusIn)
+          }
+        }, [composerExpanded, hasComposerDraft, repoPickerOpen, modelPicker, skillPickerOpen])
 
         useEffect(() => {
           if (tab !== 'overview') return
@@ -3623,6 +3710,7 @@ void (function dshSuperAgentClient() {
               showToast('当前回复模式暂不支持图片附件')
               return
             }
+            setComposerExpanded(true)
             const room = PROMPT_IMAGE_MAX_COUNT - composerImages.length
             if (room <= 0) {
               showToast(`最多添加 ${PROMPT_IMAGE_MAX_COUNT} 张图片`)
@@ -3673,8 +3761,24 @@ void (function dshSuperAgentClient() {
 
           return h('div', { className: 'sa-composer-dock' },
             h('div', {
-              className: `sa-composer-card ${cardTone}${composerDragOver ? ' drag-over' : ''}`,
+              ref: composerCardRef,
+              className: ['sa-composer-card', cardTone, composerExpanded ? 'is-expanded' : 'is-collapsed', composerDragOver ? 'drag-over' : ''].filter(Boolean).join(' '),
               'data-testid': 'composer-card',
+              'data-state': composerExpanded ? 'expanded' : 'collapsed',
+              'data-expanded': composerExpanded ? 'true' : 'false',
+              onKeyDown: (e: any) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault?.()
+                  e.stopPropagation?.()
+                  collapseComposer()
+                }
+              },
+              onClick: () => {
+                if (!composerExpanded) {
+                  setComposerExpanded(true)
+                  try { textareaRef.current?.focus?.() } catch { /* ignore */ }
+                }
+              },
               onDragOver: (e: any) => {
                 const types = Array.from(e.dataTransfer?.types ?? []) as string[]
                 const hasFiles = types.includes('Files') || (e.dataTransfer?.files && e.dataTransfer.files.length > 0)
@@ -3684,6 +3788,7 @@ void (function dshSuperAgentClient() {
                   try { e.dataTransfer.dropEffect = 'copy' } catch { /* ignore */ }
                 }
                 if (!composerDragOver) setComposerDragOver(true)
+                if (!composerExpanded) setComposerExpanded(true)
               },
               onDragLeave: (e: any) => {
                 const related = e.relatedTarget
@@ -3800,7 +3905,7 @@ void (function dshSuperAgentClient() {
                   )
                 })() : null,
                 dockedSession?.error ? h('div', { className: 'sa-row-desc', style: { color: 'var(--sa-err-fg)' } }, dockedSession.error) : null,
-              ) : h('div', { className: 'sa-composer-top' },
+              ) : (composerExpanded ? h('div', { className: 'sa-composer-top' },
                 h('div', { className: 'sa-composer-controls' },
                   h('div', { className: 'sa-pop-anchor' },
                     h('button', {
@@ -3909,7 +4014,7 @@ void (function dshSuperAgentClient() {
                   }) : null,
                 ),
                 selectedRepos.length >= 2 ? h('span', { className: 'sa-tag purple' }, '跨仓走本地 Track（零外部 Epic）') : null,
-              ),
+              ) : null),
               h('div', { style: { position: 'relative' } },
                 skillPickerOpen ? h('div', { className: 'sa-skill-menu', role: 'listbox', 'data-testid': 'skill-picker' },
                   h('div', { className: 'sa-skill-note' },
@@ -3937,25 +4042,46 @@ void (function dshSuperAgentClient() {
                       h('span', { className: 'sa-skill-opt-desc' }, s.description || ''),
                     )),
                 ) : null,
+                h('div', { className: 'sa-composer-input-line' },
                 h('textarea', {
                   ref: textareaRef,
                   className: 'sa-composer-textarea',
                   'data-testid': 'composer-textarea',
-                  rows: 2,
+                  rows: composerExpanded ? 2 : 1,
                   value: composerText,
-                  placeholder: dockedQuestion ? '输入答复，Enter 提交并恢复执行…'
-                    : (dockedReq ? '可选补充说明；已点选仓库后点击「确认仓库」或按 Enter 确认…'
-                      : (dockedSession ? `补充说明给 ${dockedSession.ticketKey}…`
-                        : (targetMode === 'new-project' ? '描述全新项目需求（将自动 mkdir + git init 并创建本地 Track）…'
-                          : (targetMode === 'scratch' ? '描述调研/脚本/文档任务（隔离沙箱执行，不建仓）…'
-                            : '输入需求（可粘贴/拖入图片，输入 / 引用 skill，可自然语言提及仓库或 #T-n 直达；Enter 提交，Shift+Enter 换行）…')))),
+                  placeholder: composerExpanded
+                    ? (dockedQuestion ? '输入答复，Enter 提交并恢复执行…'
+                      : (dockedReq ? '可选补充说明；已点选仓库后点击「确认仓库」或按 Enter 确认…'
+                        : (dockedSession ? `补充说明给 ${dockedSession.ticketKey}…`
+                          : (targetMode === 'new-project' ? '描述全新项目需求（将自动 mkdir + git init 并创建本地 Track）…'
+                            : (targetMode === 'scratch' ? '描述调研/脚本/文档任务（隔离沙箱执行，不建仓）…'
+                              : '输入需求（可粘贴/拖入图片，输入 / 引用 skill，可自然语言提及仓库或 #T-n 直达；Enter 提交，Shift+Enter 换行）…')))))
+                    : '输入需求（点击展开，支持 / skill 与图片，Enter 提交）…',
                   onChange: (e: any) => {
                     const next = e.target.value
                     setComposerText(next)
+                    setComposerExpanded(true)
                     syncSlash(next, typeof e.target.selectionStart === 'number' ? e.target.selectionStart : next.length)
                   },
                   onClick: (e: any) => {
+                    setComposerExpanded(true)
                     syncSlash(String(e.target.value ?? composerText), typeof e.target.selectionStart === 'number' ? e.target.selectionStart : composerText.length)
+                  },
+                  onFocus: () => { setComposerExpanded(true) },
+                  onBlur: (e: any) => {
+                    const next = e?.relatedTarget ?? null
+                    if (next && isDomNodeInside(composerCardRef.current, next)) return
+                    if (repoPickerOpen || modelPicker || skillPickerOpen) return
+                    if (hasComposerDraft) return
+                    // Defer so a full-DOM re-render that restores focus inside the card
+                    // (mini-React harness) does not look like a real blur.
+                    Promise.resolve().then(() => {
+                      const active = (globalThis as any).document?.activeElement
+                      if (active && isDomNodeInside(composerCardRef.current, active)) return
+                      if (repoPickerOpen || modelPicker || skillPickerOpen) return
+                      if (hasComposerDraft) return
+                      setComposerExpanded(false)
+                    })
                   },
                   onPaste: (e: any) => {
                     const files = collectClipboardImageFiles(e.clipboardData)
@@ -3998,6 +4124,22 @@ void (function dshSuperAgentClient() {
                     }
                   },
                 }),
+                !composerExpanded && hasComposerDraft ? h('span', { className: 'sa-tag accent sa-composer-draft-tag', 'data-testid': 'composer-draft-tag' }, '草稿') : null,
+                h('button', {
+                  type: 'button', className: 'sa-composer-toggle', 'data-testid': 'composer-toggle',
+                  'aria-expanded': composerExpanded ? 'true' : 'false',
+                  'aria-label': composerExpanded ? '收起输入框' : '展开输入框',
+                  title: composerExpanded ? '收起输入框（Esc）' : '展开输入框',
+                  onClick: (e: any) => {
+                    e.stopPropagation?.()
+                    if (composerExpanded) collapseComposer()
+                    else {
+                      setComposerExpanded(true)
+                      try { textareaRef.current?.focus?.() } catch { /* ignore */ }
+                    }
+                  },
+                }, composerExpanded ? '收起' : '展开'),
+                ),
               ),
               composerSkills.length > 0 ? h('div', { className: 'sa-composer-skills', 'data-testid': 'composer-skills' },
                 ...composerSkills.map((name: string) => h('span', { key: name, className: 'sa-skill-chip', 'data-testid': 'composer-skill-chip', 'data-skill': name },
@@ -4024,7 +4166,7 @@ void (function dshSuperAgentClient() {
                 )),
               ) : null,
               composerDragOver ? h('div', { className: 'sa-composer-drop-hint' }, '松开以添加图片') : null,
-              h('div', { className: 'sa-composer-foot' },
+              composerExpanded ? h('div', { className: 'sa-composer-foot' },
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
                   h('div', { className: 'sa-pop-anchor' },
                     h('button', {
@@ -4083,7 +4225,7 @@ void (function dshSuperAgentClient() {
                     onClick: () => void handleComposerSubmit(),
                   }, dockedQuestion ? '提交答复并继续' : (dockedSession ? '发送给 Worker' : (dockedReq ? '确认仓库' : (submittingDemand ? '识别/提交中…' : '投入执行')))),
                 ),
-              ),
+              ) : null,
             ),
           )
         }

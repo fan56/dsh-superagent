@@ -286,6 +286,23 @@ function mountClient(runtime, options = {}) {
     }
   }
 
+  const docListeners = new Map()
+  const fakeDocument = {
+    activeElement: null,
+    getElementById: () => null,
+    createElement: () => ({ textContent: '', style: {} }),
+    head: { appendChild() {} },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set())
+      docListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn) },
+    dispatch(type, event = {}) {
+      for (const fn of Array.from(docListeners.get(type) ?? [])) fn({ type, ...event })
+    },
+    listenerCount(type) { return docListeners.get(type)?.size ?? 0 },
+  }
+
   const sandbox = {
     console,
     globalThis: null,
@@ -295,6 +312,7 @@ function mountClient(runtime, options = {}) {
     setInterval: () => 0,
     clearInterval: () => {},
     localStorage: storage,
+    document: fakeDocument,
     performance,
     ResizeObserver: class {
       constructor(cb) { this.cb = cb }
@@ -374,6 +392,7 @@ function mountClient(runtime, options = {}) {
   const api = {
     get tree() { return state.tree },
     storage,
+    document: fakeDocument,
     connection,
     react,
     renderTree,
@@ -451,6 +470,10 @@ test('repo picker sorts by stable usage + recency with explicit hover highlight 
         },
       },
     })
+    await ui.settle()
+    // Composer is collapsed by default now; focus the textarea to expand full controls.
+    const composerTa = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-textarea')[0]
+    composerTa.props.onFocus({ relatedTarget: null })
     await ui.settle()
     // Open repo picker from the composer pill.
     const repoPill = byText(ui.tree, 'sa-cmp-pill', '自动识别仓库').find(n => typeof n.props.onClick === 'function')
@@ -1172,6 +1195,10 @@ test('composer accepts chosen, dropped and pasted images with thumbnail preview,
     const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, defaultWorktreeIsolation: false })
     ui = mountClient(runtime)
     await ui.settle()
+    // Composer is collapsed by default now; focus the textarea to expand image controls.
+    const composerTa = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-textarea')[0]
+    composerTa.props.onFocus({ relatedTarget: null })
+    await ui.settle()
 
     const makePng = (name) => ({
       name,
@@ -1235,6 +1262,235 @@ test('composer accepts chosen, dropped and pasted images with thumbnail preview,
     assert.equal(card.attachments.length, 2)
     assert.deepEqual(card.attachments.map(a => a.name), ['dropped.png', 'pasted.png'])
     assert.equal(sendBtn ? findAll(ui.tree, n => n.className && n.className.split(/\s+/).includes('sa-composer-attachment')).length : -1, 0)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('composer compact: collapsed by default, click/focus/toggle expand full controls', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-compact-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir })
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    const card = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-card')[0]
+    const textarea = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-textarea')[0]
+    const toggle = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-toggle')[0]
+
+    // Collapsed by default: no top filter row, no footer, single-line textarea.
+    assert.equal(card().props['data-state'], 'collapsed')
+    assert.equal(card().props['data-expanded'], 'false')
+    assert.ok(card().className.includes('is-collapsed'))
+    assert.equal(findAll(ui.tree, n => n.props && String(n.props.className || '').includes('sa-composer-top')).length, 0)
+    assert.equal(findAll(ui.tree, n => n.props && String(n.props.className || '').includes('sa-composer-foot')).length, 0)
+    assert.equal(textarea().props.rows, 1)
+    assert.ok(String(textarea().props.placeholder).includes('输入需求'))
+    const source = CLIENT_SOURCE()
+    assert.ok(source.includes('.sa-composer-card.is-collapsed'))
+    assert.ok(source.includes('.sa-composer-input-line'))
+    assert.ok(source.includes('saComposerReveal'))
+    assert.ok(source.includes('prefers-reduced-motion'))
+
+    // Click the card to expand: all original controls are rendered.
+    await click(card())
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'expanded')
+    assert.equal(card().props['data-expanded'], 'true')
+    assert.equal(textarea().props.rows, 2)
+    const top = findAll(ui.tree, n => n.props && String(n.props.className || '').includes('sa-composer-top'))[0]
+    assert.ok(top)
+    assert.ok(textOf(top).includes('自动识别仓库'))
+    assert.ok(findAll(top, n => n.type === 'option' && textOf(n).includes('本地 Track / 自动对接 Issue')).length >= 1)
+    const foot = findAll(ui.tree, n => n.props && String(n.props.className || '').includes('sa-composer-foot'))[0]
+    assert.ok(foot)
+    assert.ok(textOf(foot).includes('Router'))
+    assert.ok(textOf(foot).includes('Worker'))
+    assert.ok(textOf(foot).includes('投入执行'))
+    assert.ok(findAll(foot, n => n.props && n.props['data-testid'] === 'composer-add-image').length === 1)
+    assert.ok(findAll(foot, n => n.type === 'input' && n.props && n.props['data-testid'] === 'composer-image-file-input').length === 1)
+
+    // Toggle button collapses and expands without triggering card onClick.
+    await click(toggle())
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'collapsed')
+    assert.equal(toggle().props['aria-expanded'], 'false')
+    assert.equal(textOf(toggle()), '展开')
+    await click(toggle())
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'expanded')
+    assert.equal(toggle().props['aria-expanded'], 'true')
+    assert.equal(textOf(toggle()), '收起')
+
+    // Blurring an empty composer collapses; focusing expands.
+    textarea().props.onBlur({ relatedTarget: null })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'collapsed')
+    textarea().props.onFocus({ relatedTarget: null })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'expanded')
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('composer compact: open menus keep card expanded and Escape collapses them', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-compact-menus-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir })
+    seedStore(runtime, dir, { repos: ['a/repo'] })
+    ui = mountClient(runtime)
+    await ui.settle()
+    const card = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-card')[0]
+    const textarea = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-textarea')[0]
+
+    textarea().props.onFocus({ relatedTarget: null })
+    await ui.settle()
+
+    // Router model picker open: blur with relatedTarget null must not collapse.
+    const routerPill = byText(ui.tree, 'sa-cmp-pill', 'Router').find(n => typeof n.props.onClick === 'function')
+    await click(routerPill)
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && String(n.props.className || '').includes('sa-cmp-menu')).length >= 1, true)
+    textarea().props.onBlur({ relatedTarget: null })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'expanded')
+
+    // Repo picker open: clicking an option keeps menu/card expanded; pointerdown inside does not collapse.
+    const repoPill = byText(ui.tree, 'sa-cmp-pill', '自动识别仓库').find(n => typeof n.props.onClick === 'function')
+    await click(repoPill)
+    await ui.settle()
+    const option = findAll(ui.tree, n => n.props && n.props['data-repo'] === 'a/repo')[0]
+    assert.ok(option)
+    await click(option)
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'expanded')
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-repo'] === 'a/repo').length, 1)
+    ui.document.dispatch('pointerdown', { target: findAll(ui.tree, n => n.props && n.props['data-repo'] === 'a/repo')[0] })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'expanded')
+
+    // Escape on the card closes menus and collapses.
+    card().props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'collapsed')
+    assert.equal(findAll(ui.tree, n => n.props && String(n.props.className || '').includes('sa-cmp-menu')).length, 0)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('composer compact: blur, Escape and outside pointer collapse while preserving draft', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-compact-draft-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir })
+    ui = mountClient(runtime)
+    await ui.settle()
+    const card = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-card')[0]
+    const textarea = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-textarea')[0]
+    const draftTag = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-draft-tag')[0]
+
+    // Empty composer: focus expands, blur to outside collapses.
+    textarea().props.onFocus({ relatedTarget: null })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'expanded')
+    textarea().props.onBlur({ relatedTarget: ui.tree })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'collapsed')
+
+    // With draft: blur keeps expanded, Escape collapses without losing draft.
+    textarea().props.onFocus({ relatedTarget: null })
+    await ui.settle()
+    const draft = 'T-13 草稿保留测试'
+    textarea().props.onChange({ target: { value: draft, selectionStart: draft.length } })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'expanded')
+    textarea().props.onBlur({ relatedTarget: ui.tree })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'expanded')
+    card().props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'collapsed')
+    assert.equal(textarea().props.value, draft)
+    assert.ok(draftTag())
+    assert.equal(textOf(draftTag()), '草稿')
+
+    // Refocus restores full edit with draft intact; re-Escape then outside pointerdown collapses again.
+    textarea().props.onFocus({ relatedTarget: null })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'expanded')
+    assert.equal(textarea().props.value, draft)
+    ui.document.dispatch('pointerdown', { target: textarea() })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'expanded')
+    ui.document.dispatch('pointerdown', { target: ui.tree })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'collapsed')
+    assert.equal(textarea().props.value, draft)
+    assert.ok(draftTag())
+
+    // Unmount removes document listeners.
+    ui.unmount()
+    assert.equal(ui.document.listenerCount('pointerdown'), 0)
+    assert.equal(ui.document.listenerCount('focusin'), 0)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('composer compact: skill Escape closes only picker, Enter submits, Shift+Enter does not, drag expands', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-compact-keys-'))
+  let ui
+  try {
+    const host = createFakeRuntimeHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, defaultWorktreeIsolation: false })
+    runtime.listSkills = async () => ({
+      skills: [{ name: 'tdd', description: '测试驱动开发' }],
+    })
+    ui = mountClient(runtime)
+    await ui.settle()
+    const card = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-card')[0]
+    const textarea = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-textarea')[0]
+
+    textarea().props.onChange({ target: { value: '/t', selectionStart: 2 } })
+    await ui.settle()
+    assert.ok(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-picker').length >= 1)
+    assert.equal(card().props['data-state'], 'expanded')
+
+    textarea().props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-picker').length, 0)
+    assert.equal(card().props['data-state'], 'expanded')
+
+    textarea().props.onChange({ target: { value: '换行测试', selectionStart: 4 } })
+    await ui.settle()
+    let prevented = false
+    textarea().props.onKeyDown({ key: 'Enter', shiftKey: true, preventDefault() { prevented = true } })
+    await ui.settle()
+    assert.equal(prevented, false)
+    assert.equal(runtime.store.data.requests.length, 0)
+    assert.equal(textarea().props.value, '换行测试')
+
+    textarea().props.onKeyDown({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: false }, preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(runtime.store.data.requests.length, 1)
+    assert.equal(runtime.store.data.requests[0].text, '换行测试')
+
+    // Collapse, then drag-over expands the card.
+    card().props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'collapsed')
+    card().props.onDragOver({ preventDefault() {}, dataTransfer: { types: ['Files'], files: [{}] } })
+    await ui.settle()
+    assert.equal(card().props['data-state'], 'expanded')
+    assert.ok(card().className.includes('drag-over'))
   } finally {
     ui?.unmount()
     rmSync(dir, { recursive: true, force: true })

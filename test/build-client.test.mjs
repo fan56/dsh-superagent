@@ -252,4 +252,8 @@ test('lib/client.js loads as classic script and registers sidebar + main slots',
   assert.equal(code.includes('composer-add-image'), true)
   assert.equal(code.includes('composer-image-file-input'), true)
   assert.equal(code.includes('松开以添加图片'), true)
+  assert.equal(code.includes('composerExpanded'), true)
+  assert.equal(code.includes('composer-toggle'), true)
+  assert.equal(code.includes('sa-composer-input-line'), true)
+  assert.equal(code.includes('saComposerReveal'), true)
 })
