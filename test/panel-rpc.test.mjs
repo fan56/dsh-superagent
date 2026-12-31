@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SuperAgentRuntime, dispatchRpc } from '../lib/index.js'
@@ -295,6 +295,7 @@ test('settings persist to settings.json and override Cordis schema defaults on r
       workerEffort: 'high',
       maxConcurrentWorkers: 6,
       worktreeRoot: path.join(dir, 'wts'),
+      createWorktreeRoot: true,
       gitlabHost: 'https://gitlab.corp.internal',
       telemetryRetentionDays: 45,
     })
@@ -332,7 +333,7 @@ test('settings persist to settings.json and override Cordis schema defaults on r
     assert.equal(s2.workerModel, 'claude-sonnet-4')
     assert.equal(s2.workerEffort, 'high')
     assert.equal(s2.maxConcurrentWorkers, 6)
-    assert.equal(s2.worktreeRoot, path.resolve(path.join(dir, 'wts')))
+    assert.equal(s2.worktreeRoot, realpathSync(path.join(dir, 'wts')))
     assert.equal(s2.gitlabHost, 'https://gitlab.corp.internal')
     assert.equal(s2.telemetryRetentionDays, 45)
 

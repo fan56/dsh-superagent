@@ -177,6 +177,8 @@ test('lib/client.js loads as classic script and registers sidebar + main slots',
   assert.equal(code.includes('ORBIT_MAX_ISSUES'), true)
   assert.equal(code.includes('ORBIT_FLAT_TASK_LIMIT'), true)
   assert.equal(code.includes('worktreeRoot'), true)
+  assert.equal(code.includes('worktree/validate'), true)
+  assert.equal(code.includes('requiresWorktreeRootConfirmation'), true)
   assert.equal(code.includes('worktreeRetentionDays'), true)
   assert.equal(code.includes('worktreeMaxCount'), true)
   assert.equal(code.includes('worktree/gc'), true)

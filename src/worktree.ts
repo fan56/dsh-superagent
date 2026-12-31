@@ -11,10 +11,10 @@
 
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { expandHome } from './config.ts'
+import { resolveWorktreeRoot } from './config.ts'
 import type { ManagedSession, TrackedWorktreeRecord, WorktreeInfo } from './types.ts'
 
 const execFileAsync = promisify(execFile)
@@ -78,6 +78,145 @@ function pruneEmptyDir(dir: string): void {
   }
 }
 
+export interface WorktreeRootCheck {
+  ok: boolean
+  path: string
+  exists: boolean
+  needsCreate: boolean
+  error?: string
+}
+
+/** Resolve the deepest existing ancestor to its real path so missing dirs preview canonically. */
+function canonicalTargetPath(absPath: string): string {
+  let cursor = path.resolve(absPath)
+  const parts: string[] = []
+  while (!existsSync(cursor)) {
+    const parent = path.dirname(cursor)
+    if (parent === cursor) break
+    parts.unshift(path.basename(cursor))
+    cursor = parent
+  }
+  let realBase = cursor
+  try { realBase = realpathSync(cursor) } catch { realBase = path.resolve(cursor) }
+  return path.join(realBase, ...parts)
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** Read-only validation preview for the unified worktree root. Never creates directories. */
+export function inspectWorktreeRoot(raw: string): WorktreeRootCheck {
+  let resolved: string
+  try {
+    resolved = resolveWorktreeRoot(raw)
+  } catch (err) {
+    return { ok: false, path: '', exists: false, needsCreate: false, error: errorMessage(err) }
+  }
+  if (!resolved) return { ok: true, path: '', exists: false, needsCreate: false }
+
+  const target = canonicalTargetPath(resolved)
+  const targetExists = existsSync(target)
+  let ancestor = targetExists ? path.dirname(target) : target
+  const missingParts: string[] = []
+  while (!existsSync(ancestor)) {
+    const parent = path.dirname(ancestor)
+    if (parent === ancestor) break
+    missingParts.unshift(path.basename(ancestor))
+    ancestor = parent
+  }
+  let realAncestor = ancestor
+  try { realAncestor = realpathSync(ancestor) } catch { realAncestor = path.resolve(ancestor) }
+  const resolvedAncestor = missingParts.length > 0 ? path.join(realAncestor, ...missingParts) : realAncestor
+
+  try {
+    if (!statSync(ancestor).isDirectory()) {
+      return {
+        ok: false,
+        path: target,
+        exists: false,
+        needsCreate: true,
+        error: `无法使用路径 ${target}：上级路径已存在但不是目录（${realAncestor}）`,
+      }
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      path: target,
+      exists: false,
+      needsCreate: false,
+      error: `无法访问路径 ${target}：${errorMessage(err)}`,
+    }
+  }
+
+  if (targetExists) {
+    try {
+      if (!statSync(target).isDirectory()) {
+        return {
+          ok: false,
+          path: target,
+          exists: true,
+          needsCreate: false,
+          error: `Worktree 目录已存在但不是目录（当前是文件）：${target}`,
+        }
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        path: target,
+        exists: true,
+        needsCreate: false,
+        error: `无法读取 Worktree 目录 ${target}：${errorMessage(err)}`,
+      }
+    }
+    try {
+      accessSync(target, constants.W_OK)
+    } catch {
+      return {
+        ok: false,
+        path: target,
+        exists: true,
+        needsCreate: false,
+        error: `Worktree 目录无写入权限：${target}`,
+      }
+    }
+    return { ok: true, path: target, exists: true, needsCreate: false }
+  }
+
+  try {
+    accessSync(ancestor, constants.W_OK)
+  } catch {
+    return {
+      ok: false,
+      path: target,
+      exists: false,
+      needsCreate: true,
+      error: `无法创建 Worktree 目录，上级目录无写入权限：${resolvedAncestor}`,
+    }
+  }
+  return { ok: true, path: target, exists: false, needsCreate: true }
+}
+
+/** Recursively create the validated root and return its canonical real path. */
+export function createWorktreeRootDir(target: string): string {
+  const resolved = path.resolve(target)
+  try {
+    mkdirSync(resolved, { recursive: true })
+  } catch (err) {
+    throw new Error(`创建 Worktree 目录失败（${resolved}）：${errorMessage(err)}`)
+  }
+  try {
+    if (!statSync(resolved).isDirectory()) {
+      throw new Error(`Worktree 目录已存在但不是目录（当前是文件）：${resolved}`)
+    }
+    accessSync(resolved, constants.W_OK)
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Worktree 目录')) throw err
+    throw new Error(`Worktree 目录不可写（${resolved}）：${errorMessage(err)}`)
+  }
+  return realpathSync(resolved)
+}
+
 /**
  * Create an isolated git worktree + branch.
  * When `worktreeRoot` is set, places it exclusively under that unified root
@@ -97,10 +236,14 @@ export async function createTicketWorktree(params: {
   const titleSlug = slugify(params.title, 24)
   const suffix = randomUUID().slice(0, 4)
 
-  const customRoot = params.worktreeRoot?.trim() ? path.resolve(expandHome(params.worktreeRoot.trim())) : ''
+  const customRoot = resolveWorktreeRoot(params.worktreeRoot ?? '')
   let wtPath: string
   if (customRoot) {
-    mkdirSync(customRoot, { recursive: true })
+    try {
+      mkdirSync(customRoot, { recursive: true })
+    } catch (err) {
+      throw new Error(`创建 Worktree 目录失败（${customRoot}）：${errorMessage(err)}`)
+    }
     let realCustomRoot = customRoot
     try { realCustomRoot = realpathSync(customRoot) } catch { /* keep resolved path */ }
     const repoSlug = slugify(path.basename(baseRepo) || params.workspaceName, 24)
@@ -342,7 +485,10 @@ export async function gcWorktrees(params: {
     }
   }
 
-  const customRoot = params.worktreeRoot?.trim() ? canonicalPath(expandHome(params.worktreeRoot.trim())) : ''
+  let customRoot = ''
+  if (params.worktreeRoot?.trim()) {
+    try { customRoot = canonicalPath(resolveWorktreeRoot(params.worktreeRoot)) } catch { customRoot = '' }
+  }
   if (customRoot) pushWorktreeChildren(customRoot, false)
 
   const seenRepos = new Set<string>()

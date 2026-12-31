@@ -2685,6 +2685,9 @@ void (function dshSuperAgentClient() {
         const [discoveredBatch, setDiscoveredBatch] = useState([] as any[])
         const [scanningBatch, setScanningBatch] = useState(false)
         const [draftSettings, setDraftSettings] = useState(null as any)
+        const [worktreeRootPreview, setWorktreeRootPreview] = useState(null as any)
+        const [worktreeRootError, setWorktreeRootError] = useState('')
+        const [worktreeConfirmModal, setWorktreeConfirmModal] = useState(null as any)
         const [filteredOpen, setFilteredOpen] = useState(false)
         const [selectedTrackId, setSelectedTrackId] = useState('')
         const [sessionReportState, setSessionReportState] = useState(null as any)
@@ -3249,10 +3252,55 @@ void (function dshSuperAgentClient() {
           }
         }
 
-        const saveDraftSettings = async () => {
+        const previewWorktreeRoot = async (raw: string) => {
+          try {
+            const res = await callRpc(connection, 'worktree/validate', { path: raw })
+            setWorktreeRootPreview(res)
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            setWorktreeRootPreview({ ok: false, path: '', exists: false, needsCreate: false, error: msg })
+          }
+        }
+
+        const cancelWorktreeRootCreation = () => {
+          setWorktreeConfirmModal(null)
+          setDraftSettings((prev: any) => ({ ...(prev ?? settings), worktreeRoot: settings.worktreeRoot }))
+          setWorktreeRootError('')
+          setWorktreeRootPreview(null)
+          showToast('已取消创建目录，未保存 Worktree 目录更改')
+        }
+
+        const saveDraftSettings = async (overridePatch?: Record<string, unknown>) => {
           if (!draftSettings) return
-          const res = await runRpc('config/update', draftSettings, '设置已保存')
-          if (res?.snapshot?.settings) setDraftSettings({ ...res.snapshot.settings })
+          setBusy(true)
+          try {
+            const payload = { ...draftSettings, ...(overridePatch ?? {}) }
+            const res = await callRpc(connection, 'config/update', payload)
+            if (res?.requiresWorktreeRootConfirmation) {
+              setWorktreeConfirmModal({ path: res.resolvedWorktreeRoot })
+              return
+            }
+            if (res?.snapshot) applySnapshot(res.snapshot)
+            const next = res?.settings ?? res?.snapshot?.settings
+            if (next) setDraftSettings({ ...next })
+            setWorktreeRootError('')
+            setWorktreeConfirmModal(null)
+            if (next) {
+              setWorktreeRootPreview({
+                ok: true,
+                path: next.worktreeRoot || '',
+                exists: Boolean(next.worktreeRoot),
+                needsCreate: false,
+              })
+            }
+            showToast('设置已保存')
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            setWorktreeRootError(msg)
+            showToast(msg)
+          } finally {
+            setBusy(false)
+          }
         }
 
         // Docked item resolution
@@ -6286,14 +6334,43 @@ void (function dshSuperAgentClient() {
               h('div', { className: 'sa-field' },
                 h('div', { className: 'sa-field-info' },
                   h('div', { className: 'sa-field-label' }, 'Worktree 统一放置目录'),
-                  h('div', { className: 'sa-field-hint' }, '指定目录后，所有新建 Worktree 将只放在该目录下（支持 ~）'),
+                  h('div', { className: 'sa-field-hint' }, '指定目录后，新建 Worktree 统一放在该目录下；支持 ~ 和全角 ～ 开头，保存前可预览解析后的绝对路径'),
                 ),
-                h('input', {
-                  className: 'sa-input', style: { width: 280 },
-                  placeholder: '留空则放在各仓库的 .superagent-worktrees/',
-                  value: d.worktreeRoot || '',
-                  onChange: (e: any) => setField('worktreeRoot', e.target.value),
-                }),
+                h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end', maxWidth: '100%' } },
+                  h('input', {
+                    className: 'sa-input', style: { width: 280 },
+                    'data-testid': 'worktree-root-input',
+                    placeholder: '留空则放在各仓库的 .superagent-worktrees/',
+                    value: d.worktreeRoot || '',
+                    onChange: (e: any) => {
+                      setField('worktreeRoot', e.target.value)
+                      setWorktreeRootPreview(null)
+                      setWorktreeRootError('')
+                    },
+                    onBlur: (e: any) => { void previewWorktreeRoot(e.target.value) },
+                  }),
+                  worktreeRootPreview ? h('div', {
+                    className: 'sa-field-hint',
+                    'data-testid': 'worktree-root-resolved',
+                    style: {
+                      textAlign: 'right',
+                      wordBreak: 'break-all',
+                      ...(worktreeRootPreview.ok ? {} : { color: 'var(--sa-err-fg)' }),
+                    },
+                  }, !worktreeRootPreview.ok
+                    ? `${worktreeRootPreview.path ? `解析路径：${worktreeRootPreview.path} · ` : ''}${worktreeRootPreview.error || '路径不可用'}`
+                    : `${worktreeRootPreview.path ? `解析路径：${worktreeRootPreview.path}` : '解析路径：未设置'}${worktreeRootPreview.path ? (worktreeRootPreview.exists ? '（目录已存在）' : (worktreeRootPreview.needsCreate ? '（目录尚不存在，保存时将询问是否创建）' : '')) : ''}`) : null,
+                  worktreeRootError ? h('div', {
+                    className: 'sa-field-hint',
+                    'data-testid': 'worktree-root-error',
+                    style: { color: 'var(--sa-err-fg)', textAlign: 'right', wordBreak: 'break-all' },
+                  }, worktreeRootError) : null,
+                  h('div', {
+                    className: 'sa-field-hint',
+                    'data-testid': 'worktree-root-active',
+                    style: { textAlign: 'right', wordBreak: 'break-all' },
+                  }, `当前生效：${settings.worktreeRoot || '未设置（各仓库 .superagent-worktrees/）'}`),
+                ),
               ),
               h('div', { className: 'sa-field' },
                 h('div', { className: 'sa-field-info' },
@@ -6778,6 +6855,38 @@ void (function dshSuperAgentClient() {
               h('div', { className: 'sa-row-actions', style: { justifyContent: 'flex-end' } },
                 h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => setPauseModalOpen(false) }, '取消'),
                 h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', onClick: () => { setPauseModalOpen(false); void runRpc('config/update', { paused: true }, '已暂停执行器') } }, '确认暂停'),
+              ),
+            ),
+          ) : null,
+
+          worktreeConfirmModal ? h('div', {
+            className: 'sa-modal-bd',
+            'data-testid': 'worktree-root-confirm-modal',
+            onClick: cancelWorktreeRootCreation,
+          },
+            h('div', { className: 'sa-modal', style: { width: 'min(480px, 100%)' }, onClick: (e: any) => e.stopPropagation() },
+              h('h3', { className: 'sa-section-title' }, '创建 Worktree 目录？'),
+              h('div', { className: 'sa-row-desc' }, '以下目录尚不存在，需要创建后才能作为统一 Worktree 目录：'),
+              h('div', {
+                className: 'sa-mono',
+                'data-testid': 'worktree-root-confirm-path',
+                style: { wordBreak: 'break-all', margin: '8px 0' },
+              }, worktreeConfirmModal.path),
+              h('div', { className: 'sa-row-desc' }, '确认后会自动创建该目录（含必要的父目录）并保存设置；取消则不会创建目录，也不会保存该路径。'),
+              h('div', { className: 'sa-row-actions', style: { justifyContent: 'flex-end' } },
+                h('button', {
+                  type: 'button',
+                  'data-testid': 'worktree-root-cancel',
+                  className: 'sa-btn sa-btn-sm',
+                  onClick: cancelWorktreeRootCreation,
+                }, '取消'),
+                h('button', {
+                  type: 'button',
+                  'data-testid': 'worktree-root-create',
+                  className: 'sa-btn sa-btn-primary sa-btn-sm',
+                  disabled: busy,
+                  onClick: () => { void saveDraftSettings({ worktreeRoot: worktreeConfirmModal.path, createWorktreeRoot: true }) },
+                }, '创建并保存'),
               ),
             ),
           ) : null,

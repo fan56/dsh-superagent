@@ -17,6 +17,7 @@ import type { SuperAgentRuntime } from './runtime.ts'
 import type { GitLabRepoMonitor, IssuePolicy, QuestionAnswerPayload, SuperAgentSettings, WorkspaceConfig } from './types.ts'
 import { formatSkillRequirementHint } from './skills.ts'
 import type { GitHubRepoMonitor } from './types.ts'
+import { createWorktreeRootDir, inspectWorktreeRoot } from './worktree.ts'
 
 export const API_PREFIX = '/api/superagent'
 
@@ -38,6 +39,7 @@ export const API_ENDPOINTS = [
   'worktree/inspect',
   'worktree/cleanup',
   'worktree/gc',
+  'worktree/validate',
   'workspace/upsert',
   'workspace/remove',
   'workspace/import',
@@ -680,6 +682,22 @@ export async function dispatchRpc(
       if (patch.decisionProvider !== undefined && isDecisionProviderId(patch.decisionProvider) && patch.decisionProtocol === undefined) {
         patch.decisionProtocol = DECISION_PROVIDER_PRESETS[patch.decisionProvider].protocol
       }
+      const createWorktreeRoot = body.createWorktreeRoot === true
+      if ('worktreeRoot' in patch) {
+        const check = inspectWorktreeRoot(String(patch.worktreeRoot ?? ''))
+        if (!check.ok) {
+          throw new Error(check.error || 'Worktree 目录不可用')
+        }
+        if (check.needsCreate && !createWorktreeRoot) {
+          return {
+            requiresWorktreeRootConfirmation: true,
+            resolvedWorktreeRoot: check.path,
+            settings: runtime.getSettings(),
+            snapshot: await runtime.snapshotAsync(),
+          }
+        }
+        patch.worktreeRoot = check.needsCreate ? createWorktreeRootDir(check.path) : check.path
+      }
       const settings = runtime.updateSettings(patch)
       if (typeof body.decisionApiKey === 'string' && body.decisionApiKey.trim()) {
         runtime.setDecisionApiKey(settings.decisionProvider, body.decisionApiKey)
@@ -692,6 +710,9 @@ export async function dispatchRpc(
       }
       return { settings: runtime.getSettings(), snapshot: await runtime.snapshotAsync() }
     }
+
+    case 'worktree/validate':
+      return inspectWorktreeRoot(typeof body.path === 'string' ? body.path : '')
 
     case 'metrics': {
       const windowDays = typeof body.windowDays === 'number' ? Math.max(1, Math.min(90, body.windowDays)) : 7

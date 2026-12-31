@@ -16,6 +16,7 @@ import https from 'node:https'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { expandHome } from './config.ts'
 import type {
   GitLabAuthMode,
   GitLabDeliverableMr,
@@ -105,9 +106,7 @@ export interface LocalRepoDirCandidate {
 function expandHomePath(p: string): string {
   const s = String(p ?? '').trim()
   if (!s) return ''
-  if (s === '~') return homedir()
-  if (s.startsWith('~/')) return path.join(homedir(), s.slice(2))
-  return s
+  return expandHome(s)
 }
 
 function isDirSafe(p: string): boolean {

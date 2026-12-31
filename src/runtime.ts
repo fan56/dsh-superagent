@@ -275,12 +275,15 @@ export class SuperAgentRuntime {
   }
 
   updateSettings(patch: Partial<SuperAgentSettings>): SuperAgentSettings {
-    this.settings = resolveSettings({ ...this.settings, ...patch, stateDir: this.settings.stateDir })
+    const next = resolveSettings({ ...this.settings, ...patch, stateDir: this.settings.stateDir })
     try {
-      writePersistedSettings(this.settings.stateDir, this.settings)
+      writePersistedSettings(next.stateDir, next)
     } catch (err) {
-      this.ctx.logger?.warn?.(`dsh-superagent: failed to persist settings: ${err instanceof Error ? err.message : String(err)}`)
+      const msg = err instanceof Error ? err.message : String(err)
+      this.ctx.logger?.warn?.(`dsh-superagent: failed to persist settings: ${msg}`)
+      throw new Error(`保存设置失败：无法写入 settings.json（${msg}）`)
     }
+    this.settings = next
     this.telemetry.configure({
       enabled: this.settings.telemetryEnabled,
       retentionDays: this.settings.telemetryRetentionDays,
