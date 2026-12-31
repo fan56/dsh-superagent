@@ -668,6 +668,10 @@ void (function dshSuperAgentClient() {
       border-radius: 8px;
     }
     .sa-roster-hidden-note:hover { background: var(--sa-surface); color: var(--sa-accent); }
+    .sa-roster-hidden-note.sa-done-list-toggle {
+      width: 100%; background: transparent; border: 1px solid var(--sa-border-l4); font-family: inherit;
+    }
+    .sa-roster-hidden-note.sa-done-list-toggle:hover { border-color: var(--sa-border); }
     .sa-orbit-legend {
       display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
       margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--sa-border-l4);
