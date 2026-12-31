@@ -146,6 +146,13 @@ const PARALLEL_WORKER_GUIDANCE = [
   '- Finish with a short, factual summary of changes, verification, and any risks.',
 ].join('\n')
 
+const ROUTER_TOOLS_DISPOSE_SYM = Symbol.for('dsh-superagent.routerToolsDispose')
+
+function isToolAlreadyRegisteredError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return /already registered/i.test(msg)
+}
+
 function newId(prefix: string): string {
   return `${prefix}_${Date.now()}_${randomUUID().slice(0, 6)}`
 }
@@ -192,7 +199,10 @@ export class SuperAgentRuntime {
   readonly telemetry: TelemetryCollector
   readonly decision: DecisionClient
   readonly questions: QuestionQueue
+  private stopped = false
   private routerBound = new WeakSet<Agent>()
+  private routerToolDisposers = new Map<Agent, () => void>()
+  private routerEnsureInflight?: Promise<Agent>
   private lastRouterReply = ''
   private draining = false
   private disposers: Array<() => void> = []
@@ -326,6 +336,7 @@ export class SuperAgentRuntime {
   }
 
   start(): void {
+    this.stopped = false
     const recovered = this.questions.reconcileAfterRestart()
     if (recovered > 0) {
       this.ctx.logger?.info?.(`dsh-superagent: recovered ${recovered} pending question(s) from disk`)
@@ -414,6 +425,9 @@ export class SuperAgentRuntime {
   }
 
   stop(): void {
+    this.stopped = true
+    this.routerEnsureInflight = undefined
+    this.unbindRouterTools()
     if (this.gitlabPollTimer) {
       clearInterval(this.gitlabPollTimer)
       this.gitlabPollTimer = undefined
@@ -758,6 +772,7 @@ export class SuperAgentRuntime {
     if (busyReq || busyQ) return
 
     const oldId = rt.routerSessionId
+    this.unbindRouterTools()
     rt.routerSessionId = undefined
     rt.routerTurns = 0
     rt.routerTokens = 0
@@ -769,8 +784,74 @@ export class SuperAgentRuntime {
     })
   }
 
-  /** Lazily create or resolve the singleton Router Agent and mount its 6 tools. */
+  private unbindRouterTools(agent?: Agent): void {
+    if (agent) {
+      const disposer = this.routerToolDisposers.get(agent)
+      this.routerToolDisposers.delete(agent)
+      this.routerBound.delete(agent)
+      if (disposer) {
+        try { disposer() } catch { /* ignore */ }
+      }
+      const agentBox = agent as unknown as Record<symbol, (() => void) | undefined>
+      const symDisposer = agentBox[ROUTER_TOOLS_DISPOSE_SYM]
+      if (typeof symDisposer === 'function') {
+        try { symDisposer() } catch { /* ignore */ }
+        if (agentBox[ROUTER_TOOLS_DISPOSE_SYM] === symDisposer) {
+          delete agentBox[ROUTER_TOOLS_DISPOSE_SYM]
+        }
+      }
+      return
+    }
+    const entries = [...this.routerToolDisposers.entries()]
+    this.routerToolDisposers.clear()
+    this.routerBound = new WeakSet<Agent>()
+    for (const [ag, disposer] of entries) {
+      try { disposer() } catch { /* ignore */ }
+      const agentBox = ag as unknown as Record<symbol, (() => void) | undefined>
+      if (agentBox[ROUTER_TOOLS_DISPOSE_SYM] === disposer) {
+        delete agentBox[ROUTER_TOOLS_DISPOSE_SYM]
+      }
+    }
+  }
+
+  private async createFreshRouterSession(
+    controller: {
+      create(args: { cwd: string; agentPreset: string }): Promise<{ sessionId: SessionId }>
+      rename(args: { sessionId: SessionId; title: string }): Promise<unknown>
+      selectModel(args: { sessionId: SessionId; provider: string; model: string; reasoningEffort?: ReturnType<typeof ReasoningEffortId> }): Promise<unknown>
+      resolveAgent(sessionId: SessionId): Promise<{ agent: Agent } | { error: { code?: string; message?: string } }>
+    },
+  ): Promise<{ agent: Agent } | { error: { code?: string; message?: string } }> {
+    const wsCwd = this.settings.stateDir
+    const created = await controller.create({
+      cwd: wsCwd,
+      agentPreset: ROUTER_PRESET,
+    })
+    this.store.data.runtime.routerSessionId = String(created.sessionId)
+    this.store.save()
+    await controller.rename({ sessionId: created.sessionId, title: 'SuperAgent Router' })
+    if (this.settings.routerProvider && this.settings.routerModel) {
+      await controller.selectModel({
+        sessionId: created.sessionId,
+        provider: this.settings.routerProvider,
+        model: this.settings.routerModel,
+        ...(this.settings.routerEffort ? { reasoningEffort: ReasoningEffortId(this.settings.routerEffort) } : {}),
+      })
+    }
+    return await controller.resolveAgent(created.sessionId)
+  }
+
+  /** Lazily create or resolve the singleton Router Agent and mount its 9 tools. */
   async ensureRouterAgent(): Promise<Agent> {
+    if (this.routerEnsureInflight) return this.routerEnsureInflight
+    const inflight = this.ensureRouterAgentImpl().finally(() => {
+      if (this.routerEnsureInflight === inflight) this.routerEnsureInflight = undefined
+    })
+    this.routerEnsureInflight = inflight
+    return inflight
+  }
+
+  private async ensureRouterAgentImpl(): Promise<Agent> {
     const controller = this.ctx.get('sessionController')
     if (!controller) throw new Error('sessionController service is unavailable')
 
@@ -778,42 +859,71 @@ export class SuperAgentRuntime {
     let resolved = rid
       ? await controller.resolveAgent(rid as SessionId)
       : undefined
+    let reusedExisting = Boolean(resolved && !('error' in resolved))
 
     if (!resolved || ('error' in resolved && resolved.error.code === 'session/not-found')) {
-      const wsCwd = this.settings.stateDir
-      const created = await controller.create({
-        cwd: wsCwd,
-        agentPreset: ROUTER_PRESET,
-      })
-      rid = String(created.sessionId)
-      this.store.data.runtime.routerSessionId = rid
-      this.store.save()
-      await controller.rename({ sessionId: created.sessionId, title: 'SuperAgent Router' })
-      if (this.settings.routerProvider && this.settings.routerModel) {
-        await controller.selectModel({
-          sessionId: created.sessionId,
-          provider: this.settings.routerProvider,
-          model: this.settings.routerModel,
-          ...(this.settings.routerEffort ? { reasoningEffort: ReasoningEffortId(this.settings.routerEffort) } : {}),
-        })
-      }
-      resolved = await controller.resolveAgent(created.sessionId)
+      resolved = await this.createFreshRouterSession(controller)
+      rid = this.store.data.runtime.routerSessionId
+      reusedExisting = false
     }
     if ('error' in resolved) throw new Error(`Failed to resolve router agent: ${String(resolved.error.message ?? resolved.error.code)}`)
-    const agent = resolved.agent
+    let agent = resolved.agent
     if (!this.routerBound.has(agent)) {
-      this.bindRouterTools(agent)
-      this.routerBound.add(agent)
+      try {
+        this.bindRouterTools(agent)
+        this.routerBound.add(agent)
+      } catch (err) {
+        if (reusedExisting && isToolAlreadyRegisteredError(err)) {
+          const msg = err instanceof Error ? err.message : String(err)
+          this.ctx.logger?.warn?.(`dsh-superagent: rotating router session ${rid ?? '(unknown)'} after stale tool scope collision: ${msg}`)
+          const rt = this.store.data.runtime
+          const oldId = rid
+          rt.routerSessionId = undefined
+          rt.routerTurns = 0
+          rt.routerTokens = 0
+          rt.routerRotations = (rt.routerRotations ?? 0) + 1
+          this.telemetry.emit({
+            event: 'router.rotated',
+            sessionId: oldId,
+            data: { reason: 'stale_tool_scope', rotations: rt.routerRotations },
+          })
+          this.store.save()
+
+          const freshResolved = await this.createFreshRouterSession(controller)
+          if ('error' in freshResolved) {
+            throw new Error(`Failed to resolve router agent: ${String(freshResolved.error.message ?? freshResolved.error.code)}`)
+          }
+          this.bindRouterTools(freshResolved.agent)
+          this.routerBound.add(freshResolved.agent)
+          agent = freshResolved.agent
+        } else {
+          throw err
+        }
+      }
+    }
+    if (this.store.data.runtime.routerError) {
+      this.store.data.runtime.routerError = undefined
+      this.store.save()
     }
     return agent
   }
 
   private bindRouterTools(agent: Agent): void {
     const reg = (agent as unknown as {
-      ctx?: { tools?: { register(def: Record<string, unknown>): () => void } }
+      ctx?: { tools?: { register(def: Record<string, unknown>): (() => void) | void } }
     }).ctx?.tools
     if (!reg?.register) return
 
+    const agentBox = agent as unknown as Record<symbol, (() => void) | undefined>
+    const priorDispose = agentBox[ROUTER_TOOLS_DISPOSE_SYM]
+    if (typeof priorDispose === 'function') {
+      try { priorDispose() } catch { /* ignore */ }
+      if (agentBox[ROUTER_TOOLS_DISPOSE_SYM] === priorDispose) {
+        delete agentBox[ROUTER_TOOLS_DISPOSE_SYM]
+      }
+    }
+
+    const cleanups: Array<() => void> = []
     const jsonTool = (
       name: string,
       description: string,
@@ -821,7 +931,7 @@ export class SuperAgentRuntime {
       required: string[],
       execute: (args: Record<string, unknown>) => Promise<Record<string, unknown>>,
     ) => {
-      reg.register({
+      const dispose = reg.register({
         name,
         description,
         parameters: { type: 'object', properties, required, additionalProperties: false },
@@ -829,11 +939,20 @@ export class SuperAgentRuntime {
           schema: { type: 'object', additionalProperties: true },
           render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }],
         },
-        execute: async (args: unknown) => execute((args ?? {}) as Record<string, unknown>),
+        execute: async (args: unknown) => {
+          if (this.stopped) {
+            return { ok: false, error: 'SuperAgent runtime is stopped/reloading; retry on the active runtime' }
+          }
+          return execute((args ?? {}) as Record<string, unknown>)
+        },
       })
+      if (typeof dispose === 'function') {
+        cleanups.push(dispose)
+      }
     }
 
-    jsonTool(
+    try {
+      jsonTool(
       'superagent_list_workspaces',
       'List all configured target workspaces (id, name, cwd, description, defaultOrchestrator, state, activeSessions).',
       {},
@@ -1011,6 +1130,28 @@ export class SuperAgentRuntime {
         return esc ? { ok: true, state: esc.state } : { ok: false, error: 'cannot escalate question' }
       },
     )
+    } catch (err) {
+      for (const d of cleanups.slice().reverse()) {
+        try { d() } catch { /* ignore */ }
+      }
+      throw err
+    }
+
+    let disposed = false
+    const disposeAll = () => {
+      if (disposed) return
+      disposed = true
+      for (const d of cleanups.slice().reverse()) {
+        try { d() } catch { /* ignore */ }
+      }
+      this.routerToolDisposers.delete(agent)
+      this.routerBound.delete(agent)
+      if (agentBox[ROUTER_TOOLS_DISPOSE_SYM] === disposeAll) {
+        delete agentBox[ROUTER_TOOLS_DISPOSE_SYM]
+      }
+    }
+    this.routerToolDisposers.set(agent, disposeAll)
+    agentBox[ROUTER_TOOLS_DISPOSE_SYM] = disposeAll
   }
 
   /** Submit a new user request card from the Dashboard composer. */
@@ -1752,6 +1893,7 @@ export class SuperAgentRuntime {
       const msg = error instanceof Error ? error.message : String(error)
       card.state = 'failed'
       card.error = msg
+      card.updatedAt = Date.now()
       card.routerNote = `Router 失败：${redactText(msg, 100)}`
       this.store.data.runtime.routerState = 'error'
       this.store.data.runtime.routerError = msg

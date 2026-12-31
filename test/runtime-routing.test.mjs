@@ -1112,3 +1112,266 @@ test('submitRequest uses LLM for natural-language repo identification and caps c
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+function createStrictScopedHost(options = {}) {
+  const listeners = new Map()
+  const agents = new Map()
+  let seq = 0
+  const calls = {
+    created: [],
+    selectedModels: [],
+    steered: [],
+    followedUp: [],
+    cancelled: [],
+    registerCalls: 0,
+  }
+
+  const createStrictTools = () => {
+    const tools = new Map()
+    const reg = {
+      tools,
+      register(def) {
+        calls.registerCalls++
+        if (typeof options.onRegister === 'function') {
+          options.onRegister(def, calls.registerCalls, tools)
+        }
+        if (tools.has(def.name)) {
+          throw new Error(`tool "${def.name}" is already registered in this scope`)
+        }
+        tools.set(def.name, def)
+        return () => {
+          if (tools.get(def.name) === def) {
+            tools.delete(def.name)
+          }
+        }
+      },
+    }
+    return reg
+  }
+
+  const ensureAgent = (id) => {
+    if (!agents.has(id)) {
+      agents.set(id, {
+        id,
+        ctx: { tools: createStrictTools() },
+        steer: async (msg) => { calls.steered.push({ id, msg }) },
+        followup: async (msg) => { calls.followedUp.push({ id, msg }) },
+      })
+    }
+    return agents.get(id)
+  }
+
+  const controller = {
+    create: async ({ agentPreset }) => {
+      const id = `router_${++seq}`
+      calls.created.push({ id, agentPreset })
+      ensureAgent(id)
+      return { sessionId: id }
+    },
+    rename: async () => ({}),
+    selectModel: async (req) => {
+      calls.selectedModels.push(req)
+      return { selected: req }
+    },
+    resolveAgent: async (id) => {
+      const sid = String(id)
+      if (!agents.has(sid)) return { error: { code: 'session/not-found', message: 'not found' } }
+      return { agent: agents.get(sid) }
+    },
+    cancel: ({ sessionId }) => { calls.cancelled.push(String(sessionId)) },
+  }
+
+  const ctx = {
+    get: (name) => {
+      if (name === 'sessionController') return controller
+      return undefined
+    },
+    on: (event, fn) => {
+      if (!listeners.has(event)) listeners.set(event, [])
+      listeners.get(event).push(fn)
+      return () => {
+        const list = listeners.get(event)
+        if (!list) return
+        const idx = list.indexOf(fn)
+        if (idx >= 0) list.splice(idx, 1)
+      }
+    },
+    logger: { info: () => {}, warn: () => {} },
+  }
+
+  return { ctx, calls, agents, ensureAgent }
+}
+
+test('router tool lifecycle: stop() disposes all 9 tools so reloaded runtime rebinds cleanly', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-router-reload-'))
+  try {
+    const host = createStrictScopedHost()
+    const runtimeA = new SuperAgentRuntime(host.ctx, { stateDir: dir })
+    runtimeA.start()
+    runtimeA.store.upsertWorkspace({
+      id: 'ws_a', name: 'repo-a', cwd: dir, description: 'A', tags: [],
+      defaultOrchestrator: true, maxConcurrency: 2, createdAt: 1, updatedAt: 1,
+    })
+
+    const agentA = await runtimeA.ensureRouterAgent()
+    assert.equal(agentA.ctx.tools.tools.size, 9)
+    runtimeA.stop()
+    assert.equal(agentA.ctx.tools.tools.size, 0)
+
+    const runtimeB = new SuperAgentRuntime(host.ctx, { stateDir: dir })
+    runtimeB.start()
+    runtimeB.store.upsertWorkspace({
+      id: 'ws_b', name: 'repo-b', cwd: dir, description: 'B', tags: [],
+      defaultOrchestrator: true, maxConcurrency: 2, createdAt: 2, updatedAt: 2,
+    })
+    const agentB = await runtimeB.ensureRouterAgent()
+    assert.equal(agentB, agentA)
+    assert.equal(agentB.ctx.tools.tools.size, 9)
+    const listWs = agentB.ctx.tools.tools.get('superagent_list_workspaces')
+    const out = await listWs.execute({})
+    assert.ok(out.workspaces.some(w => w.id === 'ws_b'))
+    runtimeB.stop()
+    assert.equal(agentB.ctx.tools.tools.size, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('router tool lifecycle: cross-instance replace cleans prior disposer without stop()', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-router-replace-'))
+  try {
+    const host = createStrictScopedHost()
+    const runtimeA = new SuperAgentRuntime(host.ctx, { stateDir: dir })
+    runtimeA.start()
+    const agentA = await runtimeA.ensureRouterAgent()
+    assert.equal(agentA.ctx.tools.tools.size, 9)
+    assert.equal(host.calls.created.length, 1)
+
+    // Simulate reload where runtimeA.stop() was never called.
+    const runtimeB = new SuperAgentRuntime(host.ctx, { stateDir: dir })
+    runtimeB.start()
+    runtimeB.store.upsertWorkspace({
+      id: 'ws_new', name: 'new-ws', cwd: dir, description: 'new', tags: [],
+      defaultOrchestrator: true, maxConcurrency: 2, createdAt: 2, updatedAt: 2,
+    })
+    const agentB = await runtimeB.ensureRouterAgent()
+    assert.equal(agentB, agentA)
+    assert.equal(host.calls.created.length, 1)
+    assert.equal(agentB.ctx.tools.tools.size, 9)
+    const out = await agentB.ctx.tools.tools.get('superagent_list_workspaces').execute({})
+    assert.ok(out.workspaces.some(w => w.id === 'ws_new'))
+    runtimeB.stop()
+    runtimeA.stop()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('router tool lifecycle: legacy leaked scope rotates routerSessionId and clears routerError', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-router-stale-'))
+  try {
+    const host = createStrictScopedHost()
+    const staleAgent = host.ensureAgent('router_stale')
+    // Pre-populate without the disposer symbol to simulate 0.3.17/0.3.18 leaked tools.
+    staleAgent.ctx.tools.register({ name: 'superagent_list_workspaces', execute: async () => ({ workspaces: [] }) })
+
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir })
+    runtime.start()
+    runtime.store.data.runtime.routerSessionId = 'router_stale'
+    runtime.store.data.runtime.routerError = 'tool "superagent_list_workspaces" is already registered in this scope'
+    runtime.store.save()
+
+    const freshAgent = await runtime.ensureRouterAgent()
+    assert.notEqual(freshAgent.id, 'router_stale')
+    assert.equal(runtime.store.data.runtime.routerSessionId, freshAgent.id)
+    assert.equal(runtime.store.data.runtime.routerError, undefined)
+    assert.equal(runtime.store.data.runtime.routerRotations, 1)
+    assert.equal(freshAgent.ctx.tools.tools.size, 9)
+    const rotated = runtime.telemetry.readEvents(1).filter(e => e.event === 'router.rotated')
+    assert.ok(rotated.some(e => e.sessionId === 'router_stale' && e.data?.reason === 'stale_tool_scope'))
+    runtime.stop()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('router tool lifecycle: stopped runtime closure rejects tool calls without mutating state', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-router-stopped-'))
+  try {
+    const host = createStrictScopedHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir })
+    runtime.start()
+    runtime.store.upsertWorkspace({
+      id: 'ws_1', name: 'repo', cwd: dir, description: 'main', tags: [],
+      defaultOrchestrator: true, maxConcurrency: 2, createdAt: 1, updatedAt: 1,
+    })
+    runtime.store.addRequest({
+      id: 'req_1', text: 'do work', mode: 'fast', state: 'routing',
+      createdAt: 1, updatedAt: 1, dispatchIds: [],
+    })
+    const agent = await runtime.ensureRouterAgent()
+    const dispatchTool = agent.ctx.tools.tools.get('superagent_dispatch_task')
+    assert.ok(dispatchTool)
+
+    runtime.stop()
+    const out = await dispatchTool.execute({
+      requestId: 'req_1',
+      workspaceId: 'ws_1',
+      title: 'Should not run',
+      mandate: 'noop',
+    })
+    assert.equal(out.ok, false)
+    assert.match(String(out.error), /stopped\/reloading/i)
+    assert.equal(runtime.store.data.sessions.length, 0)
+    assert.equal(runtime.store.data.dispatches.length, 0)
+    assert.equal(host.calls.created.length, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('router tool lifecycle: concurrent ensureRouterAgent calls deduplicate to one session', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-router-dedupe-'))
+  try {
+    const host = createStrictScopedHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir })
+    runtime.start()
+    const [a, b] = await Promise.all([runtime.ensureRouterAgent(), runtime.ensureRouterAgent()])
+    assert.equal(a, b)
+    assert.equal(host.calls.created.length, 1)
+    assert.equal(host.calls.registerCalls, 9)
+    assert.equal(a.ctx.tools.tools.size, 9)
+    runtime.stop()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('router tool lifecycle: partial registration error rolls back earlier tools', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-router-rollback-'))
+  try {
+    let shouldFail = true
+    const host = createStrictScopedHost({
+      onRegister: (_def, count) => {
+        if (shouldFail && count === 3) {
+          throw new Error('simulated registration boom')
+        }
+      },
+    })
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir })
+    runtime.start()
+    await assert.rejects(() => runtime.ensureRouterAgent(), /simulated registration boom/)
+    const createdId = runtime.store.data.runtime.routerSessionId
+    assert.ok(createdId)
+    assert.equal(host.agents.get(createdId).ctx.tools.tools.size, 0)
+
+    // Subsequent call after transient error succeeds cleanly.
+    shouldFail = false
+    const agent = await runtime.ensureRouterAgent()
+    assert.equal(agent.id, createdId)
+    assert.equal(agent.ctx.tools.tools.size, 9)
+    runtime.stop()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
