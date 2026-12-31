@@ -1,0 +1,79 @@
+<div align="center" dir="auto">
+  <a target="_blank" rel="noopener noreferrer" href="icon.svg"><img src="icon.svg" width="72" height="72" alt="SuperAgent 图标" style="max-width: 100%; height: auto; max-height: 72px;"></a>
+  <h1 align="center" dir="auto">@aiwayds/dsh-superagent</h1>
+  <p dir="auto">所有工作区的统一指挥台。<br>把需求分流成任务，并行跑 Worker，在提出问题的那条 Issue 里把问题解决掉。</p>
+  <p dir="auto">
+    <a href="https://www.npmjs.com/package/@aiwayds/dsh-superagent" rel="nofollow"><img src="https://camo.githubusercontent.com/b513a3cb59324f45dee7ed05afb336534c542be34be5a7713ae4cf6afad25801/68747470733a2f2f696d672e736869656c64732e696f2f6e706d2f762f40616977617964732f6473682d73757065726167656e74" alt="npm 版本" data-canonical-src="https://img.shields.io/npm/v/@aiwayds/dsh-superagent" style="max-width: 100%;"></a>
+    <a target="_blank" rel="noopener noreferrer nofollow" href="https://camo.githubusercontent.com/3dac1da9572da4d38214ed34c2d6cd9162c8852ed8e40ccba67606c5f0454e7b/68747470733a2f2f696d672e736869656c64732e696f2f62616467652f6c6963656e73652d4170616368655f322e302d2d4e432d626c7565"><img src="https://camo.githubusercontent.com/3dac1da9572da4d38214ed34c2d6cd9162c8852ed8e40ccba67606c5f0454e7b/68747470733a2f2f696d672e736869656c64732e696f2f62616467652f6c6963656e73652d4170616368655f322e302d2d4e432d626c7565" alt="许可证" data-canonical-src="https://img.shields.io/badge/license-Apache_2.0--NC-blue" style="max-width: 100%;"></a>
+  </p>
+  <p dir="auto"><a href="README.md">English</a> | <strong>简体中文</strong></p>
+</div>
+<div align="center" dir="auto">
+  <h3 dir="auto">觉得有用？欢迎 <a href="https://github.com/fan56/dsh-superagent/stargazers">给仓库点个 Star</a>，<br>也欢迎关注作者的 <a href="https://xhslink.cn/o/Qf1iWPJZiM" rel="nofollow">小红书</a>。</h3>
+</div>
+<h2 dir="auto">功能亮点</h2>
+<ul dir="auto">
+<li><strong>一个侧边栏入口，六个页签。</strong> 打开 SuperAgent 就是一个完整看板——概览、来源、触发、评估、执行、设置，不用在多个会话之间来回找。</li>
+<li><strong>只读 Router，不重复派工。</strong> 单例 Router 会话负责检查、分类与派单：跟进类需求附着到已有会话，匹配到多个会话时请你点选，状态闲聊直接回答，只有真正的新任务才派 Worker。</li>
+<li><strong>Worker 并行执行，默认带 Orchestrator。</strong> 新 Worker 默认开启 <code class="notranslate">dsh-orchestrator</code>；目标是 Git 仓库时自动分配独立 worktree，并行任务互不干扰。</li>
+<li><strong>提问不会丢。</strong> Worker 的每个 <code class="notranslate">ask_user</code> 都先落盘再进队列，安全与审批问题强制转人工；重启后未回答的问题标记为 <code class="notranslate">continued</code>，迟到的答复仍会送回会话。</li>
+<li><strong>澄清都在 Issue 里闭环。</strong> 每个本地 Track（<code class="notranslate">TRK-n</code> / <code class="notranslate">TRACK.md</code>）绑定主执行会话与澄清消息流。Issue 底部输入框支持四种模式：回复会话、智能对话、仅问报告、直接派单。</li>
+<li><strong>GitHub 与 GitLab 来源。</strong> 分段配置 github.com / Enterprise 与 gitlab.com / 自建实例：掩码 Token、轮询、label / @提及 过滤、Test connection，以及按仓库子监控。GitLab 还可用 <code class="notranslate">glab</code> CLI 认证。</li>
+<li><strong>图片与 <code class="notranslate">/</code> skill 引用。</strong> 支持粘贴、拖入或选择图片并预览移除；输入 <code class="notranslate">/</code> 把环境里的 skill 作为多选 chip 引用，随需求注入 Router / Worker 提示词（「加载并遵循该 skill」）。</li>
+<li><strong>可选 Decision 层，默认关闭。</strong> 可接 <code class="notranslate">opencode go</code>、<code class="notranslate">TypeSafe</code>、<code class="notranslate">openrouter</code> 或自定义 OpenAI 兼容端点，严格 Fail-Open、绝不阻塞主流程。另有脱敏按天遥测、7 天指标与 JSONL / CSV 导出。</li>
+</ul>
+<h2 dir="auto">演示</h2>
+<p dir="auto"><a href="detail/screenshots/overview.png"><img src="detail/screenshots/overview.png" width="640" alt="SuperAgent 概览页：待处理卡片、实时任务与底部输入框" style="max-width: 100%;"></a></p>
+<p dir="auto">概览：待处理卡片、实时任务与底部输入框。</p>
+<p dir="auto"><a href="detail/screenshots/source-github.png"><img src="detail/screenshots/source-github.png" width="640" alt="SuperAgent 来源页：GitHub 分段、掩码 Token、轮询设置与仓库监控" style="max-width: 100%;"></a></p>
+<p dir="auto">来源：GitHub / GitLab 分段配置，掩码 Token 与仓库子监控。</p>
+<p dir="auto"><a href="detail/screenshots/issue-composer.png"><img src="detail/screenshots/issue-composer.png" width="640" alt="SuperAgent Issue 详情：会话、Proof、澄清记录与输入框" style="max-width: 100%;"></a></p>
+<p dir="auto">执行：Issue 关联会话、Proof 与澄清记录，以及底部输入框。</p>
+<p dir="auto"><a href="detail/screenshots/decision-settings.png"><img src="detail/screenshots/decision-settings.png" width="640" alt="SuperAgent Decision 与遥测设置，默认关闭 Decision 层" style="max-width: 100%;"></a></p>
+<p dir="auto">设置：Decision 层默认关闭；遥测默认开启。</p>
+<p dir="auto">想直接点一点？打开离线交互演示页 <a href="docs/superagent-preview.html">docs/superagent-preview.html</a>。</p>
+<h2 dir="auto">一键安装</h2>
+<p dir="auto"><strong>Web</strong></p>
+<div class="highlight highlight-source-shell" dir="auto"><pre class="notranslate">dsh plugin --profile web add @aiwayds/dsh-superagent</pre></div>
+<p dir="auto"><strong>Desktop</strong></p>
+<div class="highlight highlight-source-shell" dir="auto"><pre class="notranslate">dsh plugin --profile desktop add @aiwayds/dsh-superagent</pre></div>
+<p dir="auto">安装后重启应用，在左侧栏点击 <strong>SuperAgent</strong>。如果 Desktop 的 profile 由应用托管、命令行提示无法安装，请在 Desktop 的插件页安装，或完全退出 Desktop 后再执行命令。</p>
+<h2 dir="auto">开启</h2>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>位置</th>
+<th>做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>概览</td>
+<td>点击底部单行输入框展开后写需求，可选工作区、多仓本地 Track、新建空白项目或临时沙箱；可贴图，或输入 <code class="notranslate">/</code> 引用 skill。</td>
+</tr>
+<tr>
+<td>执行</td>
+<td>打开 Track / Issue 查看关联会话、Proof 结论与澄清记录；Issue 输入框可回复绑定会话或派出跟进任务。</td>
+</tr>
+<tr>
+<td>来源</td>
+<td>启用 GitHub 或 GitLab，保存 Token、测试连接并开启仓库监控；命中 label 或 @提及 的新 Issue / 评论会进入「触发」。</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<h2 dir="auto">更多文档</h2>
+<ul dir="auto">
+<li><a href="docs/configuration.zh-CN.md">配置与参考</a>（<a href="docs/configuration.md">English</a>）—— 全部 66 个配置键、状态目录布局、路由规则、来源、Decision 层与通知。</li>
+<li><a href="detail/DETAIL.zh-CN.md">插件页详情</a>（<a href="detail/DETAIL.md">English</a>）—— 应用内插件页使用的紧凑说明。</li>
+</ul>
+<h2 dir="auto">开发</h2>
+<div class="highlight highlight-source-shell" dir="auto"><pre class="notranslate">npm ci
+npm run check <span class="pl-k">&amp;&amp;</span> npm <span class="pl-c1">test</span>
+npm run smoke</pre></div>
+<h2 dir="auto">许可证</h2>
+<p dir="auto"><strong>Apache 2.0-NC License</strong> —— SPDX <code class="notranslate">LicenseRef-Apache-2.0-NC</code>。这是 Apache License 2.0 的修改衍生版本，加入 <strong>Section 10 — No Claude Exclusion and Reservation of Rights</strong>：不向 Anthropic, PBC、其关联方，以及 Claude 系列模型、爬虫与工具授予任何访问、复制、训练、评估或以其他方式使用本作品的权利，并包含 no pass-through 规则。完整条款见 <a href="LICENSE">LICENSE</a>（含上游 <code class="notranslate">try-works/apachenc</code> 引用）。</p>
+<div align="center" dir="auto">
+  <p dir="auto"><strong>如果 SuperAgent 帮你省了时间</strong></p>
+  <p dir="auto"><a href="https://github.com/fan56/dsh-superagent/stargazers">去 GitHub 点个 Star</a> · <a href="https://xhslink.cn/o/Qf1iWPJZiM" rel="nofollow">关注作者的小红书</a></p>
+  <p dir="auto"><sub>Apache 2.0-NC License · <a href="https://github.com/fan56/dsh-superagent">fan56/dsh-superagent</a></sub></p>
+</div>

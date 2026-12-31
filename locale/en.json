@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "SuperAgent",
-    "description": "Local-track-first control plane with optional self-hosted GitLab multi-repo polling, one-click glab installer, bottom dock composer, greenfield/scratch sandboxes, and completion notifications.",
+    "description": "Route requests, run parallel Workers, and resolve questions in one dashboard.",
     "detail": "detail/DETAIL.md"
   }
 }

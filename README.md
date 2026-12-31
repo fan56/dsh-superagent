@@ -1,33 +1,98 @@
-# @aiwayds/dsh-superagent
+<div align="center">
+  <img src="icon.svg" width="72" height="72" alt="SuperAgent icon">
+  <h1 align="center">@aiwayds/dsh-superagent</h1>
+  <p>One dashboard for every workspace.<br>Route requests, run parallel Workers, and settle questions inside the Issue that asked them.</p>
+  <p>
+    <a href="https://www.npmjs.com/package/@aiwayds/dsh-superagent"><img src="https://img.shields.io/npm/v/@aiwayds/dsh-superagent" alt="npm version"></a>
+    <img src="https://img.shields.io/badge/license-Apache_2.0--NC-blue" alt="license">
+  </p>
+  <p><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a></p>
+</div>
 
-Single-entry multi-workspace **SuperAgent** dashboard plugin for **DeepSeek Harness Desktop**.
+<div align="center">
+  <h3>Found it useful? <a href="https://github.com/fan56/dsh-superagent/stargazers">Give it a Star on GitHub</a>,<br>and follow the author on <a href="https://xhslink.cn/o/Qf1iWPJZiM">Xiaohongshu</a>.</h3>
+</div>
 
-- **左侧栏 `SuperAgent` 入口 & 四分页 Dashboard**：指挥台（需求卡片流 → Router 转化/待拍板 → Workers/Sessions 实时卡片 + 底部输入栏）、🙋 提问队列、📊 监控与效能、Workspace & 设置。
-- **双 Preset 架构**：`superagent-router`（只读协调与派单，绝不写代码）+ `superagent-worker`（10s 短超时 shell 便于插话，**默认开启 `dsh-orchestrator`**）。
-- **持久化 🙋 `ask_user` 队列**：先落盘再路由，接入 `dsh-ask-router` 多端竞答（先答先得），安全/审批问题硬闸门强制转人工，重启自动恢复为 `continued`。Worker 消息以用户来源进入 Orchestrator，需要澄清时按 `grilling` / `wayfinder` 纪律发问，问答与「回复会话」统一收敛在 Issue 详情内完成（Issue 为持久业务载体，绑定主执行 session 与澄清消息流）。
-- **可选 Decision 快速决策层**：默认关闭（纯 LLM）；提供方限定为 `opencode go` / `TypeSafe` / `openrouter` / `自定义`（OpenAI 兼容，可选 SystemOne 协议），兼容 legacy `small-llm`（宿主 `ctx.llm`），严格 Fail-Open。配置保存在 `<stateDir>/settings.json`，API Key 单独保存在 `<stateDir>/decision-keys.json`（0600 权限），界面仅显示掩码、不回显明文。
-- **来源配置（GitHub / GitLab）**：紧凑分段标签页，支持 GitHub.com / GitHub Enterprise、GitLab.com / 自建 GitLab、Token（0600 独立存储，仅显示掩码）、仓库/组织/群组范围、轮询开关与间隔、Test connection 与内联状态提示；GitHub Issue 拉取与状态映射同 GitLab 一并持久化，存量 GitLab 配置平滑保留。
-- **输入框图片与 Slash 引用 skill**：支持粘贴 / 拖入 / 选择图片并缩略图预览、移除，随需求经宿主 attachment store 传入执行会话；输入 `/` 弹出环境可用 skill 选择器（模糊搜索、上下键、Enter 插入、Esc 关闭、多选 chip），作为需求正文中的 `/skill-name` 引用提交并在 Router / Orchestrator / Worker 上下文注入「需求指定使用 skill：…（请加载并使用该 skill 完成需求）」提示。
-- **全链路埋点与监控**：按天滚动脱敏 NDJSON（`<stateDir>/telemetry/events-YYYY-MM-DD.jsonl`），内置注意力成本、拦截/推翻率、延迟 P50/P95 与 Workspace 效能看板，支持导出 CSV/JSONL。
+## Highlights
 
-## Install (Beta)
+- **One sidebar entry, six tabs.** SuperAgent opens a full dashboard — Overview, Sources, Triggers, Evaluation, Execution and Settings — instead of scattering work across separate chats.
+- **A read-only Router that never duplicates work.** A single Router session inspects, classifies and dispatches: follow-ups attach to the existing session, ambiguous matches ask you to pick, status chat is answered directly, and only genuinely new tasks get a Worker.
+- **Parallel Workers, Orchestrator on by default.** Workers run with `dsh-orchestrator` enabled and get an isolated git worktree when the target is a repo, so parallel tasks don't step on each other.
+- **Questions are never lost.** Every Worker `ask_user` is persisted before it reaches a queue; security and approval questions always go to a human. After a restart, unanswered questions are marked `continued` and a late answer still reaches the session.
+- **Clarifications stay inside the Issue.** Each local Track (`TRK-n` / `TRACK.md`) binds its primary execution session and clarification stream. Reply in the Issue composer — reply to session, smart dialog, report-only question, or direct dispatch.
+- **GitHub and GitLab sources.** Segmented provider setup for github.com / Enterprise and gitlab.com / self-hosted: masked tokens, polling, label / @mention filters, Test connection, and per-repo sub-monitoring. GitLab can also authenticate through the `glab` CLI.
+- **Images and `/` skill references.** Paste, drop or pick images with preview and removal; type `/` to reference environment skills as multi-select chips. References travel into Router / Worker prompts as "load and follow this skill" instructions.
+- **Optional Decision layer, off by default.** Point it at `opencode go`, `TypeSafe`, `openrouter` or a custom OpenAI-compatible endpoint; it fails open and never blocks a flow. Redacted daily telemetry, 7-day metrics and JSONL / CSV export round out the tooling.
+
+## Demo
+
+<a href="detail/screenshots/overview.png"><img src="detail/screenshots/overview.png" width="640" alt="SuperAgent Overview with attention cards, live tasks, and the bottom composer"></a>
+
+Overview: attention cards, live tasks, and the bottom composer.
+
+<a href="detail/screenshots/source-github.png"><img src="detail/screenshots/source-github.png" width="640" alt="SuperAgent Sources page with GitHub selected, masked token, polling settings and repo monitors"></a>
+
+Sources: GitHub / GitLab segmented setup with masked tokens and repo monitors.
+
+<a href="detail/screenshots/issue-composer.png"><img src="detail/screenshots/issue-composer.png" width="640" alt="SuperAgent Issue detail with worker sessions, clarification history and the composer dock"></a>
+
+Execution: an Issue's sessions, proof and clarification history, with the composer dock.
+
+<a href="detail/screenshots/decision-settings.png"><img src="detail/screenshots/decision-settings.png" width="640" alt="SuperAgent Decision and telemetry settings with the Decision layer switched off by default"></a>
+
+Settings: Decision layer off by default; telemetry on.
+
+Want to click around? Open the offline interactive mock at [docs/superagent-preview.html](docs/superagent-preview.html).
+
+## Install
+
+**Web**
 
 ```bash
-dsh plugin --profile desktop add @aiwayds/dsh-superagent@beta
+dsh plugin --profile web add @aiwayds/dsh-superagent
 ```
 
-Restart DSH Desktop after installing. Click **SuperAgent** in the left sidebar.
+**Desktop**
+
+```bash
+dsh plugin --profile desktop add @aiwayds/dsh-superagent
+```
+
+Restart the app after installing, then click **SuperAgent** in the sidebar. If the Desktop profile is managed by the app and the CLI refuses to install into it, use Desktop's Plugins page, or quit Desktop and re-run the command.
+
+## Turn it on
+
+| Where | What to do |
+|---|---|
+| Overview | Click the single-line bottom composer to expand it, then type a request. Pick a workspace, a multi-repo local Track, a new blank project, or a temporary sandbox; paste images or type `/` to reference a skill. |
+| Execution | Open a Track / Issue to see its sessions, proof verdict and clarification history. The Issue composer replies to the bound session or dispatches a follow-up. |
+| Sources | Enable GitHub or GitLab, save a token, test the connection and toggle repos. New issues / comments that match the label or @mention rules land in Triggers. |
+
+## More details
+
+- [Configuration and reference](docs/configuration.md) ([简体中文](docs/configuration.zh-CN.md)) — all 66 settings, state directory layout, routing rules, sources, Decision layer and notifications.
+- [Plugin page detail](detail/DETAIL.md) ([简体中文](detail/DETAIL.zh-CN.md)) — the compact in-app plugin description.
 
 ## Development
 
 ```bash
-npm run check   # tsc --noEmit
-npm run lint    # repository static check (tsc --noEmit)
-npm run build   # tsc + classic-script client check
-npm test        # unit + integration tests
-npm run smoke   # host boot smoke against scratch dir
+npm ci
+npm run check && npm test
+npm run smoke
 ```
 
 ## License
 
-Apache-2.0
+**Apache 2.0-NC License** — SPDX `LicenseRef-Apache-2.0-NC`. This is a modified
+derivative of Apache License 2.0 with **Section 10 — No Claude Exclusion and
+Reservation of Rights**: no license or right of any kind is granted to Anthropic,
+PBC, its affiliates, or Claude-family models / crawlers / tools to access, copy,
+train on, evaluate or otherwise use the Work, including a no pass-through rule.
+See [LICENSE](LICENSE) for the full text (including the upstream
+`try-works/apachenc` reference).
+
+<div align="center">
+  <p><strong>If SuperAgent saves you time</strong></p>
+  <p><a href="https://github.com/fan56/dsh-superagent/stargazers">Star it on GitHub</a> · <a href="https://xhslink.cn/o/Qf1iWPJZiM">Follow the author on Xiaohongshu</a></p>
+  <p><sub>Apache 2.0-NC License · <a href="https://github.com/fan56/dsh-superagent">fan56/dsh-superagent</a></sub></p>
+</div>

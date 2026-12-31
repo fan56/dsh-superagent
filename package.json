@@ -1,12 +1,12 @@
 {
   "name": "@aiwayds/dsh-superagent",
   "version": "0.3.19",
-  "description": "Single-entry multi-workspace SuperAgent dashboard for DeepSeek Harness Desktop — card router, Orchestrator workers, durable ask_user queue, optional Decision layer, and telemetry.",
+  "description": "Route requests, run parallel Workers, and resolve questions in one dashboard.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
   "icon": "./icon.svg",
-  "license": "Apache-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "exports": {
     ".": {
       "types": "./lib/index.d.ts",
@@ -59,7 +59,9 @@
     "cordis.patch.yml",
     "icon.svg",
     "scripts/link-dsh-closure.mjs",
-    "README.md"
+    "LICENSE",
+    "README.md",
+    "README.zh-CN.md"
   ],
   "scripts": {
     "postinstall": "node scripts/link-dsh-closure.mjs",

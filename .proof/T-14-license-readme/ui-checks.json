@@ -1,0 +1,152 @@
+[
+  {
+    "name": "overview",
+    "sw": 1440,
+    "cw": 1440,
+    "sh": 1259,
+    "activeView": "overview",
+    "activeTab": "overview",
+    "overflowX": false,
+    "consoleErrors": [],
+    "pageErrors": [],
+    "failed": [],
+    "file": "/Users/qingguee/repo/worktree/dsh-superagent--t-14-license-skill-readme-pr-bdae/detail/screenshots/overview.png",
+    "bytes": 557155
+  },
+  {
+    "name": "source-github",
+    "sw": 1440,
+    "cw": 1440,
+    "sh": 960,
+    "activeView": "source",
+    "activeTab": "source",
+    "overflowX": false,
+    "consoleErrors": [],
+    "pageErrors": [],
+    "failed": [],
+    "file": "/Users/qingguee/repo/worktree/dsh-superagent--t-14-license-skill-readme-pr-bdae/detail/screenshots/source-github.png",
+    "bytes": 359651
+  },
+  {
+    "name": "issue-composer",
+    "sw": 1440,
+    "cw": 1440,
+    "sh": 960,
+    "activeView": "execution",
+    "activeTab": "execution",
+    "overflowX": false,
+    "consoleErrors": [],
+    "pageErrors": [],
+    "failed": [],
+    "file": "/Users/qingguee/repo/worktree/dsh-superagent--t-14-license-skill-readme-pr-bdae/detail/screenshots/issue-composer.png",
+    "bytes": 486527
+  },
+  {
+    "name": "decision-settings",
+    "sw": 1440,
+    "cw": 1440,
+    "sh": 1052,
+    "activeView": "settings",
+    "activeTab": "settings",
+    "overflowX": false,
+    "consoleErrors": [],
+    "pageErrors": [],
+    "failed": [],
+    "file": "/Users/qingguee/repo/worktree/dsh-superagent--t-14-license-skill-readme-pr-bdae/detail/screenshots/decision-settings.png",
+    "bytes": 361456
+  },
+  {
+    "name": "trigger",
+    "sw": 1440,
+    "cw": 1440,
+    "sh": 860,
+    "activeView": "trigger",
+    "activeTab": "trigger",
+    "overflowX": false,
+    "consoleErrors": [],
+    "pageErrors": [],
+    "failed": [],
+    "file": "/Users/qingguee/repo/worktree/dsh-superagent--t-14-license-skill-readme-pr-bdae/detail/screenshots/trigger.png",
+    "bytes": 296936
+  },
+  {
+    "name": "eval",
+    "sw": 1440,
+    "cw": 1440,
+    "sh": 860,
+    "activeView": "eval",
+    "activeTab": "eval",
+    "overflowX": false,
+    "consoleErrors": [],
+    "pageErrors": [],
+    "failed": [],
+    "file": "/Users/qingguee/repo/worktree/dsh-superagent--t-14-license-skill-readme-pr-bdae/detail/screenshots/eval.png",
+    "bytes": 252101
+  },
+  {
+    "name": "preview-1280",
+    "sw": 1280,
+    "cw": 1280,
+    "sh": 1259,
+    "overflowX": false,
+    "errs": [],
+    "file": "/Users/qingguee/repo/worktree/dsh-superagent--t-14-license-skill-readme-pr-bdae/.proof/T-14-license-readme/preview-1280.png"
+  },
+  {
+    "name": "preview-390",
+    "sw": 390,
+    "cw": 390,
+    "sh": 2187,
+    "overflowX": false,
+    "errs": [],
+    "file": "/Users/qingguee/repo/worktree/dsh-superagent--t-14-license-skill-readme-pr-bdae/.proof/T-14-license-readme/preview-390.png"
+  },
+  {
+    "name": "dark-overview",
+    "sw": 1440,
+    "cw": 1440,
+    "theme": "dark",
+    "overflowX": false,
+    "errs": []
+  },
+  {
+    "name": "dark-source",
+    "sw": 1440,
+    "cw": 1440,
+    "theme": "dark",
+    "overflowX": false,
+    "errs": []
+  },
+  {
+    "name": "dark-trigger",
+    "sw": 1440,
+    "cw": 1440,
+    "theme": "dark",
+    "overflowX": false,
+    "errs": []
+  },
+  {
+    "name": "dark-eval",
+    "sw": 1440,
+    "cw": 1440,
+    "theme": "dark",
+    "overflowX": false,
+    "errs": []
+  },
+  {
+    "name": "dark-execution",
+    "sw": 1440,
+    "cw": 1440,
+    "theme": "dark",
+    "overflowX": false,
+    "errs": []
+  },
+  {
+    "name": "dark-settings",
+    "sw": 1440,
+    "cw": 1440,
+    "theme": "dark",
+    "overflowX": false,
+    "errs": []
+  }
+]

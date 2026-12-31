@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "SuperAgent",
-    "description": "本地 Track 优先、可选自建 GitLab 多仓监控与一键安装 glab 的静默控制面：需求对接底部浮岛输入框、跨仓追踪、全新项目与临时沙箱。",
+    "description": "多工作区统一指挥台：Router 派单、Worker 并行执行、Issue 内澄清与 GitHub/GitLab 触发。",
     "detail": "detail/DETAIL.zh-CN.md"
   }
 }

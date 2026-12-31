@@ -1,0 +1,6 @@
+
+> @aiwayds/dsh-superagent@0.3.19 build
+> tsc -p tsconfig.json && node scripts/build-client.mjs
+
+build-client: OK — lib/client.js verified as classic script
+BUILD_OK
