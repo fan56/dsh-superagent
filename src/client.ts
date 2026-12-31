@@ -601,7 +601,9 @@ void (function dshSuperAgentClient() {
       position: relative;
       border-radius: 16px; background: var(--sa-live-bg); border: 1px solid var(--sa-live-border);
       box-shadow: 0 4px 18px rgba(12, 91, 102, 0.06); overflow: hidden; transition: all 0.2s ease;
+      width: 100%; max-width: 100%; min-width: 0; container-type: inline-size;
     }
+    .sa-live-stage { width: 100%; max-width: 100%; min-width: 0; }
     .sa-live-header {
       min-height: 40px; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between;
       gap: 10px; border-bottom: 1px solid var(--sa-border-l4); flex-wrap: wrap; user-select: none;
@@ -638,9 +640,9 @@ void (function dshSuperAgentClient() {
     }
     .sa-live-body { position: relative; padding: 10px 12px; }
     .sa-orbit-layout {
-      display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: start; min-height: 0;
+      display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 20px; align-items: start; min-height: 0;
     }
-    .sa-orbit-canvas { position: relative; width: 100%; max-width: 120px; aspect-ratio: 296 / 286; height: auto; margin: 0; }
+    .sa-orbit-canvas { position: relative; width: 100%; max-width: 320px; aspect-ratio: 296 / 286; height: auto; margin: 0; }
     .sa-orbit-svg { width: 100%; height: 100%; display: block; overflow: visible; }
     @keyframes saHubBreath {
       0%, 100% { transform: scale(0.95); opacity: 0.35; }
@@ -771,7 +773,12 @@ void (function dshSuperAgentClient() {
       border: 1.5px solid var(--sa-ok-fg); opacity: 0.45; animation: saBeaconPulse 3.6s ease-out infinite;
     }
     @media (max-width: 720px) {
-      .sa-orbit-layout { grid-template-columns: auto minmax(0, 1fr); }
+      .sa-orbit-layout { grid-template-columns: minmax(0, 1fr); }
+      .sa-orbit-canvas { margin: 0 auto; }
+    }
+    @container (max-width: 820px) {
+      .sa-orbit-layout { grid-template-columns: minmax(0, 1fr); }
+      .sa-orbit-canvas { margin: 0 auto; }
     }
     @media (prefers-reduced-motion: reduce) {
       .sa-live-beacon::after, .sa-mini-pip, .sa-orbit-core-glow, .sa-roster-row, .sa-serene-ring::after, .sa-issue-progress-bar, .sa-spin-dot {
@@ -969,11 +976,11 @@ void (function dshSuperAgentClient() {
 
     /* Overview: attention queue + live execution orbit dual panel */
     .sa-overview-panels {
-      display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-      gap: 14px; align-items: start;
+      display: grid; grid-template-columns: minmax(0, 1fr);
+      gap: 14px; align-items: start; width: 100%; max-width: 100%; min-width: 0;
     }
     .sa-needs-panel {
-      display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0;
+      display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 100%; min-width: 0; min-height: 0;
       padding: 12px; border: 1px solid var(--sa-border); border-radius: 14px;
       background: var(--sa-surface); box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
     }
@@ -1375,6 +1382,8 @@ void (function dshSuperAgentClient() {
 
   const ORBIT_MAX_ISSUES = 10
   const ORBIT_FLAT_TASK_LIMIT = 12
+  const ORBIT_DONE_TTL_MS = 10 * 60 * 1000
+  const ORBIT_DONE_LIST_VISIBLE = 2
   const ORBIT_CX = 148
   const ORBIT_CY = 143
   const ORBIT_FLASH_MS = 4000
@@ -1521,6 +1530,7 @@ void (function dshSuperAgentClient() {
 
       function LiveOrbitStage(props: {
         groups: any[]
+        completedTasks?: any[]
         hiddenGroupCount: number
         activeSlots: number
         maxSlots: number
@@ -1535,12 +1545,13 @@ void (function dshSuperAgentClient() {
         onOpenTrack: (trackId: string) => void
         onOpenAllExec: () => void
       }) {
-        const { groups, hiddenGroupCount, activeSlots, maxSlots, collapsed, paused = false, resumableCount = 0, busy = false, onHaltAll, onResumeAll, onToggleCollapse, onSelectTask, onOpenTrack, onOpenAllExec } = props
+        const { groups, completedTasks = [], hiddenGroupCount, activeSlots, maxSlots, collapsed, paused = false, resumableCount = 0, busy = false, onHaltAll, onResumeAll, onToggleCollapse, onSelectTask, onOpenTrack, onOpenAllExec } = props
         const [hoverId, setHoverId] = useState('')
         const [legendFilter, setLegendFilter] = useState('')
         const [focusedGroupId, setFocusedGroupId] = useState('')
         const [flashingIds, setFlashingIds] = useState({} as Record<string, boolean>)
         const [tipState, setTipState] = useState(null as null | { x: number; y: number; item: any })
+        const [doneListExpanded, setDoneListExpanded] = useState(false)
         const liveShellRef = useRef(null as any)
 
         const updateTip = (e: any, item: any) => {
@@ -1729,7 +1740,7 @@ void (function dshSuperAgentClient() {
         useEffect(() => {
           const rafFn = (globalThis as any).requestAnimationFrame
           const cafFn = (globalThis as any).cancelAnimationFrame
-          if (collapsed || groups.length === 0 || typeof rafFn !== 'function') return
+          if (collapsed || (groups.length === 0 && completedTasks.length === 0) || typeof rafFn !== 'function') return
           let rafId = 0
           let active = true
           let last = typeof performance !== 'undefined' ? performance.now() : Date.now()
@@ -2043,7 +2054,7 @@ void (function dshSuperAgentClient() {
             active = false
             if (rafId && typeof cafFn === 'function') cafFn(rafId)
           }
-        }, [collapsed, groups.length, focusedGroupId, isFlatMode])
+        }, [collapsed, groups.length, focusedGroupId, isFlatMode, completedTasks.length])
 
         const liveIssueCount = groups.filter((g: any) => g.activeCount > 0).length
         const liveTaskCount = allTasks.filter((t: any) => t.stage !== 'done').length
@@ -2062,6 +2073,34 @@ void (function dshSuperAgentClient() {
         const arcOffset = circ * (1 - activeSlots / Math.max(1, maxSlots))
         const hubCount = focusedGroup ? focusedGroup.activeCount : (isFlatMode ? liveTaskCount : liveIssueCount)
         const hubLabel = focusedGroup ? '子任务活跃' : (isFlatMode ? '任务活跃' : '活跃 Issue')
+        const activeRosterGroups = groups
+          .map((g: any) => {
+            const ts = (g.tasks ?? []).filter((t: any) => !t.userConfirmedDone)
+            return { ...g, tasks: ts, doneCount: ts.filter((t: any) => t.stage === 'done').length }
+          })
+          .filter((g: any) => g.tasks.length > 0)
+        const hiddenDone = completedTasks.slice(ORBIT_DONE_LIST_VISIBLE)
+        const renderDoneRow = (t: any) => h('div', {
+          key: t.id,
+          className: 'sa-roster-row done',
+          'data-testid': 'done-task-row',
+          'data-task-id': t.id,
+          title: t.title,
+          onMouseEnter: (e: any) => { setHoverId(t.id); updateTip(e, { kind: 'task', task: t }) },
+          onMouseMove: (e: any) => updateTip(e, { kind: 'task', task: t }),
+          onMouseLeave: () => { setHoverId(''); setTipState(null) },
+          onClick: () => onSelectTask(t),
+        },
+          h('div', { className: 'sa-roster-left' },
+            renderLegendShape('done', ORBIT_STAGE_META.done.color),
+            h('span', { className: 'sa-state-bracket done' }, `[${ORBIT_STAGE_META.done.label}]`),
+            h('span', { className: 'sa-roster-repo' }, t.repo),
+            t.ticketKey ? h('span', { className: 'sa-mono', style: { fontSize: 10.5, color: 'var(--sa-muted)', flexShrink: 0 } }, `#${t.ticketKey}`) : null,
+          ),
+          h('div', { className: 'sa-roster-right' },
+            h('span', { className: 'sa-meta-time' }, t.elapsed),
+          ),
+        )
 
         return h('section', { className: 'sa-section sa-live-stage', 'data-testid': 'live-orbit-stage' },
           h('div', { ref: liveShellRef, className: `sa-live-shell ${collapsed ? 'collapsed' : ''}`, 'data-testid': 'live-shell' },
@@ -2097,14 +2136,14 @@ void (function dshSuperAgentClient() {
               ),
             ),
             !collapsed ? h('div', { className: 'sa-live-body' },
-              groups.length === 0
+              groups.length === 0 && completedTasks.length === 0
                 ? h('div', { className: 'sa-idle-serene' },
                   h('div', { className: 'sa-serene-ring' }, h('span', { className: 'sa-dot inline ok', style: { width: 10, height: 10 } })),
                   h('div', null, '当前无执行中 Worker · SuperAgent 安静守候新需求'),
                 )
                 : h('div', null,
                   h('div', { className: 'sa-orbit-layout' },
-                    h('div', { className: 'sa-orbit-canvas' },
+                    h('div', { className: 'sa-orbit-canvas', 'data-orbit-task-ids': groups.flatMap((g: any) => (g.tasks ?? []).map((t: any) => t.id)).join(',') },
                       h('svg', {
                         ref: svgRef,
                         className: 'sa-orbit-svg',
@@ -2187,7 +2226,7 @@ void (function dshSuperAgentClient() {
                       ),
                     ),
                     h('div', { className: 'sa-roster' },
-                      ...groups.map((g: any) => {
+                      ...activeRosterGroups.map((g: any) => {
                         const hasMultipleTasks = (g.tasks?.length ?? 0) > 1
                         const soloTask = !hasMultipleTasks ? (g.tasks?.[0] ?? null) : null
                         const isExpanded = hasMultipleTasks && (isFlatMode || focusedGroup?.id === g.id)
@@ -2291,6 +2330,23 @@ void (function dshSuperAgentClient() {
                           ) : null,
                         )
                       }),
+                      ...completedTasks.slice(0, ORBIT_DONE_LIST_VISIBLE).map(renderDoneRow),
+                      hiddenDone.length > 0
+                        ? h('button', {
+                          type: 'button',
+                          key: '__done_toggle',
+                          className: 'sa-roster-hidden-note sa-done-list-toggle',
+                          'data-testid': 'done-list-toggle',
+                          onClick: () => setDoneListExpanded((v: boolean) => !v),
+                        }, doneListExpanded ? '收起其余已完成 ▴' : `展开其余 ${hiddenDone.length} 个已完成 ▾`)
+                        : null,
+                      doneListExpanded && hiddenDone.length > 0
+                        ? h('div', {
+                          key: '__done_extra',
+                          className: 'sa-roster-done-extra',
+                          'data-testid': 'done-list-extra',
+                        }, ...hiddenDone.map(renderDoneRow))
+                        : null,
                       hiddenGroupCount > 0 ? h('div', {
                         key: '__hidden_note',
                         className: 'sa-roster-hidden-note',
@@ -3666,11 +3722,19 @@ void (function dshSuperAgentClient() {
               updatedAt: s.updatedAt || startTs || 0,
               elapsed: fmtElapsed(startTs, endTs),
               fadeOut: false,
+              userConfirmedDone: s.state === 'done',
+              doneConfirmedAt: s.state === 'done' ? (s.confirmedAt || s.endedAt || s.updatedAt || 0) : 0,
             })
           }
 
+          const orbitNowMs = Date.now()
+          const starOrbitTasks = orbitTasks.filter((t: any) => !(t.userConfirmedDone && orbitNowMs - (t.doneConfirmedAt || 0) >= ORBIT_DONE_TTL_MS))
+          const completedOrbitTasks = orbitTasks
+            .filter((t: any) => t.userConfirmedDone)
+            .sort((a: any, b: any) => (b.doneConfirmedAt || b.endTs || b.updatedAt || 0) - (a.doneConfirmedAt || a.endTs || a.updatedAt || 0))
+
           const groupMap = new Map<string, any>()
-          for (const t of orbitTasks) {
+          for (const t of starOrbitTasks) {
             let g = groupMap.get(t.groupId)
             if (!g) {
               g = {
@@ -3868,6 +3932,7 @@ void (function dshSuperAgentClient() {
             ),
             h(LiveOrbitStage, {
               groups: visibleOrbitGroups,
+              completedTasks: completedOrbitTasks,
               hiddenGroupCount: hiddenOrbitGroupCount,
               activeSlots,
               maxSlots,

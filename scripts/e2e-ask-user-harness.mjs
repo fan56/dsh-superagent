@@ -120,6 +120,7 @@ runtime.store.upsertSession({
   turns: 3, toolCalls: 5, inputTokens: 1200, outputTokens: 300, pendingQuestionCount: 0, holdsSlot: false,
   modelLabel: 'orchestrator', phase: 'review',
   createdAt: now - 600_000, startedAt: now - 600_000, endedAt: now - 300_000, updatedAt: now - 300_000,
+  confirmedAt: now - 300_000,
   lastSummary: '已完成子任务并在实时执行动态的完成环中保留。',
 })
 runtime.store.upsertSession({
@@ -145,6 +146,45 @@ runtime.store.upsertSession({
   modelLabel: 'orchestrator',
   createdAt: now - 90_000, startedAt: now - 90_000, endedAt: now - 20_000, updatedAt: now - 20_000,
   lastSummary: '已完成改动，等待你确认通过。',
+})
+
+// Extra user-confirmed done sessions (no track) exercising the 10m orbit TTL and the
+// "latest 2 completed, rest folded" list rule.
+runtime.store.upsertSession({
+  id: 'sess_c1', ticketKey: 'T-811', workspaceId: 'ws_e2e',
+  title: '刚确认完成的任务甲', state: 'done', awaitingReview: false, orchestratorEnabled: true,
+  turns: 2, toolCalls: 2, inputTokens: 300, outputTokens: 100, pendingQuestionCount: 0, holdsSlot: false,
+  modelLabel: 'orchestrator', phase: 'review',
+  createdAt: now - 3_000_000, startedAt: now - 3_000_000, endedAt: now - 2_400_000, updatedAt: now - 120_000,
+  confirmedAt: now - 120_000,
+  lastSummary: '已完成并刚被用户确认完成。',
+})
+runtime.store.upsertSession({
+  id: 'sess_c2', ticketKey: 'T-812', workspaceId: 'ws_e2e',
+  title: '刚确认完成的任务乙', state: 'done', awaitingReview: false, orchestratorEnabled: true,
+  turns: 2, toolCalls: 2, inputTokens: 300, outputTokens: 100, pendingQuestionCount: 0, holdsSlot: false,
+  modelLabel: 'orchestrator', phase: 'review',
+  createdAt: now - 3_000_000, startedAt: now - 3_000_000, endedAt: now - 240_000, updatedAt: now - 240_000,
+  confirmedAt: now - 240_000,
+  lastSummary: '已完成并被用户确认完成。',
+})
+runtime.store.upsertSession({
+  id: 'sess_old1', ticketKey: 'T-813', workspaceId: 'ws_e2e',
+  title: '超时已确认任务一', state: 'done', awaitingReview: false, orchestratorEnabled: true,
+  turns: 2, toolCalls: 2, inputTokens: 300, outputTokens: 100, pendingQuestionCount: 0, holdsSlot: false,
+  modelLabel: 'orchestrator', phase: 'review',
+  createdAt: now - 3_000_000, startedAt: now - 3_000_000, endedAt: now - 2_400_000, updatedAt: now - 720_000,
+  confirmedAt: now - 720_000,
+  lastSummary: '确认已满 10 分钟，应移出星轨。',
+})
+runtime.store.upsertSession({
+  id: 'sess_old2', ticketKey: 'T-814', workspaceId: 'ws_e2e',
+  title: '超时已确认任务二', state: 'done', awaitingReview: false, orchestratorEnabled: true,
+  turns: 2, toolCalls: 2, inputTokens: 300, outputTokens: 100, pendingQuestionCount: 0, holdsSlot: false,
+  modelLabel: 'orchestrator', phase: 'review',
+  createdAt: now - 3_000_000, startedAt: now - 3_000_000, endedAt: now - 1_500_000, updatedAt: now - 1_500_000,
+  confirmedAt: now - 1_500_000,
+  lastSummary: '确认已久，应移出星轨。',
 })
 
 for (let i = 1; i <= 4; i++) {

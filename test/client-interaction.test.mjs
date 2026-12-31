@@ -504,7 +504,7 @@ test('overview renders capped needs panel with total count, live orbit in place 
     // No "最近完成" panel or text anywhere.
     assert.equal(findAll(ui.tree, n => n.className && n.className.includes('sa-recent-panel')).length, 0)
     assert.equal(textOf(ui.tree).includes('最近完成'), false)
-    // Live orbit stage is the second child of overview panels (replacing recent panel).
+    // Overview panels stack vertically in DOM order: needs first, live orbit directly below.
     const panels = findAll(ui.tree, n => n.className && n.className.includes('sa-overview-panels'))[0]
     assert.ok(panels)
     assert.equal(panels.children.length, 2)
@@ -517,8 +517,10 @@ test('overview renders capped needs panel with total count, live orbit in place 
     assert.ok(doneRow.length >= 1, 'done task row should stay visible')
     const source = CLIENT_SOURCE()
     assert.ok(source.includes('.sa-needs-list {\n      display: flex; flex-direction: column; gap: 8px; overflow-y: auto;'))
-    assert.ok(source.includes('.sa-orbit-canvas { position: relative; width: 100%; max-width: 120px;'))
-    assert.ok(source.includes('grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)'))
+    assert.ok(source.includes('.sa-orbit-canvas { position: relative; width: 100%; max-width: 320px;'))
+    assert.ok(source.includes('display: grid; grid-template-columns: minmax(0, 1fr);'))
+    assert.equal(source.includes('grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)'), false)
+    assert.ok(source.includes('.sa-live-stage { width: 100%; max-width: 100%; min-width: 0; }'))
     assert.ok(source.includes('.sa-state-bracket.done { background: var(--sa-surface-2); color: var(--sa-muted); }'))
     assert.ok(source.includes('.sa-roster-row.done, .sa-roster-row.done:hover, .sa-roster-row.done.hot'))
     assert.ok(source.includes('node.opacity = 0.62'))
@@ -681,6 +683,110 @@ test('confirming track completion and session approval returns to overview and c
     assert.equal(runtime.store.getSession('sess_solo').awaitingReview, false)
   } finally {
     ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('orbit removes user-confirmed done after 10m and folds completed list beyond latest 2', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-done-rules-'))
+  const dir2 = mkdtempSync(path.join(tmpdir(), 'sa-ui-done-only-'))
+  let ui
+  let ui2
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir })
+    const now = Date.now()
+    seedStore(runtime, dir, {
+      sessions: [
+        session({ id: 'c_1m', ticketKey: 'T-51', title: 'done 1m', state: 'done', awaitingReview: false, confirmedAt: now - 60_000, endedAt: now - 30 * 60_000, updatedAt: now - 60_000 }),
+        session({ id: 'c_4m', ticketKey: 'T-52', title: 'done 4m', state: 'done', awaitingReview: false, confirmedAt: now - 4 * 60_000, endedAt: now - 4 * 60_000, updatedAt: now - 4 * 60_000 }),
+        session({ id: 'c_9m55', ticketKey: 'T-53', title: 'done 9m55', state: 'done', awaitingReview: false, confirmedAt: now - (10 * 60_000 - 5_000), endedAt: now - 60 * 60_000, updatedAt: now - (10 * 60_000 - 5_000) }),
+        session({ id: 'c_10m05', ticketKey: 'T-54', title: 'done 10m05', state: 'done', awaitingReview: false, confirmedAt: now - (10 * 60_000 + 5_000), endedAt: now - 60 * 60_000, updatedAt: now - (10 * 60_000 + 5_000) }),
+        session({ id: 'c_25m', ticketKey: 'T-55', title: 'done 25m', state: 'done', awaitingReview: false, confirmedAt: now - 25 * 60_000, endedAt: now - 25 * 60_000, updatedAt: now - 25 * 60_000 }),
+        session({ id: 'idle_30m', ticketKey: 'T-56', title: 'idle awaiting review', state: 'idle', awaitingReview: true, endedAt: now - 30 * 60_000, updatedAt: now - 30 * 60_000 }),
+        session({ id: 'run_1', ticketKey: 'T-57', title: 'running', state: 'running', holdsSlot: true, createdAt: now - 60_000, updatedAt: now - 1_000 }),
+      ],
+    })
+    ui = mountClient(runtime)
+    await ui.settle()
+    const canvas = findAll(ui.tree, n => n.props && n.props['data-orbit-task-ids'] !== undefined)[0]
+    assert.ok(canvas, 'orbit canvas should render')
+    const ids = String(canvas.props['data-orbit-task-ids']).split(',').filter(Boolean).sort()
+    assert.deepEqual(ids, ['sess:c_1m', 'sess:c_4m', 'sess:c_9m55', 'sess:idle_30m', 'sess:run_1'])
+    const doneRows = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'done-task-row')
+    const rowIds = () => doneRows().map(n => n.props['data-task-id'])
+    assert.deepEqual(rowIds(), ['sess:c_1m', 'sess:c_4m'])
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'done-list-extra').length, 0)
+    const toggle = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'done-list-toggle')[0]
+    assert.ok(toggle())
+    assert.ok(textOf(toggle()).includes('3'))
+    click(toggle())
+    ui.renderTree()
+    assert.equal(doneRows().length, 5)
+    const extra = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'done-list-extra')[0]
+    assert.ok(extra)
+    const extraIds = findAll(extra, n => n.props && n.props['data-testid'] === 'done-task-row').map(n => n.props['data-task-id'])
+    assert.deepEqual(extraIds, ['sess:c_9m55', 'sess:c_10m05', 'sess:c_25m'])
+    assert.ok(textOf(toggle()).includes('收起'))
+    click(toggle())
+    ui.renderTree()
+    assert.equal(doneRows().length, 2)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'done-list-extra').length, 0)
+
+    // Only an expired user-confirmed task: orbit still renders (empty), list keeps it, no toggle.
+    const runtime2 = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir2 })
+    seedStore(runtime2, dir2, {
+      sessions: [
+        session({ id: 'c_25m', ticketKey: 'T-61', title: 'only old done', state: 'done', awaitingReview: false, confirmedAt: now - 25 * 60_000, endedAt: now - 25 * 60_000, updatedAt: now - 25 * 60_000 }),
+      ],
+    })
+    ui2 = mountClient(runtime2)
+    await ui2.settle()
+    const canvas2 = findAll(ui2.tree, n => n.props && n.props['data-orbit-task-ids'] !== undefined)[0]
+    assert.ok(canvas2)
+    assert.equal(canvas2.props['data-orbit-task-ids'], '')
+    const rows2 = findAll(ui2.tree, n => n.props && n.props['data-testid'] === 'done-task-row')
+    assert.deepEqual(rows2.map(n => n.props['data-task-id']), ['sess:c_25m'])
+    assert.equal(findAll(ui2.tree, n => n.props && n.props['data-testid'] === 'done-list-toggle').length, 0)
+  } finally {
+    ui?.unmount()
+    ui2?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir2, { recursive: true, force: true })
+  }
+})
+
+test('runtime stamps confirmedAt on user confirmation without overwriting turn endedAt', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-confirmed-at-'))
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir })
+    const now = Date.now()
+    const idleEndedAt = now - 30 * 60_000
+    const priorConfirmedAt = now - 20 * 60_000
+    seedStore(runtime, dir, {
+      sessions: [
+        session({ id: 's_idle', ticketKey: 'T-41', title: 'Idle reviewable', state: 'idle', awaitingReview: true, endedAt: idleEndedAt, updatedAt: idleEndedAt, trackId: 'TRK-C' }),
+        session({ id: 's_done', ticketKey: 'T-42', title: 'Already confirmed', state: 'done', awaitingReview: false, endedAt: now - 25 * 60_000, confirmedAt: priorConfirmedAt, updatedAt: priorConfirmedAt, trackId: 'TRK-C' }),
+      ],
+      tracks: [track({ id: 'TRK-C', title: 'Confirmable Issue', trackDir: path.join(dir, 'tracks', 'TRK-C'), sessionIds: ['s_idle', 's_done'], primarySessionId: 's_idle' })],
+    })
+    const t0 = Date.now()
+    runtime.approveSession('s_idle')
+    const approved = runtime.store.getSession('s_idle')
+    assert.equal(approved.state, 'done')
+    assert.ok(approved.confirmedAt >= t0 && approved.confirmedAt - t0 < 5000, 'confirmedAt should stamp approval time')
+    assert.equal(approved.endedAt, idleEndedAt, 'approval must not overwrite turn endedAt')
+    await runtime.finishTrack('TRK-C')
+    const afterTrack = runtime.store.getSession('s_idle')
+    const sibling = runtime.store.getSession('s_done')
+    assert.equal(afterTrack.confirmedAt, sibling.confirmedAt)
+    assert.ok(afterTrack.confirmedAt - t0 < 5000)
+    assert.equal(runtime.store.getTrack('TRK-C').state, 'done')
+    runtime.store.upsertSession(session({ id: 's_fin', ticketKey: 'T-43', title: 'Running to finish', state: 'running', holdsSlot: true, createdAt: t0, updatedAt: t0 }))
+    await runtime.finishSession('s_fin')
+    const finished = runtime.store.getSession('s_fin')
+    assert.equal(finished.confirmedAt, finished.endedAt)
+    assert.ok(finished.confirmedAt >= t0)
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })

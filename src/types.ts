@@ -428,6 +428,8 @@ export interface ManagedSession {
   startedAt?: number
   updatedAt: number
   endedAt?: number
+  /** Timestamp when the user confirmed/finished this session as done (distinct from turn-end `endedAt`). */
+  confirmedAt?: number
 }
 
 export interface QuestionOptionSnapshot {

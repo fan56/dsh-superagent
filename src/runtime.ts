@@ -1757,6 +1757,7 @@ export class SuperAgentRuntime {
         session.awaitingReview = false
         session.holdsSlot = true
         session.endedAt = undefined
+        session.confirmedAt = undefined
         session.pendingPrompt = undefined
         session.pendingImages = undefined
         session.updatedAt = now
@@ -2427,6 +2428,7 @@ export class SuperAgentRuntime {
     managed.pendingImages = undefined
     managed.pendingQuestionCount = 0
     managed.endedAt = now
+    managed.confirmedAt = now
     managed.updatedAt = now
     this.store.upsertSession(managed)
     if (managed.trackId) {
@@ -2489,6 +2491,13 @@ export class SuperAgentRuntime {
       }
     }
     const now = Date.now()
+    for (const s of linked) {
+      if (s.state === 'done') {
+        s.confirmedAt = now
+        s.updatedAt = now
+        this.store.upsertSession(s)
+      }
+    }
     for (const r of this.store.data.requests) {
       if (r.trackId === trackId && r.state !== 'done' && r.state !== 'cancelled') {
         r.state = 'done'
@@ -2731,10 +2740,12 @@ export class SuperAgentRuntime {
   approveSession(sessionId: string): ManagedSession | undefined {
     const managed = this.store.getSession(sessionId)
     if (!managed) return undefined
+    const now = Date.now()
     managed.awaitingReview = false
     managed.state = 'done'
-    managed.endedAt ??= Date.now()
-    managed.updatedAt = Date.now()
+    managed.endedAt ??= now
+    managed.confirmedAt = now
+    managed.updatedAt = now
     this.store.upsertSession(managed)
     if (managed.trackId) {
       const tr = this.store.getTrack(managed.trackId)

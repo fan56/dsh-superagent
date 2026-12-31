@@ -50,3 +50,13 @@
 - 浏览器 E2E（真实 Chromium 1280x577，`scripts/e2e-ask-user-harness.mjs` + `scripts/e2e-client-runtime.js`）：加载编译后的 `lib/client.js`，使用真实 Cordis `UserQuestionService` 与 `SuperAgentRuntime`，由真实 `ctx.userQuestions.ask` 发起澄清 → 概览显示 `需要我处理 (6)`、星环 120px、无最近完成 → 点击问题卡进 Issue 详情（sess_pend 待回答、sess_run 运行中、sess_done 已完成）→ 选项提交 → `answerStatus=resolved` 且 `answer.answers=[{id:'scope',selected:['前后端与测试 (Recommended)']}]`，QA 流出现「需求澄清」→ 点击「确认完成」回概览且详情关闭 → 概览「关闭 Issue」通过后 sess_review=done。
 - 发布：`npm publish --access public --registry=https://registry.npmjs.org` → exit 0 `+ @aiwayds/dsh-superagent@0.3.15`；registry version 端点 200，dist-tags latest=0.3.15；下载真实 tarball 解包后 `lib/client.js` / `lib/runtime.js` / `lib/question-queue.js` / `lib/panel-rpc.js` 与本地构建 sha256 全部一致；`需要我处理 (` 1 次、`最近完成` 0 次、`max-width: 120px` 1 次、`sa-issue-question-card` 2 次、`issue/reply` 1 次、`source: { kind: 'user' }` 1 次、`replyInIssue` 1 次、`grilling` 3 次、`wayfinder` 6 次。`npm pack --dry-run` 清单无 `.proof/`、`proof/`、`scratch/`、隐藏目录或绝对路径。
 - 证据原始文件与 `report.md` 只保存在本机离线 proof 目录（以及 `~/.dsh/proof/t-7-ui-ask-user/` 供 SuperAgent 发现）；按 proof 规范不提交进 Git、不放进 npm 包。
+
+## 0.3.16 概览与星轨规则跟进
+
+按用户后续反馈（三条连续指令）：
+
+1. **上下布局 + 星轨放大**：「这个布局不对， 实时行动 应该在 需要我处理的下面， 现在的 星轨太小了」——`.sa-overview-panels` 改为单列 `minmax(0, 1fr)`，概览顺序为「需要我处理」在上、「实时执行动态」正下方、「系统问题」随后；`.sa-orbit-canvas` `max-width` 120px → `320px`，`.sa-orbit-layout` 左列 `320px`。
+2. **完成项 10 分钟移出星轨 + 已完成列表 2 条折叠**：「用户确定完成的任务 10m 后 不再显示在星轨上， 完成的任务 列表 只显示最近的 2 个，其他折叠」——`ManagedSession` 新增 `confirmedAt`（`finishSession`/`approveSession`/`finishTrack` 写入，区别于 turn 结束的 `endedAt`）；`renderOverview` 中以 `confirmedAt`（旧数据回退 `endedAt/updatedAt`）为起点过滤 `state === 'done'` 的 session，满 10 分钟（`ORBIT_DONE_TTL_MS = 600000`）后不再进入星轨 `groups`；已完成任务按确认时间倒序在实时面板列表中只展示最近 2 个（`ORBIT_DONE_LIST_VISIBLE = 2`），其余默认折叠为「展开其余 N 个已完成」按钮，可展开/收起；`idle`（等待验收）不算用户确认完成，保留在星轨。
+3. **两面板横向宽度自适应**：「最后 UI 需要处理的 实时状态 横向 宽度 自动适应」——`.sa-overview-panels`/`.sa-live-stage`/`.sa-live-shell`/`.sa-needs-panel` 统一 `width: 100%; max-width: 100%; min-width: 0`；`.sa-live-shell` 设 `container-type: inline-size`，`@container (max-width: 820px)` 与 `@media (max-width: 720px)` 下 `.sa-orbit-layout` 自动堆叠为单列、星轨居中，宽容器下保持 320px 星轨 + 弹性列表；两面板随宿主容器宽度伸缩且无横向溢出。
+
+测试与发布记录见本次 0.3.16 的离线 Proof 报告（本机 proof 目录，不入库）与 npm / git tag `v0.3.16`。
