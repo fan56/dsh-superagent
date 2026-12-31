@@ -414,6 +414,15 @@ void (function dshSuperAgentClient() {
     .sa-tag.teal { background: var(--sa-teal-bg); color: var(--sa-teal-fg); }
     .sa-tag.mono { font-family: var(--sa-mono); font-size: 10.5px; }
 
+    .sa-artifact-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%; }
+    a.sa-artifact-tag {
+      text-decoration: none; cursor: pointer; border: 1px solid transparent; max-width: 100%;
+      overflow: hidden; text-overflow: ellipsis; transition: box-shadow 0.12s ease, filter 0.12s ease;
+    }
+    a.sa-artifact-tag:hover { text-decoration: none; filter: brightness(0.96); box-shadow: 0 0 0 1px currentColor inset; }
+    body[data-ds-dark-theme] .sa-root a.sa-artifact-tag:hover { filter: brightness(1.18); }
+    .sa-artifact-tag .sa-artifact-draft { font-size: 10px; opacity: 0.88; margin-left: 3px; font-family: inherit; }
+
     .sa-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .sa-pill {
       height: 27px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--sa-border);
@@ -1735,6 +1744,47 @@ void (function dshSuperAgentClient() {
     if (state === 'failed') return '异常'
     if (state === 'aborted') return '已取消'
     return state
+  }
+
+  function artifactTagView(a: any): { label: string; cls: string; isDraft: boolean; title: string; status: string } {
+    const kind = String(a?.kind ?? '')
+    const status = String(a?.status ?? 'Unknown')
+    let label = String(a?.label ?? '')
+    if (!label) {
+      if (kind === 'release') label = `Release ${String(a?.tag ?? '')}`.trim()
+      else if (kind === 'mr') label = `MR !${Number(a?.number ?? 0)}`
+      else label = `PR #${Number(a?.number ?? 0)}`
+    }
+    let tone = ''
+    if (kind === 'release') {
+      tone = 'teal'
+    } else if (status === 'Open') {
+      tone = 'ok'
+    } else if (status === 'Merged') {
+      tone = 'purple'
+    } else if (status === 'Draft') {
+      tone = 'warn'
+    } else if (status === 'Closed') {
+      tone = ''
+    } else {
+      tone = 'accent'
+    }
+    const cls = ['sa-tag', 'sa-artifact-tag', 'mono', tone].filter(Boolean).join(' ')
+    const isDraft = kind !== 'release' && status === 'Draft'
+    const kindLabel = kind === 'release' ? 'Release' : (kind === 'mr' ? 'MR' : 'PR')
+    const statusLabel = kind === 'release'
+      ? '已发布'
+      : (status === 'Open' ? 'Open'
+        : (status === 'Merged' ? 'Merged'
+          : (status === 'Draft' ? 'Draft'
+            : (status === 'Closed' ? 'Closed' : '状态未知或查询中'))))
+    const title = [
+      `${kindLabel} · ${statusLabel}`,
+      a?.repo ? String(a.repo) : '',
+      a?.title ? String(a.title) : '',
+      '点击在新窗口打开',
+    ].filter(Boolean).join(' · ')
+    return { label, cls, isDraft, title, status }
   }
 
   function avoidTopLabelAngle(rad: number): number {
@@ -3324,6 +3374,27 @@ void (function dshSuperAgentClient() {
           void refresh()
         }
 
+        const renderArtifactTags = (items: any, keyPrefix: string) => {
+          const list = Array.isArray(items) ? items.filter((a: any) => a && a.url) : []
+          if (list.length === 0) return null
+          return h('div', { className: 'sa-artifact-tags', onClick: (e: any) => e.stopPropagation() },
+            ...list.map((a: any, idx: number) => {
+              const v = artifactTagView(a)
+              return h('a', {
+                key: a.key || `${keyPrefix}-${idx}`,
+                href: String(a.url),
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                className: v.cls,
+                title: v.title,
+                'data-artifact-key': a.key || `${keyPrefix}-${idx}`,
+                'data-artifact-kind': a.kind || '',
+                onClick: (e: any) => e.stopPropagation(),
+              }, h('span', null, v.label), v.isDraft ? h('span', { className: 'sa-artifact-draft' }, 'Draft') : null)
+            }),
+          )
+        }
+
         const openIssueForSession = (sessionId: string) => {
           const sess = sessions.find((x: any) => x.id === sessionId)
           setDockedKey('')
@@ -4262,6 +4333,7 @@ void (function dshSuperAgentClient() {
               onDock: () => openIssueForSession(q.sessionId),
               sessionId: q.sessionId,
               isQuestion: true,
+              artifacts: s?.artifacts,
             })
           }
           for (const s of failedSessions) {
@@ -4272,6 +4344,7 @@ void (function dshSuperAgentClient() {
               onDock: () => { setDockedKey(`s:${s.id}`); setTimeout(() => textareaRef.current?.focus?.(), 30) },
               sessionId: s.id,
               canFinish: true,
+              artifacts: s.artifacts,
             })
           }
           for (const rc of reviewCardsMeta) {
@@ -4300,6 +4373,7 @@ void (function dshSuperAgentClient() {
                 detailSessionId: firstSid,
                 ...(rc.linked.length === 1 && firstSid ? { sessionId: firstSid } : {}),
                 isTrackReview: true,
+                artifacts: rc.track.artifacts,
               })
             } else if (rc.session) {
               const s = rc.session
@@ -4316,6 +4390,7 @@ void (function dshSuperAgentClient() {
                 onReplyDock: () => { setDockedKey(`s:${s.id}`); setTimeout(() => textareaRef.current?.focus?.(), 30) },
                 sessionId: s.id,
                 isReview: true,
+                artifacts: s.artifacts,
               })
             }
           }
@@ -4535,6 +4610,7 @@ void (function dshSuperAgentClient() {
                           h('span', { className: `sa-tag ${c.dot === 'ok' ? 'ok' : (c.dot === 'err' ? 'err' : 'warn')}` }, c.badge),
                           dockedKey === c.key ? h('span', { className: 'sa-tag accent' }, '已对接输入框') : null,
                         ),
+                        c.artifacts?.length ? renderArtifactTags(c.artifacts, 'ov-' + c.key) : null,
                         c.desc ? h('div', { className: 'sa-row-desc' }, c.desc) : null,
                         h('div', { className: 'sa-row-meta' }, ...c.meta.map((m: string, i: number) => h('span', { key: i }, m))),
                       ),
@@ -5990,6 +6066,7 @@ void (function dshSuperAgentClient() {
                       h('span', { className: `sa-verdict ${verdictClass(tVerdict)}` }, tLabel),
                       rep?.summaryModel ? h('span', { className: 'sa-tag mono' }, rep.summaryModel) : null,
                     ),
+                    renderArtifactTags(track.artifacts, 'track-detail-' + track.id),
                     h('h2', { style: { margin: '4px 0 0', fontSize: 17 } }, track.title),
                   ),
                   h('div', { className: 'sa-row-actions' },
@@ -6054,6 +6131,7 @@ void (function dshSuperAgentClient() {
                                   onClick: (e: any) => { e.stopPropagation(); void copyText(s.id, '已复制 Session ID') },
                                 }, s.id),
                               ),
+                              renderArtifactTags(s.artifacts, 'track-sess-' + s.id),
                               h('div', { className: 'sa-row-meta' }, `${tlText} · ${fmtTime(s.updatedAt)}`),
                             ),
                           ),
@@ -6127,6 +6205,7 @@ void (function dshSuperAgentClient() {
                           sub.session.timeline ? h('span', { className: 'sa-tag mono accent' }, `TL ${sub.session.timeline.doneCount}/${sub.session.timeline.totalCount}`) : null,
                           h('span', { className: `sa-verdict ${verdictClass(sub.acceptance?.verdict)}` }, sub.acceptance?.verdictLabel || '待核对'),
                           sub.acceptance?.proof ? h('span', { className: 'sa-tag ok' }, '含 Proof') : null,
+                          renderArtifactTags(sub.session.artifacts, 'sub-' + sid),
                         ),
                         h('div', { className: 'sa-row-actions', onClick: (e: any) => e.stopPropagation() },
                           sub.acceptance?.proof ? h('button', {
@@ -6213,6 +6292,7 @@ void (function dshSuperAgentClient() {
                       s.trackId ? h('span', { className: 'sa-tag mono purple' }, s.trackId) : null,
                       s.issue ? h('span', { className: 'sa-tag mono accent' }, `${s.issue.repo}#${s.issue.iid}`) : null,
                     ),
+                    renderArtifactTags(s.artifacts, 'sess-detail-' + s.id),
                     h('h2', { style: { margin: '4px 0 0', fontSize: 17 } }, s.title),
                   ),
                   h('div', { className: 'sa-row-actions' },
@@ -6394,6 +6474,7 @@ void (function dshSuperAgentClient() {
                           h('span', { className: `sa-tag ${openCount > 0 ? 'warn' : (tr.state === 'done' ? 'ok' : 'accent')}` }, badge),
                           h('span', { className: 'sa-row-key', style: { marginLeft: 'auto' } }, `${activeSess.length} 个活跃 session`),
                         ),
+                        renderArtifactTags(tr.artifacts, 'trk-card-' + tr.id),
                         shownSess.length === 0
                           ? h('div', { className: 'sa-row-meta' }, '暂无运行中/待回答 session（等待派单）')
                           : h('div', { className: 'sa-pills', style: { marginTop: 4 } },
@@ -6419,7 +6500,7 @@ void (function dshSuperAgentClient() {
               : h('div', { className: 'sa-task-list' },
                 ...list.map((s: any) => {
                   const tone = s.state === 'failed' ? 'tone-error' : (s.pendingQuestionCount > 0 ? 'tone-warn' : (isSessionInReviewStage(s) ? 'tone-review' : (s.state === 'running' || s.state === 'starting' ? 'tone-run' : 'tone-done')))
-                  return h('div', { key: s.id, className: `sa-task-card ${tone}`, onClick: () => setSelectedSessionId(s.id) },
+                  return h('div', { key: s.id, className: `sa-task-card ${tone}`, 'data-session-card': s.id, onClick: () => setSelectedSessionId(s.id) },
                     h('div', { className: 'sa-row-main' },
                       h('span', { className: `sa-dot ${s.state === 'failed' ? 'err' : (s.pendingQuestionCount > 0 ? 'warn' : (isSessionInReviewStage(s) ? 'accent' : (s.state === 'running' ? 'accent' : (s.state === 'done' ? 'ok' : ''))))}` }),
                       h('div', { className: 'sa-row-body' },
@@ -6431,6 +6512,7 @@ void (function dshSuperAgentClient() {
                           h('span', { className: isSessionInReviewStage(s) ? 'sa-tag purple' : 'sa-tag' }, sessionStateLabel(s)),
                           s.worktree?.branch ? h('span', { className: 'sa-wt-pill sa-mono' }, s.worktree.branch) : null,
                         ),
+                        renderArtifactTags(s.artifacts, 'sess-card-' + s.id),
                         h('div', { className: 'sa-row-meta' },
                           `${s.timeline ? `TL ${s.timeline.doneCount}/${s.timeline.totalCount} · ` : ''}${s.id ? `${s.id} · ` : ''}${s.turns} 轮 · ${fmtTokens((s.inputTokens || 0) + (s.outputTokens || 0))} tok · ${fmtTime(s.updatedAt)}`,
                         ),

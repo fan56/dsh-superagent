@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
-import { SuperAgentRuntime, dispatchRpc } from '../lib/index.js'
+import { SuperAgentRuntime, artifactKeyOf, dispatchRpc } from '../lib/index.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CLIENT_SOURCE = () => readFileSync(path.join(root, 'lib', 'client.js'), 'utf8')
@@ -448,6 +448,190 @@ function click(node, extra = {}) {
     ...extra,
   })
 }
+
+function clickBubbling(node) {
+  let stopped = false
+  let prevented = false
+  const event = {
+    stopPropagation() { stopped = true },
+    preventDefault() { prevented = true },
+    currentTarget: node,
+    target: node,
+  }
+  const chain = []
+  let cur = node
+  while (cur) {
+    chain.push(cur)
+    cur = cur.parent
+  }
+  for (const n of chain) {
+    event.currentTarget = n
+    if (typeof n.props?.onClick === 'function') n.props.onClick(event)
+    if (stopped) break
+  }
+  return { stopped, prevented }
+}
+
+test('artifact tags: task and issue cards render no tag when there are no PR/MR/Release artifacts', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-artifacts-none-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir, defaultWorktreeIsolation: false })
+    seedStore(runtime, dir, {
+      sessions: [session({ id: 'sess_none', ticketKey: 'T-N1', title: 'No artifact session', state: 'running', trackId: 'TRK-N', updatedAt: Date.now() })],
+      tracks: [track({ id: 'TRK-N', title: 'No artifact issue', trackDir: path.join(dir, 'tracks', 'TRK-N'), sessionIds: ['sess_none'] })],
+    })
+    ui = mountClient(runtime)
+    await ui.settle()
+    const execTab = findAll(ui.tree, n => n.props && n.props['data-tab'] === 'execution' && typeof n.props.onClick === 'function')[0]
+    assert.ok(execTab)
+    await click(execTab)
+    await ui.settle()
+    const trackCard = findAll(ui.tree, n => n.props && n.props['data-track-card'] === 'TRK-N')[0]
+    assert.ok(trackCard)
+    assert.equal(findAll(ui.tree, n => String(n.className || '').split(/\s+/).includes('sa-artifact-tag')).length, 0)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-artifact-key']).length, 0)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('artifact tags: multi-tag issue and session cards show status tones, open in new tab and stop card bubbling; overview review card shows tags', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-artifacts-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir, defaultWorktreeIsolation: false })
+    const now = Date.now()
+    seedStore(runtime, dir, {
+      sessions: [
+        session({
+          id: 'sess_m1', ticketKey: 'T-M1', title: 'Multi artifact worker', state: 'running', trackId: 'TRK-M1',
+          updatedAt: now,
+          lastSummary: 'Done: https://github.com/fan56/dsh-superagent/pull/101 https://github.com/fan56/dsh-superagent/pull/101 '
+            + 'plus https://github.com/fan56/dsh-superagent/pull/102 and release https://github.com/fan56/dsh-superagent/releases/tag/v0.1.2',
+        }),
+        session({
+          id: 'sess_m2', ticketKey: 'T-M2', title: 'Multi artifact worker 2', state: 'idle', awaitingReview: true,
+          trackId: 'TRK-M1', updatedAt: now,
+          lastSummary: 'MR: https://gitlab.example.com/group/sub/proj/-/merge_requests/7',
+        }),
+        session({
+          id: 'sess_r', ticketKey: 'T-R1', title: 'Single review worker', state: 'idle', awaitingReview: true,
+          updatedAt: now,
+          lastSummary: 'Review PR https://github.com/fan56/dsh-superagent/pull/303',
+        }),
+      ],
+      tracks: [
+        track({
+          id: 'TRK-M1', title: 'Multi artifact issue', trackDir: path.join(dir, 'tracks', 'TRK-M1'),
+          sessionIds: ['sess_m1', 'sess_m2'], primarySessionId: 'sess_m1',
+        }),
+      ],
+    })
+    runtime.artifactStatusCache.set(
+      artifactKeyOf({ kind: 'pr', host: 'github.com', repo: 'fan56/dsh-superagent', number: 101 }),
+      { status: 'Merged', title: 'Merged PR', checkedAt: now, ok: true },
+    )
+    runtime.artifactStatusCache.set(
+      artifactKeyOf({ kind: 'pr', host: 'github.com', repo: 'fan56/dsh-superagent', number: 102 }),
+      { status: 'Open', title: 'Open PR', checkedAt: now, ok: true },
+    )
+    runtime.artifactStatusCache.set(
+      artifactKeyOf({ kind: 'mr', host: 'gitlab.example.com', repo: 'group/sub/proj', number: 7 }),
+      { status: 'Draft', title: 'Draft MR', checkedAt: now, ok: true },
+    )
+    runtime.artifactStatusCache.set(
+      artifactKeyOf({ kind: 'pr', host: 'github.com', repo: 'fan56/dsh-superagent', number: 303 }),
+      { status: 'Open', title: 'Review PR', checkedAt: now, ok: true },
+    )
+
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    // Overview "需要我处理" review card shows the artifact tag and stops card bubbling on click.
+    const needs = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'needs-list')[0]
+    assert.ok(needs)
+    const reviewCard = findAll(needs, n => n.props && typeof n.props.onClick === 'function' && textOf(n).includes('Single review worker'))
+      .filter(n => String(n.className || '').includes('sa-task-card'))[0]
+    assert.ok(reviewCard)
+    const reviewTag = findAll(reviewCard, n => n.type === 'a' && n.props && n.props['data-artifact-key'])[0]
+    assert.ok(reviewTag)
+    assert.ok(textOf(reviewTag).includes('PR #303'))
+    const reviewClick = clickBubbling(reviewTag)
+    assert.equal(reviewClick.stopped, true)
+    await ui.settle()
+    assert.equal(ui.tree.props['data-tab'], 'overview')
+    assert.ok(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'needs-list').length > 0)
+
+    // Execution tab: Issue card aggregates artifacts across its linked sessions without duplicates.
+    const execTab = findAll(ui.tree, n => n.props && n.props['data-tab'] === 'execution' && typeof n.props.onClick === 'function')[0]
+    assert.ok(execTab)
+    await click(execTab)
+    await ui.settle()
+    const trackCard = findAll(ui.tree, n => n.props && n.props['data-track-card'] === 'TRK-M1')[0]
+    assert.ok(trackCard)
+
+    const tags = findAll(trackCard, n => n.type === 'a' && n.props && n.props['data-artifact-key'])
+    assert.equal(tags.length, 4, 'PR #101 must appear once; total unique artifacts = 4')
+    assert.deepEqual(tags.map(t => t.props['data-artifact-key']), [
+      'pr:github.com/fan56/dsh-superagent#101',
+      'pr:github.com/fan56/dsh-superagent#102',
+      'mr:gitlab.example.com/group/sub/proj!7',
+      'release:github.com/fan56/dsh-superagent:v0.1.2',
+    ])
+    assert.deepEqual(tags.map(t => textOf(t).replace('Draft', '')), ['PR #101', 'PR #102', 'MR !7', 'Release v0.1.2'])
+    for (const tag of tags) {
+      assert.equal(tag.props.target, '_blank')
+      assert.match(tag.props.rel, /noopener/)
+      assert.match(tag.props.rel, /noreferrer/)
+      assert.match(tag.props.href, /^https:\/\//)
+    }
+    assert.deepEqual(tags.map(t => t.props.href), [
+      'https://github.com/fan56/dsh-superagent/pull/101',
+      'https://github.com/fan56/dsh-superagent/pull/102',
+      'https://gitlab.example.com/group/sub/proj/-/merge_requests/7',
+      'https://github.com/fan56/dsh-superagent/releases/tag/v0.1.2',
+    ])
+    assert.match(tags[0].className, /\bpurple\b/)
+    assert.match(tags[1].className, /\bok\b/)
+    assert.match(tags[2].className, /\bwarn\b/)
+    assert.ok(textOf(tags[2]).includes('Draft'))
+    assert.match(tags[3].className, /\bteal\b/)
+    assert.match(tags[0].props.title, /Merged/)
+    assert.match(tags[0].props.title, /Merged PR/)
+
+    const tagClick = clickBubbling(tags[0])
+    assert.equal(tagClick.stopped, true)
+    await ui.settle()
+    assert.ok(findAll(ui.tree, n => n.props && n.props['data-track-card'] === 'TRK-M1').length > 0)
+    assert.equal(textOf(ui.tree).includes('ISSUE · 主验收台'), false)
+
+    // Normal card click still opens the Issue detail view, which also renders tags.
+    await click(trackCard)
+    await ui.settle()
+    assert.equal(ui.tree.props['data-tab'], 'execution')
+    assert.ok(textOf(ui.tree).includes('ISSUE · 主验收台'))
+    const detailTags = findAll(ui.tree, n => n.type === 'a' && n.props && n.props['data-artifact-key'])
+    assert.ok(detailTags.length >= 4)
+    const detailTag = detailTags.find(t => t.props['data-artifact-key'] === 'pr:github.com/fan56/dsh-superagent#101')
+    assert.ok(detailTag)
+    const detailClick = clickBubbling(detailTag)
+    assert.equal(detailClick.stopped, true)
+    await ui.settle()
+    assert.ok(textOf(ui.tree).includes('ISSUE · 主验收台'))
+
+    // CSS contract: compact wrap, no card overflow.
+    const code = CLIENT_SOURCE()
+    const block = code.match(/\.sa-artifact-tags\s*\{[^}]*\}/)?.[0] ?? ''
+    assert.match(block, /flex-wrap:\s*wrap/)
+    assert.match(block, /min-width:\s*0/)
+    assert.match(block, /max-width:\s*100%/)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('repo picker sorts by stable usage + recency with explicit hover highlight and persists clicks', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-repo-'))

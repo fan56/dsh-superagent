@@ -291,6 +291,32 @@ export function mapGitHubPrStatus(pr: { state?: string; merged_at?: string | nul
   return 'Open'
 }
 
+export interface GitHubPullSummary {
+  number: number
+  title: string
+  status: 'Merged' | 'Closed' | 'Draft' | 'Open'
+  url: string
+}
+
+/** Fetch one PR's live state for task artifact tags (uses the existing REST helper). */
+export async function fetchGitHubPull(
+  opts: GitHubClientOptions,
+  repo: string,
+  number: number,
+): Promise<GitHubPullSummary> {
+  const raw = await githubApiRequest<{ number?: number; title?: string; html_url?: string; state?: string; merged_at?: string | null; draft?: boolean }>(
+    opts,
+    'GET',
+    `/repos/${repo}/pulls/${number}`,
+  )
+  return {
+    number: Number(raw?.number ?? number),
+    title: raw?.title ?? '',
+    status: mapGitHubPrStatus(raw ?? {}),
+    url: raw?.html_url ?? `${normalizeGitHubHost(opts.host)}/${repo}/pull/${number}`,
+  }
+}
+
 interface RawGitHubIssue {
   id?: number
   number: number

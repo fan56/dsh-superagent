@@ -10,7 +10,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -40,6 +40,8 @@ import {
   commentGitLabIssue,
   createGitLabIssue,
   detectGlab,
+  fetchIssueRelatedMrs,
+  fetchMergeRequest,
   hostKeyOfHost,
   installGlab,
   isLocalCandidateForProvider,
@@ -58,6 +60,7 @@ import type { GitLabRemoteProject, LocalRepoDirCandidate } from './gitlab.ts'
 import {
   commentGitHubIssue,
   createGitHubIssue,
+  fetchGitHubPull,
   normalizeGitHubHost,
   pollGitHubRepo,
   readGitHubToken,
@@ -66,6 +69,14 @@ import {
   writeGitHubToken,
 } from './github.ts'
 import type { GitHubRemoteRepo } from './github.ts'
+import {
+  artifactKeyOf,
+  extractArtifactRefsFromText,
+  extractArtifactRefsFromTexts,
+  extractTextFromEvent,
+  mergeTaskArtifacts,
+} from './artifacts.ts'
+import type { ArtifactRef } from './artifacts.ts'
 import {
   extractSkillTokensFromText,
   formatSkillRequirementHint,
@@ -126,6 +137,8 @@ import type {
   SourceConnectionStatus,
   SourceProvider,
   SuperAgentSettings,
+  TaskArtifact,
+  TaskArtifactStatus,
   UserRequestCard,
   WorkspaceConfig,
   WorktreeInfo,
@@ -134,6 +147,9 @@ import type {
 export const ROUTER_PRESET = 'superagent-router'
 export const WORKER_PRESET = 'superagent-worker'
 const DECISION_KEY_STATUS_TTL_MS = 60_000
+const ARTIFACT_TTL_OPEN_MS = 60_000
+const ARTIFACT_TTL_CLOSED_MS = 300_000
+const ARTIFACT_TTL_FAIL_MS = 120_000
 
 const RESUME_AFTER_HALT_PROMPT = [
   '[Resume After Pause/Restart]',
@@ -237,6 +253,11 @@ export class SuperAgentRuntime {
     subReports: Array<{ session: ManagedSession; repo: string; markdown: string; acceptance: NonNullable<ManagedSession['acceptance']> }>
     qaHistory: IssueQaTurn[]
   } | undefined>>()
+  private artifactReportCache = new Map<string, { mtimeMs: number; size: number; text: string }>()
+  private artifactStatusCache = new Map<string, { status: TaskArtifactStatus; title?: string; checkedAt: number; ok: boolean }>()
+  private artifactRelatedMrCache = new Map<string, { artifacts: TaskArtifact[]; checkedAt: number; ok: boolean }>()
+  private artifactBackfillAt = new Map<string, number>()
+  private artifactRefreshPromise?: Promise<void>
 
   constructor(ctx: Context, initialConfig: Partial<SuperAgentSettings>) {
     this.ctx = ctx
@@ -614,6 +635,14 @@ export class SuperAgentRuntime {
       const managed = this.store.getSession(sid)
       if (!managed) return
       const now = Date.now()
+      if (ev.type === 'assistant/message' || ev.type === 'tool/result') {
+        const urls = extractArtifactRefsFromText(extractTextFromEvent(ev)).map(r => r.url)
+        if (urls.length > 0) {
+          const prev = managed.artifactUrls ?? []
+          const merged = [...new Set([...prev, ...urls])]
+          if (merged.length !== prev.length) managed.artifactUrls = merged.slice(-30)
+        }
+      }
       let slotFreed = false
       const phaseChanged = this.readOrchestratorPhase(session, managed)
       if (ev.type === 'tool/call' && typeof ev.data?.name === 'string') {
@@ -4652,6 +4681,335 @@ export class SuperAgentRuntime {
     return { track, content: readLocalTrackFile(track) }
   }
 
+  private readReportCached(reportFile?: string): string {
+    if (!reportFile) return ''
+    try {
+      const st = statSync(reportFile)
+      const cached = this.artifactReportCache.get(reportFile)
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.text
+      const raw = readSessionReportFile(reportFile) ?? ''
+      const text = raw.length > 524_288 ? raw.slice(-524_288) : raw
+      this.artifactReportCache.set(reportFile, { mtimeMs: st.mtimeMs, size: st.size, text })
+      return text
+    } catch {
+      this.artifactReportCache.delete(reportFile)
+      return ''
+    }
+  }
+
+  private sessionArtifactRefs(s: ManagedSession): ArtifactRef[] {
+    return extractArtifactRefsFromTexts([
+      this.readReportCached(s.reportFile),
+      s.lastSummary ?? '',
+      (s.artifactUrls ?? []).join('\n'),
+    ])
+  }
+
+  private relatedIssueOk(iss?: { repo?: string; iid?: number; url?: string; provider?: string }): boolean {
+    if (!iss?.repo || !iss.iid || iss.iid <= 0 || iss.provider === 'github') return false
+    const cls = classifyRemoteHost(iss.url, {
+      gitlabHost: this.settings.gitlabHost,
+      githubHost: this.settings.githubHost,
+    })
+    return cls !== 'github'
+  }
+
+  private isArtifactStatusFresh(entry: { ok: boolean; checkedAt: number; status?: TaskArtifactStatus }, now: number): boolean {
+    const terminal = entry.status === 'Merged' || entry.status === 'Closed' || entry.status === 'Released'
+    const ttl = entry.ok ? (terminal ? ARTIFACT_TTL_CLOSED_MS : ARTIFACT_TTL_OPEN_MS) : ARTIFACT_TTL_FAIL_MS
+    return now - entry.checkedAt < ttl
+  }
+
+  private isRelatedMrCacheFresh(entry: { ok: boolean; checkedAt: number; artifacts: TaskArtifact[] }, now: number): boolean {
+    const terminal = entry.artifacts.length > 0 && entry.artifacts.every(a => a.status === 'Merged' || a.status === 'Closed')
+    const ttl = entry.ok ? (terminal ? ARTIFACT_TTL_CLOSED_MS : ARTIFACT_TTL_OPEN_MS) : ARTIFACT_TTL_FAIL_MS
+    return now - entry.checkedAt < ttl
+  }
+
+  private artifactFromRef(ref: ArtifactRef): TaskArtifact {
+    const cached = this.artifactStatusCache.get(ref.key)
+    const defaultStatus: TaskArtifactStatus = ref.kind === 'release' ? 'Released' : 'Unknown'
+    return {
+      key: ref.key,
+      provider: ref.provider,
+      kind: ref.kind,
+      repo: ref.repo,
+      host: ref.host,
+      ...(ref.number !== undefined ? { number: ref.number } : {}),
+      ...(ref.tag !== undefined ? { tag: ref.tag } : {}),
+      label: ref.label,
+      url: ref.url,
+      status: cached?.status ?? defaultStatus,
+      ...(cached?.title ? { title: cached.title } : {}),
+    }
+  }
+
+  private artifactFromDeliverableMr(mr: { iid: string; title: string; status: TaskArtifactStatus; url?: string }, fallbackRepo?: string): TaskArtifact | undefined {
+    const m = /(\d+)/.exec(String(mr.iid ?? ''))
+    const number = m ? Number(m[1]) : NaN
+    if (!Number.isFinite(number) || number <= 0) return undefined
+    let url = mr.url || ''
+    let host = ''
+    let repo = ''
+    if (url) {
+      try {
+        const u = new URL(url)
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+          url = ''
+        } else {
+          host = u.host.toLowerCase()
+          const gm = /^\/(.+?)\/-\/merge_requests\/(\d+)/.exec(u.pathname)
+          if (gm) repo = gm[1]
+          const origin = u.origin
+          if (!repo && fallbackRepo) repo = fallbackRepo
+          if (!repo || !host) return undefined
+          const canonical = `${origin}/${repo}/-/merge_requests/${number}`
+          const key = artifactKeyOf({ kind: 'mr', host, repo, number })
+          return {
+            key,
+            provider: 'gitlab',
+            kind: 'mr',
+            repo,
+            host,
+            number,
+            label: `MR !${number}`,
+            url: canonical,
+            status: mr.status,
+            ...(mr.title ? { title: mr.title } : {}),
+          }
+        }
+      } catch {
+        url = ''
+        host = ''
+        repo = ''
+      }
+    }
+    if (!fallbackRepo) return undefined
+    repo = fallbackRepo
+    const origin = normalizeGitLabHost(this.settings.gitlabHost)
+    if (!origin) return undefined
+    host = hostKeyOfHost(origin)
+    const key = artifactKeyOf({ kind: 'mr', host, repo, number })
+    return {
+      key,
+      provider: 'gitlab',
+      kind: 'mr',
+      repo,
+      host,
+      number,
+      label: `MR !${number}`,
+      url: `${origin}/${repo}/-/merge_requests/${number}`,
+      status: mr.status,
+      ...(mr.title ? { title: mr.title } : {}),
+    }
+  }
+
+  private computeSnapshotArtifacts(
+    sessions: readonly ManagedSession[],
+    tracks: readonly LocalTrackRecord[],
+  ): { bySession: Map<string, TaskArtifact[]>; byTrack: Map<string, TaskArtifact[]> } {
+    const bySession = new Map<string, TaskArtifact[]>()
+    const byTrack = new Map<string, TaskArtifact[]>()
+    for (const s of sessions) {
+      const lists: TaskArtifact[][] = []
+      const refs = this.sessionArtifactRefs(s)
+      if (refs.length > 0) lists.push(refs.map(r => this.artifactFromRef(r)))
+      const issueRepo = this.relatedIssueOk(s.issue) ? s.issue!.repo : undefined
+      if (s.deliverables?.mrs?.length) {
+        const mrs = s.deliverables.mrs.flatMap(mr => {
+          const a = this.artifactFromDeliverableMr(mr, issueRepo)
+          return a ? [a] : []
+        })
+        if (mrs.length > 0) lists.push(mrs)
+      }
+      if (s.issue && this.relatedIssueOk(s.issue)) {
+        const rel = this.artifactRelatedMrCache.get(`${String(s.issue.repo).toLowerCase()}#${s.issue.iid}`)
+        if (rel?.artifacts.length) lists.push(rel.artifacts)
+      }
+      const merged = mergeTaskArtifacts(lists)
+      if (merged.length > 0) bySession.set(s.id, merged)
+    }
+    for (const t of tracks) {
+      const lists: TaskArtifact[][] = []
+      const linked = sessions.filter(x => x.trackId === t.id || (t.sessionIds ?? []).includes(x.id))
+      for (const s of linked) {
+        const list = bySession.get(s.id)
+        if (list?.length) lists.push(list)
+      }
+      for (const iss of t.issues ?? []) {
+        if (!this.relatedIssueOk(iss)) continue
+        const rel = this.artifactRelatedMrCache.get(`${String(iss.repo).toLowerCase()}#${iss.iid}`)
+        if (rel?.artifacts.length) lists.push(rel.artifacts)
+      }
+      const merged = mergeTaskArtifacts(lists)
+      if (merged.length > 0) byTrack.set(t.id, merged)
+    }
+    return { bySession, byTrack }
+  }
+
+  private async backfillArtifactUrlsOnce(): Promise<void> {
+    const controller = this.ctx.get('sessionController') as {
+      resolveAgent?: (id: SessionId) => Promise<{
+        agent?: { session?: { readEvents?: () => Promise<readonly unknown[]> } }
+        error?: unknown
+      }>
+    } | undefined
+    if (typeof controller?.resolveAgent !== 'function') return
+    const cutoff = Date.now() - 300_000
+    const pending = this.store.data.sessions
+      .filter(s => (this.artifactBackfillAt.get(s.id) ?? 0) <= cutoff)
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+      .slice(0, 3)
+    for (const s of pending) {
+      this.artifactBackfillAt.set(s.id, Date.now())
+      try {
+        const resolved = await controller.resolveAgent(s.id as SessionId)
+        if (!resolved || 'error' in resolved) continue
+        const session = resolved.agent?.session
+        const readEvents = session?.readEvents
+        if (typeof readEvents !== 'function') continue
+        const events = await readEvents.call(session)
+        if (!Array.isArray(events) || events.length === 0) continue
+        const urls: string[] = []
+        for (const raw of events.slice(-1500)) {
+          const ev = raw as { type?: string; data?: unknown }
+          const text = extractTextFromEvent(ev)
+          if (!text) continue
+          for (const ref of extractArtifactRefsFromText(text)) urls.push(ref.url)
+        }
+        if (urls.length === 0) continue
+        const prev = s.artifactUrls ?? []
+        const merged = [...new Set([...prev, ...urls])].slice(-30)
+        if (merged.length !== prev.length || merged.some((u, i) => u !== prev[i])) {
+          s.artifactUrls = merged
+          this.store.save()
+        }
+      } catch {
+        // Non-fatal: URL tags from reports/summary remain available.
+      }
+    }
+  }
+
+  private async enrichArtifactStatusesOnce(): Promise<void> {
+    const now = Date.now()
+    const refsByKey = new Map<string, ArtifactRef>()
+    for (const s of this.store.data.sessions) {
+      for (const ref of this.sessionArtifactRefs(s)) {
+        if (ref.kind !== 'pr' && ref.kind !== 'mr') continue
+        if (!refsByKey.has(ref.key)) refsByKey.set(ref.key, ref)
+      }
+    }
+    const due: ArtifactRef[] = []
+    for (const ref of refsByKey.values()) {
+      const cached = this.artifactStatusCache.get(ref.key)
+      if (cached && this.isArtifactStatusFresh(cached, now)) continue
+      due.push(ref)
+      if (due.length >= 24) break
+    }
+    if (due.length === 0) return
+    const ghExpected = hostKeyOfHost(this.settings.githubHost) || 'github.com'
+    const glExpected = hostKeyOfHost(this.settings.gitlabHost)
+    for (let i = 0; i < due.length; i += 8) {
+      const batch = due.slice(i, i + 8)
+      await Promise.all(batch.map(async ref => {
+        const prev = this.artifactStatusCache.get(ref.key)
+        if (ref.number === undefined) return
+        if (ref.provider === 'github') {
+          if (ref.kind !== 'pr' || !this.isGitHubConfigured() || hostKeyOfHost(ref.origin) !== ghExpected) return
+          try {
+            const pr = await fetchGitHubPull({ ...this.getGitHubClientOptions(), timeoutMs: 8_000 }, ref.repo, ref.number)
+            this.artifactStatusCache.set(ref.key, {
+              status: pr.status,
+              ...(pr.title ? { title: pr.title } : {}),
+              checkedAt: Date.now(),
+              ok: true,
+            })
+          } catch {
+            this.artifactStatusCache.set(ref.key, {
+              status: prev?.status ?? 'Unknown',
+              ...(prev?.title ? { title: prev.title } : {}),
+              checkedAt: Date.now(),
+              ok: false,
+            })
+          }
+        } else if (ref.provider === 'gitlab') {
+          if (ref.kind !== 'mr' || !glExpected || !this.isGitLabConfigured() || hostKeyOfHost(ref.origin) !== glExpected) return
+          try {
+            const mr = await fetchMergeRequest({ ...this.getGitLabClientOptions(), timeoutMs: 8_000 }, ref.repo, ref.number)
+            if (!mr) throw new Error('merge request not found')
+            this.artifactStatusCache.set(ref.key, {
+              status: mr.status,
+              ...(mr.title ? { title: mr.title } : {}),
+              checkedAt: Date.now(),
+              ok: true,
+            })
+          } catch {
+            this.artifactStatusCache.set(ref.key, {
+              status: prev?.status ?? 'Unknown',
+              ...(prev?.title ? { title: prev.title } : {}),
+              checkedAt: Date.now(),
+              ok: false,
+            })
+          }
+        }
+      }))
+    }
+  }
+
+  private async refreshRelatedMrsOnce(): Promise<void> {
+    if (!this.isGitLabConfigured()) return
+    const expectedHost = hostKeyOfHost(this.settings.gitlabHost)
+    if (!expectedHost) return
+    const issues = new Map<string, { repo: string; iid: number }>()
+    const addIssue = (iss?: { repo?: string; iid?: number; url?: string; provider?: string }) => {
+      if (!iss || !this.relatedIssueOk(iss)) return
+      if (iss.url && hostKeyOfHost(iss.url) !== expectedHost) return
+      const key = `${String(iss.repo).toLowerCase()}#${iss.iid}`
+      if (!issues.has(key)) issues.set(key, { repo: String(iss.repo), iid: Number(iss.iid) })
+    }
+    for (const s of this.store.data.sessions) addIssue(s.issue)
+    for (const t of this.store.data.tracks) for (const iss of t.issues ?? []) addIssue(iss)
+    const now = Date.now()
+    const due: Array<{ key: string; repo: string; iid: number }> = []
+    for (const [key, iss] of issues) {
+      const cached = this.artifactRelatedMrCache.get(key)
+      if (cached && this.isRelatedMrCacheFresh(cached, now)) continue
+      due.push({ key, ...iss })
+      if (due.length >= 6) break
+    }
+    if (due.length === 0) return
+    const opts = { ...this.getGitLabClientOptions(), timeoutMs: 8_000 }
+    await Promise.all(due.map(async ({ key, repo, iid }) => {
+      const prev = this.artifactRelatedMrCache.get(key)
+      try {
+        const mrs = await fetchIssueRelatedMrs(opts, repo, iid)
+        const artifacts = mrs.flatMap(mr => {
+          const a = this.artifactFromDeliverableMr(mr, repo)
+          return a ? [a] : []
+        })
+        this.artifactRelatedMrCache.set(key, { artifacts: mergeTaskArtifacts([artifacts]), checkedAt: Date.now(), ok: true })
+      } catch {
+        this.artifactRelatedMrCache.set(key, { artifacts: prev?.artifacts ?? [], checkedAt: Date.now(), ok: false })
+      }
+    }))
+  }
+
+  /** Non-throwing single-flight refresh: backfill event URLs, live statuses & GitLab related MRs. */
+  async refreshArtifactsNow(): Promise<void> {
+    if (this.artifactRefreshPromise) return await this.artifactRefreshPromise
+    const pending = Promise.allSettled([
+      this.backfillArtifactUrlsOnce(),
+      this.enrichArtifactStatusesOnce(),
+      this.refreshRelatedMrsOnce(),
+    ]).then(() => undefined).catch(() => {})
+    this.artifactRefreshPromise = pending
+    try {
+      await pending
+    } finally {
+      if (this.artifactRefreshPromise === pending) this.artifactRefreshPromise = undefined
+    }
+  }
+
   snapshot(): DashboardSnapshot {
     const sortedQs = sortQuestions(this.store.data.questions)
     const pendingQuestionsTotal = sortedQs.filter(q => isQuestionOpen(q.state)).length
@@ -4661,6 +5019,7 @@ export class SuperAgentRuntime {
     for (const provider of DECISION_PROVIDER_IDS) {
       decisionKeyStatus[provider] = this.getDecisionKeyStatus(provider)
     }
+    const { bySession, byTrack } = this.computeSnapshotArtifacts(this.store.data.sessions, this.store.data.tracks)
     return {
       now: Date.now(),
       runtime: { ...this.store.data.runtime },
@@ -4670,7 +5029,10 @@ export class SuperAgentRuntime {
       workspaces: this.store.workspaceSnapshots(),
       requests: [...this.store.data.requests].reverse(),
       dispatches: [...this.store.data.dispatches].reverse(),
-      sessions: [...this.store.data.sessions].reverse(),
+      sessions: [...this.store.data.sessions].reverse().map(s => {
+        const artifacts = bySession.get(s.id)
+        return artifacts?.length ? { ...s, artifacts } : s
+      }),
       questions: sortedQs,
       routerInbox: [...this.store.data.routerInbox].reverse(),
       gitlabRepos: this.store.data.gitlabRepos
@@ -4681,7 +5043,14 @@ export class SuperAgentRuntime {
         .filter(r => (r as { provider?: string }).provider !== 'gitlab')
         .map(r => ({ ...r, provider: 'github' as const })),
       githubFiltered: [...this.store.data.githubFiltered].reverse(),
-      tracks: [...this.store.data.tracks].reverse().map(t => ({ ...t, summaryGenerating: this.summaryInFlight.has(t.id) })),
+      tracks: [...this.store.data.tracks].reverse().map(t => {
+        const artifacts = byTrack.get(t.id)
+        return {
+          ...t,
+          ...(artifacts?.length ? { artifacts } : {}),
+          summaryGenerating: this.summaryInFlight.has(t.id),
+        }
+      }),
       worktrees: [...this.store.data.worktrees].reverse(),
       evals: [...this.store.data.evals].reverse(),
       completions: [...this.store.data.completions].reverse(),
@@ -4766,6 +5135,7 @@ export class SuperAgentRuntime {
 
   async snapshotAsync(): Promise<DashboardSnapshot> {
     await this.reconcileSourceRepos().catch(() => {})
+    void this.refreshArtifactsNow().catch(() => {})
     const staleNow = Date.now()
     if (this.store.data.sessions.some(s => s.state === 'running' && staleNow - s.updatedAt > 15_000)) {
       await this.reconcileRunningSessions({ includeStarting: false, minSilentMs: 15_000 }).catch(() => 0)

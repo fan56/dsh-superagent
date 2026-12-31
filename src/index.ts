@@ -59,6 +59,8 @@ export {
   createGitLabIssue,
   commentGitLabIssue,
   fetchIssueRelatedMrs,
+  fetchMergeRequest,
+  mapGitLabMrStatus,
   pollGitLabRepo,
 } from './gitlab.ts'
 export type { GitLabRemoteProject, LocalRepoDirCandidate } from './gitlab.ts'
@@ -74,9 +76,19 @@ export {
   commentGitHubIssue,
   normalizeGitHubIssueState,
   mapGitHubPrStatus,
+  fetchGitHubPull,
   pollGitHubRepo,
 } from './github.ts'
-export type { GitHubRemoteRepo, GitHubClientOptions, GitHubConnectionResult } from './github.ts'
+export type { GitHubRemoteRepo, GitHubClientOptions, GitHubConnectionResult, GitHubPullSummary } from './github.ts'
+export {
+  artifactKeyOf,
+  extractArtifactRefsFromText,
+  extractArtifactRefsFromTexts,
+  extractTextFromEvent,
+  mergeTaskArtifacts,
+  sortTaskArtifacts,
+} from './artifacts.ts'
+export type { ArtifactRef } from './artifacts.ts'
 export {
   listAvailableSkills,
   formatSkillRequirementHint,
