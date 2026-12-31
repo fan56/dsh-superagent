@@ -32,6 +32,17 @@ void (function dshSuperAgentClient() {
     },
   }
 
+  const sourceHostKey = (raw: any): string => {
+    const s = String(raw ?? '').trim()
+    if (!s) return ''
+    try {
+      const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`
+      return new URL(withScheme).host.toLowerCase()
+    } catch {
+      return s.toLowerCase()
+    }
+  }
+
   const DECISION_PROVIDER_OPTIONS = [
     {
       id: 'opencode-go',
@@ -3084,6 +3095,13 @@ void (function dshSuperAgentClient() {
         const gitlabFiltered = snap?.gitlabFiltered ?? []
         const githubRepos = snap?.githubRepos ?? []
         const githubFiltered = snap?.githubFiltered ?? []
+        const githubHostKey = sourceHostKey(settings.githubHost || 'https://github.com') || 'github.com'
+        const gitlabHostKey = sourceHostKey(settings.gitlabHost || '')
+        const isKnownGitHubHost = (rawHost: any): boolean => {
+          const h = sourceHostKey(rawHost)
+          if (!h) return false
+          return h === 'github.com' || (h === githubHostKey && h !== gitlabHostKey)
+        }
         const tracks = snap?.tracks ?? []
         const worktrees = snap?.worktrees ?? []
         const evals = snap?.evals ?? []
@@ -4532,7 +4550,9 @@ void (function dshSuperAgentClient() {
                       try {
                         const res = await runRpc('gitlab/repo/discover', {})
                         const existingKeys = new Set(gitlabRepos.map((r: any) => String(r.repo ?? '').toLowerCase()))
-                        const unadded = (res?.discovered ?? []).filter((item: any) => !existingKeys.has(String(item.repo ?? '').toLowerCase()))
+                        const unadded = (res?.discovered ?? []).filter((item: any) =>
+                          !isKnownGitHubHost(item.host) && !existingKeys.has(String(item.repo ?? '').toLowerCase()),
+                        )
                         setDiscoveredBatch(unadded)
                         showToast(unadded.length > 0 ? `发现 ${unadded.length} 个未添加的本地 Git 仓库` : '未发现新的本地 Git 仓库')
                       } finally {
@@ -4571,7 +4591,7 @@ void (function dshSuperAgentClient() {
                           description: p.description || '',
                           isLocalFallback: false,
                         })),
-                        ...remoteLocalFallback.map((loc: any) => ({
+                        ...remoteLocalFallback.filter((loc: any) => !isKnownGitHubHost(loc.host)).map((loc: any) => ({
                           key: String(loc.repo).toLowerCase(),
                           repo: String(loc.repo),
                           localPath: loc.localPath || '',
@@ -4728,8 +4748,9 @@ void (function dshSuperAgentClient() {
                     }),
                     localOpen ? (() => {
                       const existingRepoSet = new Set(gitlabRepos.map((r: any) => String(r.repo ?? '').toLowerCase()))
-                      const gitLocalItems = localResults.filter((it: any) => it.isGit)
-                      const baseSelectable = gitLocalItems.length > 0 ? gitLocalItems : localResults
+                      const addableLocal = (it: any) => Boolean(it && it.isGit && it.repo && !isKnownGitHubHost(it.host))
+                      const gitLocalItems = localResults.filter(addableLocal)
+                      const baseSelectable = gitLocalItems
                       const unaddedLocal = baseSelectable.filter((it: any) => !existingRepoSet.has(String(it.repo || it.name).toLowerCase()))
                       const selectableLocal = unaddedLocal.length > 0 ? unaddedLocal : baseSelectable
                       const checkedLocalCountInView = selectableLocal.filter((it: any) => Boolean(checkedLocalMap[it.localPath])).length
@@ -4739,7 +4760,7 @@ void (function dshSuperAgentClient() {
                         setCheckedLocalMap((prev: Record<string, any>) => {
                           const next = { ...prev }
                           if (next[item.localPath]) delete next[item.localPath]
-                          else next[item.localPath] = { repo: item.repo || item.name, localPath: item.localPath, branch: item.branch || 'main', name: item.name }
+                          else next[item.localPath] = { repo: item.repo, localPath: item.localPath, branch: item.branch || 'main', name: item.name, host: item.host || '' }
                           return next
                         })
                       }
@@ -4750,7 +4771,7 @@ void (function dshSuperAgentClient() {
                             for (const it of selectableLocal) delete next[it.localPath]
                           } else {
                             for (const it of selectableLocal) {
-                              next[it.localPath] = { repo: it.repo || it.name, localPath: it.localPath, branch: it.branch || 'main', name: it.name }
+                              next[it.localPath] = { repo: it.repo, localPath: it.localPath, branch: it.branch || 'main', name: it.name, host: it.host || '' }
                             }
                           }
                           return next
@@ -4780,6 +4801,7 @@ void (function dshSuperAgentClient() {
                                   repo: x.repo || x.name,
                                   localPath: x.localPath,
                                   branch: x.branch || 'main',
+                                  ...(x.host ? { host: x.host } : {}),
                                   ...(newRepoLabels.trim() ? { labelOverride: newRepoLabels.trim() } : {}),
                                 }))
                                 await runRpc('gitlab/repo/upsert-batch', { repos: payload }, `已批量添加 ${checkedLocalList.length} 个本地仓库`)
@@ -4793,20 +4815,21 @@ void (function dshSuperAgentClient() {
                           localLoading ? h('div', { className: 'sa-combo-empty' }, '正在扫描本地目录…') : null,
                           localResults.length > 0 ? h('div', { className: 'sa-combo-head' }, h('span', null, `本地候选（${localResults.length}）`)) : null,
                           ...localResults.map((item: any) => {
-                            const checked = Boolean(checkedLocalMap[item.localPath])
-                            const alreadyAdded = existingRepoSet.has(String(item.repo || item.name).toLowerCase())
+                            const addable = addableLocal(item)
+                            const checked = addable && Boolean(checkedLocalMap[item.localPath])
+                            const alreadyAdded = Boolean(item.repo) && existingRepoSet.has(String(item.repo).toLowerCase())
                             return h('div', {
                               key: item.localPath,
                               className: `sa-combo-item ${checked ? 'checked' : ''}`,
-                              onClick: () => toggleLocalItem(item),
+                              onClick: () => { if (addable) toggleLocalItem(item) },
                             },
-                              h('input', {
+                              addable ? h('input', {
                                 type: 'checkbox',
                                 className: 'sa-combo-item-check',
                                 checked,
                                 onClick: (e: any) => e.stopPropagation(),
                                 onChange: () => toggleLocalItem(item),
-                              }),
+                              }) : null,
                               h('div', { className: 'sa-combo-item-main' },
                                 h('div', { className: 'sa-combo-item-top' },
                                   h('span', { className: 'sa-mono', style: { fontWeight: 600 } }, item.name),
@@ -4833,7 +4856,7 @@ void (function dshSuperAgentClient() {
                                   type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
                                   onClick: () => {
                                     setNewRepoLocal(item.localPath)
-                                    if (!newRepoPath.trim() && item.repo) {
+                                    if (addable && !newRepoPath.trim() && item.repo) {
                                       setNewRepoPath(item.repo)
                                       setSelectedCloneUrl('')
                                       setSelectedRemoteUncloned(false)
@@ -4881,7 +4904,13 @@ void (function dshSuperAgentClient() {
                     type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
                     onClick: async () => {
                       if (!newRepoPath.trim()) return
-                      await runRpc('gitlab/repo/upsert', { repo: newRepoPath.trim(), localPath: newRepoLocal.trim(), labelOverride: newRepoLabels.trim() }, '已添加 GitLab 仓库')
+                      const localHost = localResults.find((it: any) => it.localPath === newRepoLocal.trim())?.host
+                      await runRpc('gitlab/repo/upsert', {
+                        repo: newRepoPath.trim(),
+                        localPath: newRepoLocal.trim(),
+                        labelOverride: newRepoLabels.trim(),
+                        ...(localHost ? { host: localHost } : {}),
+                      }, '已添加 GitLab 仓库')
                       setNewRepoPath(''); setNewRepoLocal(''); setNewRepoLabels(''); setSelectedCloneUrl(''); setSelectedRemoteUncloned(false)
                       setRemoteOpen(false); setLocalOpen(false)
                     },
@@ -4896,7 +4925,12 @@ void (function dshSuperAgentClient() {
                         type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', disabled: busy,
                         onClick: async () => {
                           for (const item of discoveredBatch) {
-                            await runRpc('gitlab/repo/upsert', { repo: item.repo, localPath: item.localPath, branch: item.branch })
+                            await runRpc('gitlab/repo/upsert', {
+                              repo: item.repo,
+                              localPath: item.localPath,
+                              branch: item.branch,
+                              ...(item.host ? { host: item.host } : {}),
+                            })
                           }
                           showToast(`已批量添加 ${discoveredBatch.length} 个仓库`)
                           setDiscoveredBatch([])
@@ -4916,7 +4950,12 @@ void (function dshSuperAgentClient() {
                     h('button', {
                       type: 'button', className: 'sa-btn sa-btn-sm', disabled: busy,
                       onClick: async () => {
-                        await runRpc('gitlab/repo/upsert', { repo: item.repo, localPath: item.localPath, branch: item.branch }, `已添加 ${item.repo}`)
+                        await runRpc('gitlab/repo/upsert', {
+                          repo: item.repo,
+                          localPath: item.localPath,
+                          branch: item.branch,
+                          ...(item.host ? { host: item.host } : {}),
+                        }, `已添加 ${item.repo}`)
                         setDiscoveredBatch((prev: any[]) => prev.filter(x => x.repo !== item.repo))
                       },
                     }, '+ 添加'),
@@ -4956,7 +4995,9 @@ void (function dshSuperAgentClient() {
           const setField = (k: string, v: unknown) => setDraftSettings((prev: any) => ({ ...(prev ?? settings), [k]: v }))
           const provider = sourceProvider === 'gitlab' ? 'gitlab' : 'github'
           const isGitHub = provider === 'github'
-          const repos = isGitHub ? githubRepos : gitlabRepos
+          const githubVisibleRepos = githubRepos.filter((r: any) => r.provider !== 'gitlab')
+          const gitlabVisibleRepos = gitlabRepos.filter((r: any) => r.provider !== 'github')
+          const repos = isGitHub ? githubVisibleRepos : gitlabVisibleRepos
           const filtered = isGitHub ? githubFiltered : gitlabFiltered
           const enabledRepos = repos.filter((r: any) => r.enabled).length
           const enabled = isGitHub ? Boolean(d.githubEnabled) : Boolean(d.gitlabEnabled)
@@ -4995,8 +5036,8 @@ void (function dshSuperAgentClient() {
             h('div', { className: 'sa-section-head', style: { gap: 8 } },
               h('h2', { className: 'sa-section-title' }, '来源配置与监控'),
               h('div', { className: 'sa-src-head-tags' },
-                h('span', { className: `sa-tag ${settings.githubEnabled ? 'accent' : ''}` }, `GitHub ${settings.githubEnabled ? `${githubRepos.filter((r: any) => r.enabled).length}/${githubRepos.length} 监控中` : '未启用'}`),
-                h('span', { className: `sa-tag ${settings.gitlabEnabled ? 'accent' : ''}` }, `GitLab ${settings.gitlabEnabled ? `${gitlabRepos.filter((r: any) => r.enabled).length}/${gitlabRepos.length} 监控中` : '未启用'}`),
+                h('span', { className: `sa-tag ${settings.githubEnabled ? 'accent' : ''}` }, `GitHub ${settings.githubEnabled ? `${githubVisibleRepos.filter((r: any) => r.enabled).length}/${githubVisibleRepos.length} 监控中` : '未启用'}`),
+                h('span', { className: `sa-tag ${settings.gitlabEnabled ? 'accent' : ''}` }, `GitLab ${settings.gitlabEnabled ? `${gitlabVisibleRepos.filter((r: any) => r.enabled).length}/${gitlabVisibleRepos.length} 监控中` : '未启用'}`),
               ),
               h('div', { className: 'sa-row-actions', style: { marginLeft: 'auto' } },
                 h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc(epCfg.poll, {}, `已完成全部 ${isGitHub ? 'GitHub' : 'GitLab'} 仓库轮询`) }, '全部轮询'),
@@ -5015,7 +5056,7 @@ void (function dshSuperAgentClient() {
                   setSourceProvider(p)
                   try { (globalThis as any).localStorage?.setItem?.('dsh-superagent-source-provider', p) } catch { /* ignore */ }
                 },
-              }, p === 'github' ? `GitHub（${githubRepos.length}）` : `GitLab（${gitlabRepos.length}）`)),
+              }, p === 'github' ? `GitHub（${githubVisibleRepos.length}）` : `GitLab（${gitlabVisibleRepos.length}）`)),
             ),
             h('div', { className: 'sa-src-card', 'data-testid': `source-panel-${provider}`, 'data-provider': provider },
               h('div', { className: 'sa-src-status-row' },
@@ -5132,10 +5173,19 @@ void (function dshSuperAgentClient() {
                     onClick: async () => {
                       const res = await runRpc(epCfg.repoDiscover, {})
                       const list = res?.discovered ?? []
+                      const existingRepoKeys = new Set(repos.map((r: any) => String(r.repo ?? '').toLowerCase()))
+                      let imported = 0
                       for (const item of list) {
-                        await runRpc(epCfg.repoUpsert, { repo: item.repo, localPath: item.localPath, branch: item.branch })
+                        if (existingRepoKeys.has(String(item.repo ?? '').toLowerCase())) continue
+                        await runRpc(epCfg.repoUpsert, {
+                          repo: item.repo,
+                          localPath: item.localPath,
+                          branch: item.branch,
+                          ...(item.host ? { host: item.host } : {}),
+                        })
+                        imported++
                       }
-                      showToast(list.length > 0 ? `已自动导入 ${list.length} 个 ${isGitHub ? 'GitHub' : 'GitLab'} 仓库` : `未在本地 Workspace 发现 ${isGitHub ? 'GitHub' : 'GitLab'} remote`)
+                      showToast(imported > 0 ? `已自动导入 ${imported} 个 ${isGitHub ? 'GitHub' : 'GitLab'} 仓库` : `未在本地 Workspace 发现 ${isGitHub ? 'GitHub' : 'GitLab'} remote`)
                     },
                   }, '扫描本地 git remote'),
                 ),

@@ -339,6 +339,65 @@ export function parseGitLabRemoteUrl(remoteUrl: string): { host: string; repo: s
   }
 }
 
+/** Extract a lowercase host[:port] key from a remote URL or bare hostname. */
+export function hostKeyOfHost(raw: string | undefined): string {
+  const s = String(raw ?? '').trim()
+  if (!s) return ''
+  if (!s.includes('://') && /^[^@\s]+@[^:\s]+:/.test(s)) {
+    const parsed = parseGitLabRemoteUrl(s)
+    if (parsed?.host) return parsed.host.toLowerCase()
+  }
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`
+  try {
+    return new URL(withScheme).host.toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+export type RemoteHostClass = 'gitlab' | 'github' | 'other' | 'unknown'
+
+/** Classify a remote host against the configured GitHub/GitLab hosts. */
+export function classifyRemoteHost(
+  rawHost: string | undefined,
+  hosts: { gitlabHost?: string; githubHost?: string },
+): RemoteHostClass {
+  const h = hostKeyOfHost(rawHost)
+  if (!h) return 'unknown'
+  const ghKey = hostKeyOfHost(hosts.githubHost || 'https://github.com') || 'github.com'
+  const glKey = hostKeyOfHost(hosts.gitlabHost)
+  const isGh = h === 'github.com' || (h === ghKey && h !== glKey)
+  const isGl = (Boolean(glKey) && h === glKey) || (h === 'gitlab.com' && h !== ghKey)
+  if (isGh) return 'github'
+  if (isGl) return 'gitlab'
+  return 'other'
+}
+
+/** Whether a local scan candidate can belong to the given source provider. */
+export function isLocalCandidateForProvider(
+  candidate: { isGit?: boolean; repo?: string; host?: string },
+  provider: 'github' | 'gitlab',
+  hosts: { gitlabHost?: string; githubHost?: string },
+): boolean {
+  if (!candidate?.isGit || !candidate.repo) return false
+  const cls = classifyRemoteHost(candidate.host, hosts)
+  if (cls === 'unknown') return true
+  return cls === provider
+}
+
+/** Read the origin remote host of a local git working tree, if any. */
+export async function readLocalOriginHost(localPath: string | undefined): Promise<string | undefined> {
+  const dir = String(localPath ?? '').trim()
+  if (!dir || !existsSync(dir)) return undefined
+  try {
+    const { stdout: remote } = await execFileAsync('git', ['-C', dir, 'remote', 'get-url', 'origin'], { timeout: 3_000 })
+    const parsed = parseGitLabRemoteUrl(remote)
+    return parsed?.host ? parsed.host.toLowerCase() : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export async function discoverLocalGitLabRepos(
   candidates: readonly { cwd: string; label?: string }[],
   hostFilter?: string,

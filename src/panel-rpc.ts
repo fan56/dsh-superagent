@@ -17,6 +17,7 @@ import type { SuperAgentRuntime } from './runtime.ts'
 import type { GitLabRepoMonitor, IssuePolicy, QuestionAnswerPayload, SuperAgentSettings, WorkspaceConfig } from './types.ts'
 import { formatSkillRequirementHint } from './skills.ts'
 import type { GitHubRepoMonitor } from './types.ts'
+import { classifyRemoteHost, hostKeyOfHost, readLocalOriginHost } from './gitlab.ts'
 import { createWorktreeRootDir, inspectWorktreeRoot } from './worktree.ts'
 
 export const API_PREFIX = '/api/superagent'
@@ -92,6 +93,18 @@ interface ClientEnvelope {
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+
+async function resolveBodyOriginHost(
+  body: Record<string, unknown>,
+  localPath: string,
+): Promise<string | undefined> {
+  if (typeof body.host === 'string' && body.host.trim()) {
+    const key = hostKeyOfHost(body.host)
+    if (key) return key
+  }
+  if (localPath) return await readLocalOriginHost(localPath)
+  return undefined
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -209,11 +222,40 @@ export async function dispatchRpc(
       const repo = typeof body.repo === 'string' ? body.repo.trim() : ''
       const localPath = typeof body.localPath === 'string' ? body.localPath.trim() : ''
       if (!repo) throw new Error('repo is required')
+      const settings = runtime.getSettings()
+      const hosts = { gitlabHost: settings.gitlabHost, githubHost: settings.githubHost }
+      const cls = classifyRemoteHost(await resolveBodyOriginHost(body, localPath), hosts)
+      if (cls === 'github') {
+        const ghExisting = runtime.store.data.githubRepos.find(r => r.repo.toLowerCase() === repo.toLowerCase())
+        const ghAliases = Array.isArray(body.aliases)
+          ? body.aliases.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : (ghExisting?.aliases ?? repo.split(/[/_-]+/).filter(Boolean))
+        const ghMonitor: GitHubRepoMonitor = {
+          provider: 'github',
+          repo,
+          localPath: localPath || ghExisting?.localPath || '',
+          branch: (typeof body.branch === 'string' && body.branch.trim()) ? body.branch.trim() : (ghExisting?.branch ?? 'main'),
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : (ghExisting?.enabled ?? true),
+          status: ghExisting?.status ?? 'healthy',
+          ...(ghExisting?.statusNote ? { statusNote: ghExisting.statusNote } : {}),
+          ...(ghExisting?.lastPollAt ? { lastPollAt: ghExisting.lastPollAt } : {}),
+          ...(ghExisting?.cursorIso ? { cursorIso: ghExisting.cursorIso } : {}),
+          arrived24h: ghExisting?.arrived24h ?? 0,
+          filtered24h: ghExisting?.filtered24h ?? 0,
+          ...(typeof body.labelOverride === 'string'
+            ? { labelOverride: body.labelOverride.trim() }
+            : (ghExisting?.labelOverride ? { labelOverride: ghExisting.labelOverride } : {})),
+          aliases: ghAliases,
+        }
+        runtime.store.upsertGitHubRepo(ghMonitor)
+        return { repo: ghMonitor, provider: 'github', routed: true, snapshot: await runtime.snapshotAsync() }
+      }
       const existing = runtime.store.data.gitlabRepos.find(r => r.repo.toLowerCase() === repo.toLowerCase())
       const aliases = Array.isArray(body.aliases)
         ? body.aliases.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
         : (existing?.aliases ?? repo.split(/[/_-]+/).filter(Boolean))
       const monitor: GitLabRepoMonitor = {
+        provider: 'gitlab',
         repo,
         localPath: localPath || existing?.localPath || '',
         branch: (typeof body.branch === 'string' && body.branch.trim()) ? body.branch.trim() : (existing?.branch ?? 'main'),
@@ -228,22 +270,55 @@ export async function dispatchRpc(
         aliases,
       }
       runtime.store.upsertGitLabRepo(monitor)
-      return { repo: monitor, snapshot: await runtime.snapshotAsync() }
+      return { repo: monitor, provider: 'gitlab', snapshot: await runtime.snapshotAsync() }
     }
 
     case 'gitlab/repo/upsert-batch': {
       const items = Array.isArray(body.repos) ? body.repos : []
       let count = 0
+      let gitlabCount = 0
+      let githubCount = 0
+      const settings = runtime.getSettings()
+      const hosts = { gitlabHost: settings.gitlabHost, githubHost: settings.githubHost }
       for (const raw of items) {
         if (!isRecord(raw)) continue
         const repo = typeof raw.repo === 'string' ? raw.repo.trim() : ''
         if (!repo) continue
         const localPath = typeof raw.localPath === 'string' ? raw.localPath.trim() : ''
+        const cls = classifyRemoteHost(await resolveBodyOriginHost(raw, localPath), hosts)
+        if (cls === 'github') {
+          const ghExisting = runtime.store.data.githubRepos.find(r => r.repo.toLowerCase() === repo.toLowerCase())
+          const ghAliases = Array.isArray(raw.aliases)
+            ? raw.aliases.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            : (ghExisting?.aliases ?? repo.split(/[/_-]+/).filter(Boolean))
+          const ghMonitor: GitHubRepoMonitor = {
+            provider: 'github',
+            repo,
+            localPath: localPath || ghExisting?.localPath || '',
+            branch: (typeof raw.branch === 'string' && raw.branch.trim()) ? raw.branch.trim() : (ghExisting?.branch ?? 'main'),
+            enabled: typeof raw.enabled === 'boolean' ? raw.enabled : (ghExisting?.enabled ?? true),
+            status: ghExisting?.status ?? 'healthy',
+            ...(ghExisting?.statusNote ? { statusNote: ghExisting.statusNote } : {}),
+            ...(ghExisting?.lastPollAt ? { lastPollAt: ghExisting.lastPollAt } : {}),
+            ...(ghExisting?.cursorIso ? { cursorIso: ghExisting.cursorIso } : {}),
+            arrived24h: ghExisting?.arrived24h ?? 0,
+            filtered24h: ghExisting?.filtered24h ?? 0,
+            ...(typeof raw.labelOverride === 'string' && raw.labelOverride.trim()
+              ? { labelOverride: raw.labelOverride.trim() }
+              : (ghExisting?.labelOverride ? { labelOverride: ghExisting.labelOverride } : {})),
+            aliases: ghAliases,
+          }
+          runtime.store.upsertGitHubRepo(ghMonitor)
+          githubCount++
+          count++
+          continue
+        }
         const existing = runtime.store.data.gitlabRepos.find(r => r.repo.toLowerCase() === repo.toLowerCase())
         const aliases = Array.isArray(raw.aliases)
           ? raw.aliases.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
           : (existing?.aliases ?? repo.split(/[/_-]+/).filter(Boolean))
         const monitor: GitLabRepoMonitor = {
+          provider: 'gitlab',
           repo,
           localPath: localPath || existing?.localPath || '',
           branch: (typeof raw.branch === 'string' && raw.branch.trim()) ? raw.branch.trim() : (existing?.branch ?? 'main'),
@@ -260,9 +335,10 @@ export async function dispatchRpc(
           aliases,
         }
         runtime.store.upsertGitLabRepo(monitor)
+        gitlabCount++
         count++
       }
-      return { count, snapshot: await runtime.snapshotAsync() }
+      return { count, gitlabCount, githubCount, snapshot: await runtime.snapshotAsync() }
     }
 
     case 'gitlab/repo/toggle': {
@@ -292,7 +368,7 @@ export async function dispatchRpc(
 
     case 'gitlab/local/search': {
       const query = typeof body.query === 'string' ? body.query : ''
-      const dirs = await runtime.searchLocalRepoDirs(query)
+      const dirs = await runtime.searchLocalRepoDirs(query, 80, 'gitlab')
       return { dirs }
     }
 
@@ -326,6 +402,34 @@ export async function dispatchRpc(
       const repo = typeof body.repo === 'string' ? body.repo.trim() : ''
       const localPath = typeof body.localPath === 'string' ? body.localPath.trim() : ''
       if (!repo) throw new Error('repo is required')
+      const settings = runtime.getSettings()
+      const hosts = { gitlabHost: settings.gitlabHost, githubHost: settings.githubHost }
+      const cls = classifyRemoteHost(await resolveBodyOriginHost(body, localPath), hosts)
+      if (cls === 'gitlab') {
+        const glExisting = runtime.store.data.gitlabRepos.find(r => r.repo.toLowerCase() === repo.toLowerCase())
+        const glAliases = Array.isArray(body.aliases)
+          ? body.aliases.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : (glExisting?.aliases ?? repo.split(/[/_-]+/).filter(Boolean))
+        const glMonitor: GitLabRepoMonitor = {
+          provider: 'gitlab',
+          repo,
+          localPath: localPath || glExisting?.localPath || '',
+          branch: (typeof body.branch === 'string' && body.branch.trim()) ? body.branch.trim() : (glExisting?.branch ?? 'main'),
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : (glExisting?.enabled ?? true),
+          status: glExisting?.status ?? 'healthy',
+          ...(glExisting?.statusNote ? { statusNote: glExisting.statusNote } : {}),
+          ...(glExisting?.lastPollAt ? { lastPollAt: glExisting.lastPollAt } : {}),
+          ...(glExisting?.cursorIso ? { cursorIso: glExisting.cursorIso } : {}),
+          arrived24h: glExisting?.arrived24h ?? 0,
+          filtered24h: glExisting?.filtered24h ?? 0,
+          ...(typeof body.labelOverride === 'string'
+            ? { labelOverride: body.labelOverride.trim() }
+            : (glExisting?.labelOverride ? { labelOverride: glExisting.labelOverride } : {})),
+          aliases: glAliases,
+        }
+        runtime.store.upsertGitLabRepo(glMonitor)
+        return { repo: glMonitor, provider: 'gitlab', routed: true, snapshot: await runtime.snapshotAsync() }
+      }
       const existing = runtime.store.data.githubRepos.find(r => r.repo.toLowerCase() === repo.toLowerCase())
       const aliases = Array.isArray(body.aliases)
         ? body.aliases.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
@@ -348,7 +452,7 @@ export async function dispatchRpc(
         aliases,
       }
       runtime.store.upsertGitHubRepo(monitor)
-      return { repo: monitor, snapshot: await runtime.snapshotAsync() }
+      return { repo: monitor, provider: 'github', snapshot: await runtime.snapshotAsync() }
     }
 
     case 'github/repo/toggle': {

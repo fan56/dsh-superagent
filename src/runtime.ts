@@ -35,15 +35,19 @@ import {
 import { DecisionClient } from './decision.ts'
 import {
   BOT_MARKER,
+  classifyRemoteHost,
   cloneGitLabRepo,
   commentGitLabIssue,
   createGitLabIssue,
   detectGlab,
+  hostKeyOfHost,
   installGlab,
+  isLocalCandidateForProvider,
   maskToken,
   matchGitLabReposFuzzy,
   normalizeGitLabHost,
   pollGitLabRepo,
+  readLocalOriginHost,
   readGitLabToken,
   scanLocalGitDirs,
   searchGitLabProjects,
@@ -120,6 +124,7 @@ import type {
   QuestionAnswerPayload,
   QueuedQuestion,
   SourceConnectionStatus,
+  SourceProvider,
   SuperAgentSettings,
   UserRequestCard,
   WorkspaceConfig,
@@ -221,6 +226,9 @@ export class SuperAgentRuntime {
   private decisionKeyStatusCache: Partial<Record<DecisionProviderId, DashboardSnapshot['decisionKeyStatus'][DecisionProviderId]>> = {}
   private decisionKeyStatusCacheAt: Partial<Record<DecisionProviderId, number>> = {}
   private decisionKeyStatusInflight?: Promise<void>
+  private originHostCache = new Map<string, Promise<string | undefined>>()
+  private sourceReconcilePromise?: Promise<void>
+  private sourceReconcileKey = ''
   private summaryInFlight = new Map<string, Promise<{
     track: LocalTrackRecord
     summaryMarkdown: string
@@ -4259,18 +4267,38 @@ export class SuperAgentRuntime {
     ].filter(Boolean)
   }
 
-  async searchLocalRepoDirs(query = '', limit = 80): Promise<LocalRepoDirCandidate[]> {
-    return await scanLocalGitDirs({
+  private sourceHosts(): { gitlabHost: string; githubHost: string } {
+    return { gitlabHost: this.settings.gitlabHost, githubHost: this.settings.githubHost }
+  }
+
+  private localOriginHost(localPath: string): Promise<string | undefined> {
+    const key = path.resolve(localPath)
+    let pending = this.originHostCache.get(key)
+    if (!pending) {
+      pending = readLocalOriginHost(key)
+      this.originHostCache.set(key, pending)
+    }
+    return pending
+  }
+
+  async searchLocalRepoDirs(query = '', limit = 80, provider?: SourceProvider): Promise<LocalRepoDirCandidate[]> {
+    const hostFilter = provider === 'github'
+      ? (this.settings.githubHost || 'https://github.com')
+      : (this.settings.gitlabHost || undefined)
+    const dirs = await scanLocalGitDirs({
       roots: this.getDefaultScanRoots(),
       explicitDirs: this.getExplicitWorkspaceDirs(),
       query,
-      hostFilter: this.settings.gitlabHost || undefined,
+      hostFilter,
       limit,
     })
+    if (!provider) return dirs
+    const hosts = this.sourceHosts()
+    return dirs.filter(item => !item.isGit || classifyRemoteHost(item.host, hosts) === provider)
   }
 
   async searchGitLabRemoteProjects(query = ''): Promise<{ projects: GitLabRemoteProject[]; error?: string }> {
-    const localDirs = await this.searchLocalRepoDirs('', 120)
+    const localDirs = await this.searchLocalRepoDirs('', 120, 'gitlab')
     const localByRepo = new Map<string, string>()
     for (const d of localDirs) {
       if (d.repo) localByRepo.set(d.repo.toLowerCase(), d.localPath)
@@ -4299,7 +4327,7 @@ export class SuperAgentRuntime {
   }
 
   async searchGitHubRemoteRepos(query = ''): Promise<{ projects: GitHubRemoteRepo[]; error?: string }> {
-    const localDirs = await this.searchLocalRepoDirs('', 120)
+    const localDirs = await this.searchLocalRepoDirs('', 120, 'github')
     const localByRepo = new Map<string, string>()
     for (const d of localDirs) {
       if (d.repo) localByRepo.set(d.repo.toLowerCase(), d.localPath)
@@ -4348,15 +4376,13 @@ export class SuperAgentRuntime {
     const gitRepos = scanned.filter((d): d is LocalRepoDirCandidate & { host: string; repo: string } =>
       Boolean(d.isGit && d.repo && d.host),
     )
-    const normalizedHost = this.settings.gitlabHost ? normalizeGitLabHost(this.settings.gitlabHost) : ''
-    let hostKey = ''
-    if (normalizedHost) {
-      try { hostKey = new URL(normalizedHost).host.toLowerCase() } catch { /* ignore */ }
-    }
-    const matchingHost = hostKey
-      ? gitRepos.filter(d => d.host.toLowerCase() === hostKey || d.host.toLowerCase().includes(hostKey))
-      : []
-    const chosen = matchingHost.length > 0 ? matchingHost : gitRepos
+    const hosts = this.sourceHosts()
+    const glKey = hostKeyOfHost(this.settings.gitlabHost)
+    const chosen = gitRepos.filter(d => {
+      if (classifyRemoteHost(d.host, hosts) !== 'gitlab') return false
+      if (glKey && hostKeyOfHost(d.host) !== glKey) return false
+      return true
+    })
     const seen = new Set<string>()
     const out: Array<{ host: string; repo: string; localPath: string; branch: string }> = []
     for (const d of chosen) {
@@ -4383,15 +4409,13 @@ export class SuperAgentRuntime {
     const gitRepos = scanned.filter((d): d is LocalRepoDirCandidate & { host: string; repo: string } =>
       Boolean(d.isGit && d.repo && d.host),
     )
-    const normalizedHost = this.settings.githubHost ? normalizeGitHubHost(this.settings.githubHost) : ''
-    let hostKey = ''
-    if (normalizedHost) {
-      try { hostKey = new URL(normalizedHost).host.toLowerCase() } catch { /* ignore */ }
-    }
-    const matchingHost = hostKey
-      ? gitRepos.filter(d => d.host.toLowerCase() === hostKey || d.host.toLowerCase().includes(hostKey))
-      : []
-    const chosen = matchingHost.length > 0 ? matchingHost : gitRepos
+    const hosts = this.sourceHosts()
+    const ghKey = hostKeyOfHost(this.settings.githubHost || 'https://github.com') || 'github.com'
+    const chosen = gitRepos.filter(d => {
+      if (classifyRemoteHost(d.host, hosts) !== 'github') return false
+      if (ghKey && hostKeyOfHost(d.host) !== ghKey) return false
+      return true
+    })
     const seen = new Set<string>()
     const out: Array<{ host: string; repo: string; localPath: string; branch: string }> = []
     for (const d of chosen) {
@@ -4406,6 +4430,100 @@ export class SuperAgentRuntime {
       })
     }
     return out
+  }
+
+  async reconcileSourceRepos(): Promise<void> {
+    const key = `${this.settings.gitlabHost}|${this.settings.githubHost}`
+    if (this.sourceReconcilePromise) {
+      await this.sourceReconcilePromise
+      if (this.sourceReconcileKey === key) return
+    } else if (this.sourceReconcileKey === key) {
+      return
+    }
+    this.sourceReconcileKey = key
+    const pending = this.reconcileSourceReposInner().finally(() => {
+      if (this.sourceReconcilePromise === pending) this.sourceReconcilePromise = undefined
+    })
+    this.sourceReconcilePromise = pending
+    await pending
+  }
+
+  private async reconcileSourceReposInner(): Promise<void> {
+    const hosts = this.sourceHosts()
+    const originHostOf = async (r: { localPath?: string; host?: string }): Promise<string | undefined> => {
+      if (typeof r.host === 'string' && r.host.trim()) return r.host
+      if (typeof r.localPath === 'string' && r.localPath.trim()) return await this.localOriginHost(r.localPath)
+      return undefined
+    }
+    const keepGitlab: GitLabRepoMonitor[] = []
+    const keepGithub: GitHubRepoMonitor[] = []
+    const movedToGithub: GitHubRepoMonitor[] = []
+    const movedToGitlab: GitLabRepoMonitor[] = []
+    let changed = false
+
+    for (const raw of this.store.data.gitlabRepos) {
+      const r = raw as GitLabRepoMonitor & { host?: string }
+      const cls = classifyRemoteHost(await originHostOf(r), hosts)
+      const explicitGithub = (r as { provider?: string }).provider === 'github'
+      if (explicitGithub || cls === 'github') {
+        movedToGithub.push({ ...r, provider: 'github' })
+        changed = true
+      } else {
+        if (r.provider !== 'gitlab') changed = true
+        keepGitlab.push({ ...r, provider: 'gitlab' })
+      }
+    }
+    for (const raw of this.store.data.githubRepos) {
+      const r = raw as GitHubRepoMonitor & { host?: string }
+      const cls = classifyRemoteHost(await originHostOf(r), hosts)
+      const explicitGitlab = (r as { provider?: string }).provider === 'gitlab'
+      if (explicitGitlab || cls === 'gitlab') {
+        movedToGitlab.push({ ...r, provider: 'gitlab' })
+        changed = true
+      } else {
+        if (r.provider !== 'github') changed = true
+        keepGithub.push({ ...r, provider: 'github' })
+      }
+    }
+
+    const mergeIntoGithub = (incoming: GitHubRepoMonitor) => {
+      const idx = keepGithub.findIndex(x => x.repo.toLowerCase() === incoming.repo.toLowerCase())
+      if (idx < 0) {
+        keepGithub.push(incoming)
+        return
+      }
+      const target = keepGithub[idx]
+      keepGithub[idx] = {
+        ...incoming,
+        ...target,
+        provider: 'github',
+        localPath: target.localPath || incoming.localPath,
+        labelOverride: target.labelOverride || incoming.labelOverride,
+      }
+    }
+    const mergeIntoGitlab = (incoming: GitLabRepoMonitor) => {
+      const idx = keepGitlab.findIndex(x => x.repo.toLowerCase() === incoming.repo.toLowerCase())
+      if (idx < 0) {
+        keepGitlab.push(incoming)
+        return
+      }
+      const target = keepGitlab[idx]
+      keepGitlab[idx] = {
+        ...incoming,
+        ...target,
+        provider: 'gitlab',
+        localPath: target.localPath || incoming.localPath,
+        labelOverride: target.labelOverride || incoming.labelOverride,
+      }
+    }
+    for (const m of movedToGithub) mergeIntoGithub(m)
+    for (const m of movedToGitlab) mergeIntoGitlab(m)
+
+    if (changed) {
+      this.store.data.gitlabRepos = keepGitlab
+      this.store.data.githubRepos = keepGithub
+      this.store.save()
+    }
   }
 
   async pollGitLabNow(repoFilter?: string): Promise<{ pulled: number; filtered: number; errors: string[] }> {
@@ -4555,9 +4673,13 @@ export class SuperAgentRuntime {
       sessions: [...this.store.data.sessions].reverse(),
       questions: sortedQs,
       routerInbox: [...this.store.data.routerInbox].reverse(),
-      gitlabRepos: [...this.store.data.gitlabRepos],
+      gitlabRepos: this.store.data.gitlabRepos
+        .filter(r => (r as { provider?: string }).provider !== 'github')
+        .map(r => ({ ...r, provider: 'gitlab' as const })),
       gitlabFiltered: [...this.store.data.gitlabFiltered].reverse(),
-      githubRepos: [...this.store.data.githubRepos],
+      githubRepos: this.store.data.githubRepos
+        .filter(r => (r as { provider?: string }).provider !== 'gitlab')
+        .map(r => ({ ...r, provider: 'github' as const })),
       githubFiltered: [...this.store.data.githubFiltered].reverse(),
       tracks: [...this.store.data.tracks].reverse().map(t => ({ ...t, summaryGenerating: this.summaryInFlight.has(t.id) })),
       worktrees: [...this.store.data.worktrees].reverse(),
@@ -4643,6 +4765,7 @@ export class SuperAgentRuntime {
   }
 
   async snapshotAsync(): Promise<DashboardSnapshot> {
+    await this.reconcileSourceRepos().catch(() => {})
     const staleNow = Date.now()
     if (this.store.data.sessions.some(s => s.state === 'running' && staleNow - s.updatedAt > 15_000)) {
       await this.reconcileRunningSessions({ includeStarting: false, minSilentMs: 15_000 }).catch(() => 0)
