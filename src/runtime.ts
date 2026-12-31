@@ -51,6 +51,24 @@ import {
   writeGitLabToken,
 } from './gitlab.ts'
 import type { GitLabRemoteProject, LocalRepoDirCandidate } from './gitlab.ts'
+import {
+  commentGitHubIssue,
+  createGitHubIssue,
+  normalizeGitHubHost,
+  pollGitHubRepo,
+  readGitHubToken,
+  searchGitHubRepos,
+  testGitHubConnection,
+  writeGitHubToken,
+} from './github.ts'
+import type { GitHubRemoteRepo } from './github.ts'
+import {
+  extractSkillTokensFromText,
+  formatSkillRequirementHint,
+  isValidSkillName,
+  listAvailableSkills,
+} from './skills.ts'
+import type { SkillCatalogResult } from './skills.ts'
 import { extractEntities, extractExplicitTicketKey, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
 import { admitPromptImages, buildPromptContent } from './images.ts'
 import { QuestionQueue } from './question-queue.ts'
@@ -88,6 +106,7 @@ import type {
   DecisionProviderId,
   DisambiguationOption,
   ExecutionTargetMode,
+  GitHubRepoMonitor,
   GitLabIssueLink,
   GitLabRepoMonitor,
   GlabStatus,
@@ -100,6 +119,7 @@ import type {
   PromptImageRef,
   QuestionAnswerPayload,
   QueuedQuestion,
+  SourceConnectionStatus,
   SuperAgentSettings,
   UserRequestCard,
   WorkspaceConfig,
@@ -165,6 +185,11 @@ export class SuperAgentRuntime {
   private disposers: Array<() => void> = []
   private gitlabPollTimer?: ReturnType<typeof setInterval>
   private gitlabPolling = false
+  private githubPollTimer?: ReturnType<typeof setInterval>
+  private githubPolling = false
+  private githubConnection?: SourceConnectionStatus
+  private gitlabConnection?: SourceConnectionStatus
+  private skillNamesCache?: { names: string[]; at: number }
   private worktreeGcTimer?: ReturnType<typeof setInterval>
   private reconcilingSessions = false
   private cachedGlabStatus?: GlabStatus
@@ -271,6 +296,13 @@ export class SuperAgentRuntime {
     ) {
       this.restartGitLabPoller()
     }
+    if (
+      patch.githubEnabled !== undefined
+      || patch.githubPollIntervalSec !== undefined
+      || patch.githubHost !== undefined
+    ) {
+      this.restartGitHubPoller()
+    }
     if (patch.worktreeRetentionDays !== undefined || patch.worktreeMaxCount !== undefined) {
       void this.runWorktreeGc().catch(() => {})
     }
@@ -301,6 +333,7 @@ export class SuperAgentRuntime {
     this.disposers.push(this.questions.install(this.ctx))
     this.installHostListeners()
     this.restartGitLabPoller()
+    this.restartGitHubPoller()
     void this.runWorktreeGc().catch(() => {})
     try { gcExpiredScratchDirs(this.settings.scratchRoot, this.settings.scratchRetentionDays, this.store.data.sessions) } catch { /* ignore */ }
     if (this.worktreeGcTimer) clearInterval(this.worktreeGcTimer)
@@ -369,6 +402,10 @@ export class SuperAgentRuntime {
       clearInterval(this.gitlabPollTimer)
       this.gitlabPollTimer = undefined
     }
+    if (this.githubPollTimer) {
+      clearInterval(this.githubPollTimer)
+      this.githubPollTimer = undefined
+    }
     if (this.worktreeGcTimer) {
       clearInterval(this.worktreeGcTimer)
       this.worktreeGcTimer = undefined
@@ -391,6 +428,20 @@ export class SuperAgentRuntime {
       void this.pollGitLabNow().catch(() => {})
     }, ms)
     this.gitlabPollTimer.unref?.()
+  }
+
+  private restartGitHubPoller(): void {
+    if (this.githubPollTimer) {
+      clearInterval(this.githubPollTimer)
+      this.githubPollTimer = undefined
+    }
+    if (this.store.data.runtime.paused) return
+    if (!this.settings.githubEnabled || !normalizeGitHubHost(this.settings.githubHost)) return
+    const ms = Math.max(10, this.settings.githubPollIntervalSec) * 1000
+    this.githubPollTimer = setInterval(() => {
+      void this.pollGitHubNow().catch(() => {})
+    }, ms)
+    this.githubPollTimer.unref?.()
   }
 
   private installHostListeners(): void {
@@ -961,10 +1012,16 @@ export class SuperAgentRuntime {
     forceOrchestrator?: boolean
     mode?: 'fast' | 'wayfinder'
     attachments?: PromptImageRef[]
+    requestedSkills?: string[]
   }): Promise<UserRequestCard> {
     const attachments = Array.isArray(input.attachments) ? [...input.attachments] : []
     const text = input.text.trim() || (attachments.length > 0 ? '请查看并处理这些图片。' : '')
     if (!text) throw new Error('Request text cannot be empty')
+    const hasSkillHint = (Array.isArray(input.requestedSkills) && input.requestedSkills.length > 0)
+      || /(?:^|\s)\/[A-Za-z0-9][A-Za-z0-9-]*(?=$|[\s，。,.!?！？；;：:（）()])/.test(text)
+    const requestedSkills = hasSkillHint
+      ? await this.resolveRequestedSkills(text, input.requestedSkills)
+      : []
     const now = Date.now()
     const targetRepos = Array.isArray(input.targetRepos)
       ? input.targetRepos.map(r => r.trim()).filter(Boolean)
@@ -986,6 +1043,7 @@ export class SuperAgentRuntime {
       updatedAt: now,
       dispatchIds: [],
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(requestedSkills.length > 0 ? { requestedSkills } : {}),
     }
     this.store.addRequest(card)
     this.telemetry.emit({
@@ -1142,6 +1200,15 @@ export class SuperAgentRuntime {
       return card
     }
 
+    // Single GitHub repo explicitly selected via targetSpec `gh:<owner>/<repo>`.
+    const explicitGitHubRepo = input.targetSpec?.startsWith('gh:')
+      ? input.targetSpec.slice(3)
+      : undefined
+    if (explicitGitHubRepo) {
+      await this.handleSingleGitHubRepoRequest(card, explicitGitHubRepo)
+      return card
+    }
+
     // Single GitLab repo explicitly selected via targetSpec or targetRepos.
     const explicitRepo = input.targetSpec?.startsWith('gl:')
       ? input.targetSpec.slice(3)
@@ -1287,6 +1354,7 @@ export class SuperAgentRuntime {
     let dispatchedCount = 0
     for (const repoName of repos) {
       const monitor = this.store.data.gitlabRepos.find(r => r.repo.toLowerCase() === repoName.toLowerCase())
+        ?? this.store.data.githubRepos.find(r => r.repo.toLowerCase() === repoName.toLowerCase())
       if (!monitor?.localPath) continue
       const ws = this.ensureWorkspaceForPath(monitor.localPath, repoName.split('/').pop() ?? repoName, this.settings.defaultWorktreeIsolation)
       try {
@@ -1384,11 +1452,83 @@ export class SuperAgentRuntime {
     await this.routeRequestCard(card, true, createdIssue)
   }
 
+  private async handleSingleGitHubRepoRequest(card: UserRequestCard, repoName: string): Promise<void> {
+    const monitor = this.store.data.githubRepos.find(r => r.repo.toLowerCase() === repoName.toLowerCase())
+    const firstLine = card.text.split('\n')[0].slice(0, 64)
+    const track = createLocalTrack(this.settings.tracksDir, {
+      id: this.store.allocateTrackId(),
+      title: firstLine,
+      requirement: card.text,
+      mode: 'single',
+      repos: [repoName],
+    })
+    this.store.upsertTrack(track)
+    card.trackId = track.id
+    card.targetRepos = [repoName]
+
+    let createdIssue: GitLabIssueLink | undefined
+    const wantsIssue = card.issuePolicy === 'force_new' || card.issuePolicy === 'issue_only'
+    if (wantsIssue && this.isGitHubConfigured()) {
+      try {
+        const created = await createGitHubIssue(this.getGitHubClientOptions(), repoName, {
+          title: card.issueTitle?.trim() || firstLine,
+          description: `${card.text}\n\nLocal Track: \`${track.id}\``,
+          labels: card.issueLabels ?? this.settings.githubIssueLabels.split(',').map(s => s.trim()).filter(Boolean),
+        })
+        createdIssue = { repo: repoName, iid: created.number, title: created.title, url: created.webUrl, provider: 'github' }
+        track.issues.push(createdIssue)
+        syncLocalTrackFile(track, this.store.data.sessions)
+        this.store.upsertTrack(track)
+        card.issueRefs = [`${repoName}#${created.number}`]
+        this.store.markNoteSeen(`gh:${repoName}#${created.number}:issue`)
+      } catch (err) {
+        this.ctx.logger?.warn?.(`dsh-superagent: createGitHubIssue failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+
+    if (card.issuePolicy === 'issue_only') {
+      card.state = 'done'
+      card.completedAt = Date.now()
+      card.routerNote = createdIssue
+        ? `仅创建 GitHub Issue ${repoName}#${createdIssue.iid}（未自动执行）`
+        : `已记录本地 ${track.id}（GitHub 未配置或创建失败）`
+      this.store.addEval({
+        id: newId('ev'),
+        decision: 'pending',
+        rule: 'issue-only',
+        reason: card.routerNote,
+        requestId: card.id,
+        trackId: track.id,
+        issueRef: createdIssue ? `${repoName}#${createdIssue.iid}` : undefined,
+        createdAt: Date.now(),
+      })
+      this.store.save()
+      return
+    }
+
+    if (monitor?.localPath) {
+      const ws = this.ensureWorkspaceForPath(monitor.localPath, repoName.split('/').pop() ?? repoName, this.settings.defaultWorktreeIsolation)
+      card.requestedWorkspaceId = ws.id
+    }
+    this.store.addEval({
+      id: newId('ev'),
+      decision: 'accept',
+      rule: 'local-track',
+      reason: `本地追踪 ${track.id} → ${repoName}${createdIssue ? ` (GitHub Issue #${createdIssue.iid})` : ''}`,
+      requestId: card.id,
+      trackId: track.id,
+      issueRef: createdIssue ? `${repoName}#${createdIssue.iid}` : undefined,
+      createdAt: Date.now(),
+    })
+    await this.routeRequestCard(card, true, createdIssue)
+  }
+
   /** Resolve a user's single or multi-select repo clarification click. */
   async confirmRepoForRequest(params: {
     requestId: string
     targets: string[]
     note?: string
+    images?: PromptImageRef[]
   }): Promise<Record<string, unknown>> {
     const req = this.store.data.requests.find(r => r.id === params.requestId)
     if (!req) return { ok: false, error: `Request ${params.requestId} not found` }
@@ -1396,6 +1536,11 @@ export class SuperAgentRuntime {
     if (cleaned.length === 0) return { ok: false, error: 'Select at least one target' }
     if (params.note?.trim()) {
       req.text = `${req.text.trim()}\n\n[补充说明]\n${params.note.trim()}`
+      const noteSkills = await this.resolveRequestedSkills(params.note.trim(), req.requestedSkills)
+      if (noteSkills.length > 0) req.requestedSkills = noteSkills
+    }
+    if (Array.isArray(params.images) && params.images.length > 0) {
+      req.attachments = [...(req.attachments ?? []), ...params.images]
     }
     req.repoClarifyCandidates = undefined
     req.updatedAt = Date.now()
@@ -1427,12 +1572,16 @@ export class SuperAgentRuntime {
       return { ok: true, trackId: track.id }
     }
 
-    const repos = cleaned.map(t => (t.startsWith('gl:') ? t.slice(3) : t))
-    if (repos.length >= 2) {
+    const repos = cleaned.map(t => (t.startsWith('gl:') || t.startsWith('gh:')) ? t.slice(3) : t)
+    if (cleaned.length >= 2) {
       await this.executeCrossRepoLocalTrack(req, repos)
       return { ok: true, trackId: req.trackId, repos }
     }
-    await this.handleSingleGitLabRepoRequest(req, repos[0])
+    if (cleaned[0].startsWith('gh:')) {
+      await this.handleSingleGitHubRepoRequest(req, repos[0])
+    } else {
+      await this.handleSingleGitLabRepoRequest(req, repos[0])
+    }
     return { ok: true, trackId: req.trackId, repo: repos[0] }
   }
 
@@ -1450,7 +1599,9 @@ export class SuperAgentRuntime {
         return `[Pinned Track: ${tr.id}] (${tr.trackFile})${linkedInfo ? ` Linked sessions: ${linkedInfo}. Prefer attaching/updating inside this Track.` : ''}`
       })()
       : ''
-    const issueHint = issue ? `Linked GitLab Issue: ${issue.repo}#${issue.iid} (${issue.url})` : ''
+    const issueHint = issue
+      ? `Linked ${issue.provider === 'github' ? 'GitHub' : 'GitLab'} Issue: ${issue.repo}#${issue.iid} (${issue.url})`
+      : ''
 
     // L1 deterministic candidate recall (zero LLM cost).
     const ranked = forceNew ? [] : rankSessionCandidates(text, this.store.data.sessions)
@@ -1540,6 +1691,9 @@ export class SuperAgentRuntime {
       const prompt = [
         `New Request Card: id=${card.id}`,
         `Mode: ${card.mode}`,
+        ...(card.requestedSkills && card.requestedSkills.length > 0
+          ? [formatSkillRequirementHint(card.requestedSkills).trim(), 'Preserve the user-specified skill names and the skill-reference hint in the Worker mandate when calling superagent_dispatch_task.']
+          : []),
         ...(card.mode === 'wayfinder'
           ? ['[Intake Mode: wayfinder] 这是实质性需求，优先用 superagent_dispatch_task 派给 Worker 执行 wayfinder 需求澄清（grilling + wayfinder 技能）；不要在 Router 里当作闲聊用 superagent_resolve_request 直接答复。']
           : []),
@@ -1567,7 +1721,7 @@ export class SuperAgentRuntime {
         ].join('\n'),
       ].join('\n\n')
       this.lastRouterReply = ''
-      await this.sendToAgent(router, prompt)
+      await this.sendToAgent(router, prompt, 'queue', card.attachments ?? [])
       card.routerNote = card.requestedWorkspaceId
         ? `已投递给 Router → 目标 ${this.store.getWorkspace(card.requestedWorkspaceId)?.name ?? card.requestedWorkspaceId}`
         : (triage?.targetWorkspaceId
@@ -1732,7 +1886,7 @@ export class SuperAgentRuntime {
       return { ok: true, dispatch, waitingForHumanQuestion: true, openQuestions }
     }
 
-    const followUpPrompt = `[Follow-up Update]\n${params.message}`
+    const followUpPrompt = `[Follow-up Update]\n${params.message}${formatSkillRequirementHint(req?.requestedSkills ?? [])}`
     let queued = false
     if (session.state === 'running' || session.state === 'starting') {
       session.awaitingReview = false
@@ -2060,7 +2214,7 @@ export class SuperAgentRuntime {
     const clarifyHint = reqForTrack?.mode === 'wayfinder'
       ? '\n\n[Intake Mode: wayfinder] 请先使用 wayfinder 技能（加载/遵循 `wayfinder` 与 `grilling` 技能）澄清目的地与关键未知项：用 `ask_user_question` 提出 1–5 个带选项的问题并等待用户回答，再拆解执行。'
       : '\n\n[Requirement Clarification] 若需求存在用户才清楚的实质歧义（范围/交互/验收/优先级/安全边界），先读仓，再用一次 `ask_user_question` 集中发问（带具体 options 与推荐项）；用户希望被问到时不要自行假定。无实质歧义则直接推进。'
-    const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}${wtNote}${trackNote}${clarifyHint}\n\n# Mandate (${ticketKey})\n${params.mandate}`
+    const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}${wtNote}${trackNote}${clarifyHint}\n\n# Mandate (${ticketKey})\n${params.mandate}${formatSkillRequirementHint(reqForTrack?.requestedSkills ?? [])}`
     const requestImages = reqForTrack?.attachments ?? []
     const existing = this.store.getSession(sessionId)
     const targetMode: ExecutionTargetMode = params.targetMode
@@ -2291,6 +2445,10 @@ export class SuperAgentRuntime {
       clearInterval(this.gitlabPollTimer)
       this.gitlabPollTimer = undefined
     }
+    if (this.githubPollTimer) {
+      clearInterval(this.githubPollTimer)
+      this.githubPollTimer = undefined
+    }
 
     const toCancelSessionIds: string[] = []
     let haltedSessions = 0
@@ -2358,6 +2516,7 @@ export class SuperAgentRuntime {
     this.store.data.runtime.haltedAt = undefined
     this.store.save()
     this.restartGitLabPoller()
+    this.restartGitHubPoller()
 
     const resumedSessions = await this.drainQueuedSessions()
 
@@ -3519,6 +3678,7 @@ export class SuperAgentRuntime {
     trackId?: string
     sessionId?: string
     text: string
+    images?: PromptImageRef[]
   }): Promise<{
     ok: boolean
     error?: string
@@ -3531,7 +3691,8 @@ export class SuperAgentRuntime {
     qaHistory?: IssueQaTurn[]
   }> {
     const text = params.text.trim()
-    if (!text) {
+    const images = Array.isArray(params.images) ? params.images : []
+    if (!text && images.length === 0) {
       return { ok: false, error: '回复内容不能为空', answer: '', model: '', dispatched: false }
     }
     let target: ManagedSession | undefined
@@ -3597,11 +3758,15 @@ export class SuperAgentRuntime {
         qaHistory: readQaHistory(qaFile),
       }
     }
-    const card = await this.submitRequest({ text, targetSessionId: target.id })
+    const card = await this.submitRequest({
+      text: text || '请查看并处理这些图片。',
+      targetSessionId: target.id,
+      ...(images.length > 0 ? { attachments: images } : {}),
+    })
     const answer = `已直接发送至执行会话 #${target.ticketKey}（${target.id}），结果将在完成后回传汇总。`
     const now = Date.now()
     const qaHistory = appendQaTurns(qaFile, [
-      { id: newId('qa'), role: 'user', content: text, createdAt: now },
+      { id: newId('qa'), role: 'user', content: text || '[图片附件]', createdAt: now },
       {
         id: newId('qa'),
         role: 'assistant',
@@ -3693,7 +3858,8 @@ export class SuperAgentRuntime {
       }
     }
 
-    if (managed.issue && this.settings.notifyGitlabComment && this.isGitLabConfigured()) {
+    if (managed.issue && (!managed.issue.provider || managed.issue.provider === 'gitlab')
+      && this.settings.notifyGitlabComment && this.isGitLabConfigured()) {
       try {
         const note = await commentGitLabIssue(
           this.getGitLabClientOptions(),
@@ -3702,6 +3868,21 @@ export class SuperAgentRuntime {
           `SuperAgent (${managed.ticketKey}) 已完成本轮执行：\n\n${managed.lastSummary || managed.title}\n\n${BOT_MARKER}`,
         )
         this.store.markNoteSeen(`gl:${managed.issue.repo}#${managed.issue.iid}:note-${note.id}`)
+        this.store.save()
+      } catch {
+        // Non-fatal optional回写.
+      }
+    }
+    if (managed.issue && managed.issue.provider === 'github'
+      && this.settings.notifyGitHubComment && this.isGitHubConfigured()) {
+      try {
+        const comment = await commentGitHubIssue(
+          this.getGitHubClientOptions(),
+          managed.issue.repo,
+          managed.issue.iid,
+          `SuperAgent (${managed.ticketKey}) 已完成本轮执行：\n\n${managed.lastSummary || managed.title}\n\n${BOT_MARKER}`,
+        )
+        this.store.markNoteSeen(`gh:${managed.issue.repo}#${managed.issue.iid}:note-${comment.id}`)
         this.store.save()
       } catch {
         // Non-fatal optional回写.
@@ -3721,6 +3902,56 @@ export class SuperAgentRuntime {
       authMode: this.settings.gitlabAuthMode,
       token: readGitLabToken(this.settings.stateDir),
       allowInsecureTls: this.settings.gitlabAllowInsecureTls,
+    }
+  }
+
+  private isGitHubConfigured(): boolean {
+    if (!this.settings.githubEnabled || !normalizeGitHubHost(this.settings.githubHost)) return false
+    return Boolean(readGitHubToken(this.settings.stateDir))
+  }
+
+  private getGitHubClientOptions() {
+    return {
+      host: this.settings.githubHost,
+      token: readGitHubToken(this.settings.stateDir),
+      allowInsecureTls: this.settings.githubAllowInsecureTls,
+    }
+  }
+
+  setGitHubToken(token: string): { configured: boolean; mask: string } {
+    writeGitHubToken(this.settings.stateDir, token)
+    const current = readGitHubToken(this.settings.stateDir)
+    return { configured: Boolean(current), mask: maskToken(current) }
+  }
+
+  async listSkills(cwd?: string): Promise<SkillCatalogResult> {
+    return await listAvailableSkills(this.ctx, cwd)
+  }
+
+  private async resolveRequestedSkills(text: string, explicit?: string[]): Promise<string[]> {
+    const knownNames = await this.loadKnownSkillNames()
+    const out: string[] = []
+    const push = (raw: string) => {
+      const name = String(raw ?? '').trim()
+      if (!name || !isValidSkillName(name) || out.includes(name)) return
+      if (knownNames.length > 0 && !knownNames.includes(name)) return
+      out.push(name)
+    }
+    for (const s of explicit ?? []) push(s)
+    for (const s of extractSkillTokensFromText(text, knownNames)) push(s)
+    return out
+  }
+
+  private async loadKnownSkillNames(): Promise<string[]> {
+    const cached = this.skillNamesCache
+    if (cached && Date.now() - cached.at < 60_000) return cached.names
+    try {
+      const catalog = await listAvailableSkills(this.ctx)
+      const names = catalog.skills.map(s => s.name)
+      this.skillNamesCache = { names, at: Date.now() }
+      return names
+    } catch {
+      return cached?.names ?? []
     }
   }
 
@@ -3794,8 +4025,30 @@ export class SuperAgentRuntime {
 
   async testGitLabConnection() {
     const res = await testGitLabConnection(this.getGitLabClientOptions())
+    this.gitlabConnection = {
+      ok: res.ok,
+      host: res.host,
+      testedAt: Date.now(),
+      ...(res.username ? { username: res.username } : {}),
+      ...(res.error ? { error: res.error } : {}),
+    }
     if (res.ok && res.username && !this.settings.gitlabUsername) {
       this.updateSettings({ gitlabUsername: res.username })
+    }
+    return res
+  }
+
+  async testGitHubConnection() {
+    const res = await testGitHubConnection(this.getGitHubClientOptions())
+    this.githubConnection = {
+      ok: res.ok,
+      host: res.host,
+      testedAt: Date.now(),
+      ...(res.username ? { username: res.username } : {}),
+      ...(res.error ? { error: res.error } : {}),
+    }
+    if (res.ok && res.username && !this.settings.githubUsername) {
+      this.updateSettings({ githubUsername: res.username })
     }
     return res
   }
@@ -3886,6 +4139,33 @@ export class SuperAgentRuntime {
     }
   }
 
+  async searchGitHubRemoteRepos(query = ''): Promise<{ projects: GitHubRemoteRepo[]; error?: string }> {
+    const localDirs = await this.searchLocalRepoDirs('', 120)
+    const localByRepo = new Map<string, string>()
+    for (const d of localDirs) {
+      if (d.repo) localByRepo.set(d.repo.toLowerCase(), d.localPath)
+    }
+    if (!normalizeGitHubHost(this.settings.githubHost)) {
+      return { projects: [], error: '未配置 GitHub Host，仅展示本地扫描结果' }
+    }
+    if (!readGitHubToken(this.settings.stateDir)) {
+      return { projects: [], error: '未配置 GitHub Token，仅展示本地扫描结果' }
+    }
+    try {
+      const remote = await searchGitHubRepos(this.getGitHubClientOptions(), query, this.settings.githubScope || undefined)
+      const projects = remote.map(p => {
+        const matchedLocalPath = localByRepo.get(p.repo.toLowerCase())
+        return matchedLocalPath ? { ...p, matchedLocalPath } : p
+      })
+      return { projects }
+    } catch (err) {
+      return {
+        projects: [],
+        error: redactText(err instanceof Error ? err.message : String(err), 180),
+      }
+    }
+  }
+
   async cloneGitLabRepoLocal(params: { repo: string; targetDir?: string; cloneUrl?: string }) {
     const repo = String(params.repo ?? '').trim()
     if (!repo) throw new Error('repo is required')
@@ -3910,6 +4190,41 @@ export class SuperAgentRuntime {
       Boolean(d.isGit && d.repo && d.host),
     )
     const normalizedHost = this.settings.gitlabHost ? normalizeGitLabHost(this.settings.gitlabHost) : ''
+    let hostKey = ''
+    if (normalizedHost) {
+      try { hostKey = new URL(normalizedHost).host.toLowerCase() } catch { /* ignore */ }
+    }
+    const matchingHost = hostKey
+      ? gitRepos.filter(d => d.host.toLowerCase() === hostKey || d.host.toLowerCase().includes(hostKey))
+      : []
+    const chosen = matchingHost.length > 0 ? matchingHost : gitRepos
+    const seen = new Set<string>()
+    const out: Array<{ host: string; repo: string; localPath: string; branch: string }> = []
+    for (const d of chosen) {
+      const key = `${d.host}/${d.repo}`.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({
+        host: d.host,
+        repo: d.repo,
+        localPath: d.localPath,
+        branch: d.branch || 'main',
+      })
+    }
+    return out
+  }
+
+  async discoverGitHubRepos() {
+    const scanned = await scanLocalGitDirs({
+      roots: this.getDefaultScanRoots(),
+      explicitDirs: this.getExplicitWorkspaceDirs(),
+      hostFilter: this.settings.githubHost || 'https://github.com',
+      limit: 100,
+    })
+    const gitRepos = scanned.filter((d): d is LocalRepoDirCandidate & { host: string; repo: string } =>
+      Boolean(d.isGit && d.repo && d.host),
+    )
+    const normalizedHost = this.settings.githubHost ? normalizeGitHubHost(this.settings.githubHost) : ''
     let hostKey = ''
     if (normalizedHost) {
       try { hostKey = new URL(normalizedHost).host.toLowerCase() } catch { /* ignore */ }
@@ -3992,6 +4307,64 @@ export class SuperAgentRuntime {
     return { pulled, filtered: filteredCount, errors }
   }
 
+  async pollGitHubNow(repoFilter?: string): Promise<{ pulled: number; filtered: number; errors: string[] }> {
+    if (this.githubPolling) return { pulled: 0, filtered: 0, errors: [] }
+    if (!this.isGitHubConfigured()) return { pulled: 0, filtered: 0, errors: ['GitHub 未启用或未配置地址/认证'] }
+    this.githubPolling = true
+    let pulled = 0
+    let filteredCount = 0
+    const errors: string[] = []
+    try {
+      const targets = this.store.data.githubRepos.filter(r => r.enabled && (!repoFilter || r.repo === repoFilter))
+      for (const monitor of targets) {
+        try {
+          const res = await pollGitHubRepo(
+            this.getGitHubClientOptions(),
+            monitor,
+            {
+              watchIssueCreate: this.settings.githubWatchIssueCreate,
+              watchIssueComment: this.settings.githubWatchIssueComment,
+              requireLabelOrMention: this.settings.githubRequireLabelOrMention,
+              globalLabels: this.settings.githubIssueLabels,
+              username: this.settings.githubUsername,
+            },
+            (k) => this.store.hasSeenNote(k),
+          )
+          for (const k of res.seenKeysToMark) this.store.markNoteSeen(k)
+          for (const f of res.filtered) {
+            this.store.addGitHubFiltered({ id: newId('flt'), repo: f.repo, title: f.title, reason: f.reason, createdAt: Date.now() })
+            filteredCount++
+          }
+          monitor.lastPollAt = Date.now()
+          monitor.cursorIso = res.nextCursorIso
+          monitor.status = 'healthy'
+          monitor.statusNote = undefined
+          monitor.arrived24h += res.accepted.length
+          monitor.filtered24h += res.filtered.length
+          for (const trg of res.accepted) {
+            pulled++
+            await this.submitRequest({
+              text: `[GitHub ${trg.repo}#${trg.issueIid}] ${trg.body}`,
+              targetSpec: `gh:${trg.repo}`,
+              issueTitle: trg.issueTitle,
+              issuePolicy: 'auto',
+            })
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          monitor.lastPollAt = Date.now()
+          monitor.status = 'warn'
+          monitor.statusNote = redactText(msg, 120)
+          errors.push(`${monitor.repo}: ${msg}`)
+        }
+      }
+      this.store.save()
+    } finally {
+      this.githubPolling = false
+    }
+    return { pulled, filtered: filteredCount, errors }
+  }
+
   markCompletionsRead(): number {
     return this.store.markCompletionsRead()
   }
@@ -4006,6 +4379,7 @@ export class SuperAgentRuntime {
     const sortedQs = sortQuestions(this.store.data.questions)
     const pendingQuestionsTotal = sortedQs.filter(q => isQuestionOpen(q.state)).length
     const token = readGitLabToken(this.settings.stateDir)
+    const ghToken = readGitHubToken(this.settings.stateDir)
     const decisionKeyStatus = {} as DashboardSnapshot['decisionKeyStatus']
     for (const provider of DECISION_PROVIDER_IDS) {
       decisionKeyStatus[provider] = this.getDecisionKeyStatus(provider)
@@ -4024,6 +4398,8 @@ export class SuperAgentRuntime {
       routerInbox: [...this.store.data.routerInbox].reverse(),
       gitlabRepos: [...this.store.data.gitlabRepos],
       gitlabFiltered: [...this.store.data.gitlabFiltered].reverse(),
+      githubRepos: [...this.store.data.githubRepos],
+      githubFiltered: [...this.store.data.githubFiltered].reverse(),
       tracks: [...this.store.data.tracks].reverse().map(t => ({ ...t, summaryGenerating: this.summaryInFlight.has(t.id) })),
       worktrees: [...this.store.data.worktrees].reverse(),
       evals: [...this.store.data.evals].reverse(),
@@ -4031,6 +4407,10 @@ export class SuperAgentRuntime {
       recentCompleted: buildRecentCompleted(this.store.data.sessions, this.store.data.tracks),
       gitlabTokenConfigured: Boolean(token),
       gitlabTokenMask: maskToken(token),
+      githubTokenConfigured: Boolean(ghToken),
+      githubTokenMask: maskToken(ghToken),
+      ...(this.githubConnection ? { githubConnection: { ...this.githubConnection } } : {}),
+      ...(this.gitlabConnection ? { gitlabConnection: { ...this.gitlabConnection } } : {}),
       decisionKeyStatus,
       ...(this.cachedGlabStatus ? { glabStatus: this.cachedGlabStatus } : {}),
       settings: { ...this.settings },
