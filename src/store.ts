@@ -13,6 +13,7 @@ import type {
   CompletionNotice,
   DispatchRecord,
   EvalRecord,
+  GitHubRepoMonitor,
   GitLabFilteredItem,
   GitLabRepoMonitor,
   LocalTrackRecord,
@@ -58,6 +59,8 @@ export function createEmptyState(): SuperAgentStateData {
     routerInbox: [],
     gitlabRepos: [],
     gitlabFiltered: [],
+    githubRepos: [],
+    githubFiltered: [],
     gitlabSeenNoteIds: [],
     tracks: [],
     worktrees: [],
@@ -217,6 +220,8 @@ export class SuperAgentStore {
         routerInbox: Array.isArray(raw.routerInbox) ? raw.routerInbox : [],
         gitlabRepos: Array.isArray(raw.gitlabRepos) ? raw.gitlabRepos : [],
         gitlabFiltered: Array.isArray(raw.gitlabFiltered) ? raw.gitlabFiltered : [],
+        githubRepos: Array.isArray(raw.githubRepos) ? raw.githubRepos : [],
+        githubFiltered: Array.isArray(raw.githubFiltered) ? raw.githubFiltered : [],
         gitlabSeenNoteIds: Array.isArray(raw.gitlabSeenNoteIds) ? raw.gitlabSeenNoteIds : [],
         tracks,
         worktrees,
@@ -269,6 +274,9 @@ export class SuperAgentStore {
     }
     if (this.data.gitlabFiltered.length > MAX_FILTERED) {
       this.data.gitlabFiltered = this.data.gitlabFiltered.slice(-MAX_FILTERED)
+    }
+    if (this.data.githubFiltered.length > MAX_FILTERED) {
+      this.data.githubFiltered = this.data.githubFiltered.slice(-MAX_FILTERED)
     }
     if (this.data.gitlabSeenNoteIds.length > MAX_SEEN_NOTES) {
       this.data.gitlabSeenNoteIds = this.data.gitlabSeenNoteIds.slice(-MAX_SEEN_NOTES)
@@ -408,6 +416,30 @@ export class SuperAgentStore {
 
   addGitLabFiltered(item: GitLabFilteredItem): GitLabFilteredItem {
     this.data.gitlabFiltered.push(item)
+    this.save()
+    return item
+  }
+
+  upsertGitHubRepo(monitor: GitHubRepoMonitor): GitHubRepoMonitor {
+    const idx = this.data.githubRepos.findIndex(r => r.repo.toLowerCase() === monitor.repo.toLowerCase())
+    if (idx >= 0) this.data.githubRepos[idx] = monitor
+    else this.data.githubRepos.push(monitor)
+    this.save()
+    return monitor
+  }
+
+  removeGitHubRepo(repo: string): boolean {
+    const before = this.data.githubRepos.length
+    this.data.githubRepos = this.data.githubRepos.filter(r => r.repo.toLowerCase() !== repo.toLowerCase())
+    if (this.data.githubRepos.length !== before) {
+      this.save()
+      return true
+    }
+    return false
+  }
+
+  addGitHubFiltered(item: GitLabFilteredItem): GitLabFilteredItem {
+    this.data.githubFiltered.push(item)
     this.save()
     return item
   }

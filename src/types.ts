@@ -67,7 +67,10 @@ export type QuestionPriority = 0 | 1 | 2 // 0=security(P0), 1=requirement(P1), 2
 
 export type QuestionPolicy = 'human_only' | 'router_triage' | 'router_first'
 
-export type DecisionBackend = 'systemone' | 'small-llm'
+export type DecisionBackend = 'systemone' | 'small-llm' | 'openai'
+export type DecisionProviderId = 'opencode-go' | 'typesafe' | 'openrouter' | 'custom'
+export type DecisionProtocol = 'systemone' | 'openai'
+export type DecisionKeySource = 'saved' | 'env' | 'credential' | 'keychain' | 'none'
 export type DecisionSystemOneProvider = 'native' | 'go'
 
 export type DecisionSite =
@@ -77,11 +80,13 @@ export type DecisionSite =
   | 'delivery_gate'
 
 export type GitLabAuthMode = 'token' | 'glab'
+export type SourceProvider = 'github' | 'gitlab'
 export type IssuePolicy = 'auto' | 'force_new' | 'issue_only'
 export type ExecutionTargetMode = 'worktree' | 'new-project' | 'scratch' | 'local'
 export type NotifyScope = 'attention_only' | 'with_done' | 'mute'
 
 export interface GitLabRepoMonitor {
+  provider?: 'gitlab'
   repo: string
   localPath: string
   branch: string
@@ -94,6 +99,30 @@ export interface GitLabRepoMonitor {
   filtered24h: number
   labelOverride?: string
   aliases: string[]
+}
+
+export interface GitHubRepoMonitor {
+  provider?: 'github'
+  repo: string
+  localPath: string
+  branch: string
+  enabled: boolean
+  status: 'healthy' | 'warn' | 'error'
+  statusNote?: string
+  lastPollAt?: number
+  cursorIso?: string
+  arrived24h: number
+  filtered24h: number
+  labelOverride?: string
+  aliases: string[]
+}
+
+export interface SourceConnectionStatus {
+  ok: boolean
+  host: string
+  testedAt: number
+  username?: string
+  error?: string
 }
 
 export interface GitLabFilteredItem {
@@ -109,6 +138,7 @@ export interface GitLabIssueLink {
   iid: number
   title: string
   url: string
+  provider?: SourceProvider
 }
 
 export interface GitLabDeliverableMr {
@@ -159,7 +189,7 @@ export interface IssueQaTurn {
   role: 'user' | 'assistant'
   content: string
   model?: string
-  kind?: 'qa' | 'dispatch' | 'result'
+  kind?: 'qa' | 'dispatch' | 'result' | 'clarify'
   dispatchedRepos?: string[]
   dispatchedRequestId?: string
   createdAt: number
@@ -174,6 +204,7 @@ export interface LocalTrackRecord {
   trackFile: string
   repos: string[]
   sessionIds: string[]
+  primarySessionId?: string
   issues: GitLabIssueLink[]
   followUps?: Array<{ id: string; text: string; createdAt: number }>
   pendingFollowUpReport?: boolean
@@ -368,6 +399,7 @@ export interface UserRequestCard {
   disambiguationOptions?: DisambiguationOption[]
   dispatchIds: string[]
   attachments?: PromptImageRef[]
+  requestedSkills?: string[]
   error?: string
 }
 
@@ -424,6 +456,8 @@ export interface ManagedSession {
   startedAt?: number
   updatedAt: number
   endedAt?: number
+  /** Timestamp when the user confirmed/finished this session as done (distinct from turn-end `endedAt`). */
+  confirmedAt?: number
 }
 
 export interface QuestionOptionSnapshot {
@@ -538,6 +572,9 @@ export interface SuperAgentSettings {
   decisionEnabled: boolean
   decisionBackend: DecisionBackend
   decisionSystemOneProvider: DecisionSystemOneProvider
+  decisionProvider: DecisionProviderId
+  decisionBaseUrl: string
+  decisionProtocol: DecisionProtocol
   decisionModel: string
   decisionEffort: string
   decisionTimeoutMs: number
@@ -559,6 +596,17 @@ export interface SuperAgentSettings {
   gitlabWatchIssueComment: boolean
   gitlabRequireLabelOrMention: boolean
   gitlabIssueLabels: string
+  gitlabGroupScope: string
+  githubEnabled: boolean
+  githubHost: string
+  githubUsername: string
+  githubScope: string
+  githubAllowInsecureTls: boolean
+  githubPollIntervalSec: number
+  githubWatchIssueCreate: boolean
+  githubWatchIssueComment: boolean
+  githubRequireLabelOrMention: boolean
+  githubIssueLabels: string
   newProjectRoot: string
   scratchRoot: string
   tracksDir: string
@@ -567,6 +615,7 @@ export interface SuperAgentSettings {
   notifyScope: NotifyScope
   notifyDesktop: boolean
   notifyGitlabComment: boolean
+  notifyGitHubComment: boolean
   notifyFeishuPush: boolean
 }
 
@@ -582,6 +631,8 @@ export interface SuperAgentStateData {
   routerInbox: RouterInboxItem[]
   gitlabRepos: GitLabRepoMonitor[]
   gitlabFiltered: GitLabFilteredItem[]
+  githubRepos: GitHubRepoMonitor[]
+  githubFiltered: GitLabFilteredItem[]
   gitlabSeenNoteIds: string[]
   tracks: LocalTrackRecord[]
   worktrees: TrackedWorktreeRecord[]
@@ -636,6 +687,8 @@ export interface DashboardSnapshot {
   routerInbox: RouterInboxItem[]
   gitlabRepos: GitLabRepoMonitor[]
   gitlabFiltered: GitLabFilteredItem[]
+  githubRepos: GitHubRepoMonitor[]
+  githubFiltered: GitLabFilteredItem[]
   tracks: LocalTrackRecord[]
   worktrees: TrackedWorktreeRecord[]
   evals: EvalRecord[]
@@ -643,11 +696,17 @@ export interface DashboardSnapshot {
   recentCompleted: RecentCompletedItem[]
   gitlabTokenConfigured: boolean
   gitlabTokenMask: string
+  githubTokenConfigured: boolean
+  githubTokenMask: string
+  githubConnection?: SourceConnectionStatus
+  gitlabConnection?: SourceConnectionStatus
+  decisionKeyStatus: Record<DecisionProviderId, { configured: boolean; mask: string; source: DecisionKeySource }>
   glabStatus?: GlabStatus
   settings: Omit<SuperAgentSettings, 'stateDir'> & { stateDir: string }
   decisionHealth: {
     enabled: boolean
     backend: DecisionBackend
+    provider: DecisionProviderId
     model: string
     calls: number
     failures: number

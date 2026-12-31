@@ -4,3 +4,7 @@ lib
 *.log
 *.tgz
 .tmp
+
+.proof
+proof
+e2e-out

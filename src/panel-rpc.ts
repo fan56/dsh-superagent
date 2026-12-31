@@ -7,9 +7,17 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
-import { DEFAULT_WORKSPACE_CONCURRENCY, normalizeOrchestratorCombo } from './config.ts'
+import {
+  DECISION_PROVIDER_PRESETS,
+  DEFAULT_WORKSPACE_CONCURRENCY,
+  isDecisionProviderId,
+  normalizeOrchestratorCombo,
+} from './config.ts'
 import type { SuperAgentRuntime } from './runtime.ts'
 import type { GitLabRepoMonitor, IssuePolicy, QuestionAnswerPayload, SuperAgentSettings, WorkspaceConfig } from './types.ts'
+import { formatSkillRequirementHint } from './skills.ts'
+import type { GitHubRepoMonitor } from './types.ts'
+import { createWorktreeRootDir, inspectWorktreeRoot } from './worktree.ts'
 
 export const API_PREFIX = '/api/superagent'
 
@@ -31,10 +39,13 @@ export const API_ENDPOINTS = [
   'worktree/inspect',
   'worktree/cleanup',
   'worktree/gc',
+  'worktree/validate',
   'workspace/upsert',
   'workspace/remove',
   'workspace/import',
   'config/update',
+  'decision/key/set',
+  'decision/test',
   'runtime/halt',
   'runtime/resume',
   'completions/mark-read',
@@ -51,9 +62,19 @@ export const API_ENDPOINTS = [
   'gitlab/local/search',
   'gitlab/repo/clone',
   'gitlab/poll',
+  'github/test',
+  'github/token/set',
+  'github/repo/upsert',
+  'github/repo/toggle',
+  'github/repo/remove',
+  'github/repo/discover',
+  'github/repos/search',
+  'github/poll',
+  'skills/list',
   'track/read',
   'track/report',
   'track/ask',
+  'issue/reply',
   'track/finish',
   'track/cancel',
   'metrics',
@@ -104,7 +125,10 @@ export async function dispatchRpc(
       const forceOrchestrator = typeof body.forceOrchestrator === 'boolean' ? body.forceOrchestrator : undefined
       const mode = body.mode === 'wayfinder' ? 'wayfinder' : 'fast'
       const attachments = await runtime.savePromptImages(body.images)
-      const card = await runtime.submitRequest({ text, workspaceId, targetSessionId, targetTrackId, targetSpec, targetRepos, issuePolicy, projectSlug, issueTitle, issueLabels, forceOrchestrator, mode, attachments })
+      const requestedSkills = Array.isArray(body.requestedSkills)
+        ? body.requestedSkills.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : undefined
+      const card = await runtime.submitRequest({ text, workspaceId, targetSessionId, targetTrackId, targetSpec, targetRepos, issuePolicy, projectSlug, issueTitle, issueLabels, forceOrchestrator, mode, attachments, requestedSkills })
       return { card, snapshot: await runtime.snapshotAsync() }
     }
 
@@ -112,7 +136,8 @@ export async function dispatchRpc(
       const requestId = typeof body.requestId === 'string' ? body.requestId : ''
       const targets = Array.isArray(body.targets) ? body.targets.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : []
       const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : undefined
-      const res = await runtime.confirmRepoForRequest({ requestId, targets, ...(note ? { note } : {}) })
+      const images = await runtime.savePromptImages(body.images)
+      const res = await runtime.confirmRepoForRequest({ requestId, targets, ...(note ? { note } : {}), ...(images.length > 0 ? { images } : {}) })
       if (!res.ok) throw new Error(String(res.error ?? 'confirm-repo failed'))
       return { ...res, snapshot: await runtime.snapshotAsync() }
     }
@@ -148,6 +173,18 @@ export async function dispatchRpc(
 
     case 'gitlab/test': {
       const result = await runtime.testGitLabConnection()
+      return { result, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'decision/key/set': {
+      const provider = isDecisionProviderId(body.provider) ? body.provider : runtime.getSettings().decisionProvider
+      const apiKey = typeof body.apiKey === 'string' ? body.apiKey : ''
+      const status = runtime.setDecisionApiKey(provider, apiKey)
+      return { status, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'decision/test': {
+      const result = await runtime.testDecisionConnection()
       return { result, snapshot: await runtime.snapshotAsync() }
     }
 
@@ -274,6 +311,82 @@ export async function dispatchRpc(
       return { result, snapshot: await runtime.snapshotAsync() }
     }
 
+    case 'github/test': {
+      const result = await runtime.testGitHubConnection()
+      return { result, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'github/token/set': {
+      const token = typeof body.token === 'string' ? body.token : ''
+      const status = runtime.setGitHubToken(token)
+      return { status, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'github/repo/upsert': {
+      const repo = typeof body.repo === 'string' ? body.repo.trim() : ''
+      const localPath = typeof body.localPath === 'string' ? body.localPath.trim() : ''
+      if (!repo) throw new Error('repo is required')
+      const existing = runtime.store.data.githubRepos.find(r => r.repo.toLowerCase() === repo.toLowerCase())
+      const aliases = Array.isArray(body.aliases)
+        ? body.aliases.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : (existing?.aliases ?? repo.split(/[/_-]+/).filter(Boolean))
+      const monitor: GitHubRepoMonitor = {
+        provider: 'github',
+        repo,
+        localPath: localPath || existing?.localPath || '',
+        branch: (typeof body.branch === 'string' && body.branch.trim()) ? body.branch.trim() : (existing?.branch ?? 'main'),
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : (existing?.enabled ?? true),
+        status: existing?.status ?? 'healthy',
+        ...(existing?.statusNote ? { statusNote: existing.statusNote } : {}),
+        ...(existing?.lastPollAt ? { lastPollAt: existing.lastPollAt } : {}),
+        ...(existing?.cursorIso ? { cursorIso: existing.cursorIso } : {}),
+        arrived24h: existing?.arrived24h ?? 0,
+        filtered24h: existing?.filtered24h ?? 0,
+        ...(typeof body.labelOverride === 'string'
+          ? { labelOverride: body.labelOverride.trim() }
+          : (existing?.labelOverride ? { labelOverride: existing.labelOverride } : {})),
+        aliases,
+      }
+      runtime.store.upsertGitHubRepo(monitor)
+      return { repo: monitor, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'github/repo/toggle': {
+      const repo = typeof body.repo === 'string' ? body.repo.trim() : ''
+      const existing = runtime.store.data.githubRepos.find(r => r.repo.toLowerCase() === repo.toLowerCase())
+      if (!existing) throw new Error(`GitHub repo ${repo} not found`)
+      existing.enabled = typeof body.enabled === 'boolean' ? body.enabled : !existing.enabled
+      runtime.store.upsertGitHubRepo(existing)
+      return { repo: existing, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'github/repo/remove': {
+      const repo = typeof body.repo === 'string' ? body.repo.trim() : ''
+      runtime.store.removeGitHubRepo(repo)
+      return { ok: true, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'github/repo/discover': {
+      const discovered = await runtime.discoverGitHubRepos()
+      return { discovered, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'github/repos/search': {
+      const query = typeof body.query === 'string' ? body.query : ''
+      return await runtime.searchGitHubRemoteRepos(query)
+    }
+
+    case 'github/poll': {
+      const repo = typeof body.repo === 'string' && body.repo.trim() ? body.repo.trim() : undefined
+      const result = await runtime.pollGitHubNow(repo)
+      return { result, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'skills/list': {
+      const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined
+      return await runtime.listSkills(cwd)
+    }
+
     case 'track/read': {
       const trackId = typeof body.trackId === 'string' ? body.trackId.trim() : ''
       if (!trackId) throw new Error('trackId is required')
@@ -298,6 +411,22 @@ export async function dispatchRpc(
       if (!trackId || !question) throw new Error('trackId and question are required')
       const res = await runtime.askTrack(trackId, question, { mode })
       if (!res) throw new Error(`Track ${trackId} not found`)
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'issue/reply': {
+      const text = typeof body.text === 'string' ? body.text : ''
+      const trackId = typeof body.trackId === 'string' && body.trackId.trim() ? body.trackId.trim() : undefined
+      const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined
+      const images = await runtime.savePromptImages(body.images)
+      if (!text.trim() && images.length === 0) throw new Error('text is required')
+      const res = await runtime.replyInIssue({
+        ...(trackId ? { trackId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        text,
+        ...(images.length > 0 ? { images } : {}),
+      })
+      if (!res.ok) throw new Error(res.error || 'issue/reply failed')
       return { ...res, snapshot: await runtime.snapshotAsync() }
     }
 
@@ -348,7 +477,11 @@ export async function dispatchRpc(
       if (!sessionId) throw new Error('sessionId and message or images are required')
       const images = await runtime.savePromptImages(body.images)
       if (!message && images.length === 0) throw new Error('sessionId and message or images are required')
-      await runtime.steerSession(sessionId, message || '请查看并处理这些图片。', images)
+      const requestedSkills = Array.isArray(body.requestedSkills)
+        ? body.requestedSkills.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : []
+      const steerText = `${message || '请查看并处理这些图片。'}${formatSkillRequirementHint(requestedSkills)}`
+      await runtime.steerSession(sessionId, steerText, images)
       return { ok: true, snapshot: await runtime.snapshotAsync() }
     }
 
@@ -495,6 +628,9 @@ export async function dispatchRpc(
         'decisionEnabled',
         'decisionBackend',
         'decisionSystemOneProvider',
+        'decisionProvider',
+        'decisionBaseUrl',
+        'decisionProtocol',
         'decisionModel',
         'decisionEffort',
         'decisionTimeoutMs',
@@ -516,6 +652,17 @@ export async function dispatchRpc(
         'gitlabWatchIssueComment',
         'gitlabRequireLabelOrMention',
         'gitlabIssueLabels',
+        'gitlabGroupScope',
+        'githubEnabled',
+        'githubHost',
+        'githubUsername',
+        'githubScope',
+        'githubAllowInsecureTls',
+        'githubPollIntervalSec',
+        'githubWatchIssueCreate',
+        'githubWatchIssueComment',
+        'githubRequireLabelOrMention',
+        'githubIssueLabels',
         'newProjectRoot',
         'scratchRoot',
         'tracksDir',
@@ -524,6 +671,7 @@ export async function dispatchRpc(
         'notifyScope',
         'notifyDesktop',
         'notifyGitlabComment',
+        'notifyGitHubComment',
         'notifyFeishuPush',
       ]
       for (const k of keys) {
@@ -531,15 +679,40 @@ export async function dispatchRpc(
           ;(patch as Record<string, unknown>)[k] = body[k]
         }
       }
+      if (patch.decisionProvider !== undefined && isDecisionProviderId(patch.decisionProvider) && patch.decisionProtocol === undefined) {
+        patch.decisionProtocol = DECISION_PROVIDER_PRESETS[patch.decisionProvider].protocol
+      }
+      const createWorktreeRoot = body.createWorktreeRoot === true
+      if ('worktreeRoot' in patch) {
+        const check = inspectWorktreeRoot(String(patch.worktreeRoot ?? ''))
+        if (!check.ok) {
+          throw new Error(check.error || 'Worktree 目录不可用')
+        }
+        if (check.needsCreate && !createWorktreeRoot) {
+          return {
+            requiresWorktreeRootConfirmation: true,
+            resolvedWorktreeRoot: check.path,
+            settings: runtime.getSettings(),
+            snapshot: await runtime.snapshotAsync(),
+          }
+        }
+        patch.worktreeRoot = check.needsCreate ? createWorktreeRootDir(check.path) : check.path
+      }
       const settings = runtime.updateSettings(patch)
+      if (typeof body.decisionApiKey === 'string' && body.decisionApiKey.trim()) {
+        runtime.setDecisionApiKey(settings.decisionProvider, body.decisionApiKey)
+      }
       if (patch.routerProvider !== undefined || patch.routerModel !== undefined || patch.routerEffort !== undefined) {
         await runtime.applyRouterModel()
       }
       if (patch.maxConcurrentWorkers !== undefined || body.paused === false) {
         await runtime.drainQueuedSessions()
       }
-      return { settings, snapshot: await runtime.snapshotAsync() }
+      return { settings: runtime.getSettings(), snapshot: await runtime.snapshotAsync() }
     }
+
+    case 'worktree/validate':
+      return inspectWorktreeRoot(typeof body.path === 'string' ? body.path : '')
 
     case 'metrics': {
       const windowDays = typeof body.windowDays === 'number' ? Math.max(1, Math.min(90, body.windowDays)) : 7

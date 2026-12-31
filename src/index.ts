@@ -14,14 +14,25 @@ import type { SuperAgentSettings } from './types.ts'
 
 export const name = 'dsh-superagent'
 export const inject = [] as const
-export { Config, settingsFilePath, readPersistedSettings, writePersistedSettings } from './config.ts'
+export {
+  Config,
+  settingsFilePath,
+  readPersistedSettings,
+  writePersistedSettings,
+  DECISION_PROVIDER_IDS,
+  DECISION_PROVIDER_PRESETS,
+  isDecisionProviderId,
+  decisionKeysFilePath,
+  readDecisionKeys,
+  writeDecisionKey,
+} from './config.ts'
 export type * from './types.ts'
 export { SuperAgentRuntime, formatOrchestratorPhase } from './runtime.ts'
 export { SuperAgentStore, deriveRequestState, deriveWorkerState, isSessionAwaitingReview, sortQuestions, detectHardHumanGate } from './store.ts'
 export { buildRecentCompleted, completionDedupeKey } from './recent.ts'
 export { admitPromptImages, buildPromptContent } from './images.ts'
 export { TelemetryCollector, redactText } from './telemetry.ts'
-export { DecisionClient, extractConfidenceAndMargin } from './decision.ts'
+export { DecisionClient, extractConfidenceAndMargin, resolveDecisionCallConfig, normalizeOpenAiAnswers } from './decision.ts'
 export { QuestionQueue } from './question-queue.ts'
 export { extractExplicitTicketKey, extractEntities, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
 export { isGitRepo, createTicketWorktree, inspectWorktree, cleanupWorktree, gcWorktrees, gcOrphanWorktrees } from './worktree.ts'
@@ -47,6 +58,28 @@ export {
   pollGitLabRepo,
 } from './gitlab.ts'
 export type { GitLabRemoteProject, LocalRepoDirCandidate } from './gitlab.ts'
+export {
+  readGitHubToken,
+  writeGitHubToken,
+  normalizeGitHubHost,
+  githubApiBase,
+  githubApiRequest,
+  testGitHubConnection,
+  searchGitHubRepos,
+  createGitHubIssue,
+  commentGitHubIssue,
+  normalizeGitHubIssueState,
+  mapGitHubPrStatus,
+  pollGitHubRepo,
+} from './github.ts'
+export type { GitHubRemoteRepo, GitHubClientOptions, GitHubConnectionResult } from './github.ts'
+export {
+  listAvailableSkills,
+  formatSkillRequirementHint,
+  extractSkillTokensFromText,
+  isValidSkillName,
+} from './skills.ts'
+export type { SkillCatalogItem, SkillCatalogResult } from './skills.ts'
 export {
   slugifyProjectName,
   createLocalTrack,

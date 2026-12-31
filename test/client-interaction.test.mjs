@@ -1,0 +1,1241 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import path from 'node:path'
+import vm from 'node:vm'
+import { fileURLToPath } from 'node:url'
+import { SuperAgentRuntime, dispatchRpc } from '../lib/index.js'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const CLIENT_SOURCE = () => readFileSync(path.join(root, 'lib', 'client.js'), 'utf8')
+
+function createStorage() {
+  const map = new Map()
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => { map.set(key, String(value)) },
+    removeItem: (key) => { map.delete(key) },
+    _map: map,
+  }
+}
+
+function createFakeRuntimeHost() {
+  const listeners = new Map()
+  const agents = new Map()
+  const calls = { created: [], steered: [], followedUp: [], selectedModels: [] }
+  let seq = 0
+  const ensureAgent = (id) => {
+    if (!agents.has(id)) {
+      agents.set(id, {
+        id,
+        steer: async (msg) => { calls.steered.push({ id, msg }) },
+        followup: async (msg) => { calls.followedUp.push({ id, msg }) },
+      })
+    }
+    return agents.get(id)
+  }
+  const controller = {
+    create: async ({ agentPreset }) => {
+      const id = `sess_${++seq}`
+      calls.created.push({ id, agentPreset })
+      ensureAgent(id)
+      return { sessionId: id }
+    },
+    rename: async () => ({}),
+    selectModel: async (req) => { calls.selectedModels.push(req); return { selected: req } },
+    resolveAgent: async (id) => ({ agent: ensureAgent(String(id)) }),
+    cancel: () => {},
+    prompt: async () => ({ accepted: true }),
+  }
+  const services = {
+    sessionController: controller,
+    workspaceRegistry: { create: async (cwd, name) => ({ id: `hostws_${name}`, title: name, cwd }) },
+  }
+  const ctx = {
+    get: (name) => services[name],
+    on: (event, fn, opts) => {
+      if (!listeners.has(event)) listeners.set(event, [])
+      const entry = { fn, opts }
+      listeners.get(event).push(entry)
+      return () => {
+        const list = listeners.get(event) ?? []
+        const idx = list.indexOf(entry)
+        if (idx >= 0) list.splice(idx, 1)
+      }
+    },
+    logger: { info: () => {}, warn: () => {} },
+  }
+  return { ctx, calls, ensureAgent, agents, services }
+}
+
+function seedStore(runtime, dir, options = {}) {
+  runtime.store.upsertWorkspace({
+    id: 'ws_a', name: 'alpha', cwd: dir, description: '', tags: [],
+    defaultOrchestrator: true, maxConcurrency: 6, createdAt: 1, updatedAt: 1,
+  })
+  for (const s of options.sessions ?? []) runtime.store.upsertSession(s)
+  for (const tr of options.tracks ?? []) runtime.store.upsertTrack(tr)
+  for (const repo of options.repos ?? []) {
+    runtime.store.upsertGitLabRepo({
+      repo, localPath: dir, branch: 'main', enabled: true, status: 'healthy',
+      arrived24h: 0, filtered24h: 0, aliases: [],
+    })
+  }
+}
+
+function makeFakeCtx() {
+  return {
+    get: () => undefined,
+    on: () => () => {},
+    logger: { info: () => {}, warn: () => {} },
+  }
+}
+
+function session(overrides) {
+  return {
+    id: 'sess_x', ticketKey: 'T-1', workspaceId: 'ws_a', title: 'Worker', state: 'running',
+    orchestratorEnabled: true, turns: 1, inputTokens: 100, outputTokens: 50,
+    pendingQuestionCount: 0, holdsSlot: false, createdAt: 1, updatedAt: 1, ...overrides,
+  }
+}
+
+function track(overrides) {
+  const id = overrides.id ?? 'TRK-A'
+  const trackDir = overrides.trackDir
+  return {
+    id, title: 'Issue A', requirement: 'Requirement A', mode: 'single',
+    trackDir, trackFile: path.join(trackDir, 'TRACK.md'), repos: [], sessionIds: [], issues: [],
+    state: 'active', createdAt: 1, updatedAt: 1, ...overrides,
+  }
+}
+
+function mountClient(runtime, options = {}) {
+  const storage = createStorage()
+  if (options.initialStorage) {
+    for (const [key, value] of Object.entries(options.initialStorage)) {
+      storage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value))
+    }
+  }
+  const state = {
+    instances: new Map(),
+    dirty: false,
+    effectQueue: [],
+    currentInst: null,
+    rootFactory: null,
+    tree: null,
+    pendingFetch: 0,
+  }
+  const h = (type, props, ...children) => {
+    const flat = children.flat(Infinity).filter(c => c !== undefined && c !== null && c !== false)
+    return { type, props: { ...(props || {}), children: flat.length <= 1 ? flat[0] : flat } }
+  }
+  const depsEqual = (a, b) => {
+    if (!a || !b || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false
+    return true
+  }
+  const getInst = (p, type) => {
+    let inst = state.instances.get(p)
+    if (!inst || inst.type !== type) {
+      inst = { path: p, type, hooks: [], hookIndex: 0 }
+      state.instances.set(p, inst)
+    }
+    inst.hookIndex = 0
+    return inst
+  }
+  const useState = (initial) => {
+    const inst = state.currentInst
+    const i = inst.hookIndex++
+    if (!(i in inst.hooks)) inst.hooks[i] = typeof initial === 'function' ? initial() : initial
+    const set = (v) => {
+      const next = typeof v === 'function' ? v(inst.hooks[i]) : v
+      if (!Object.is(next, inst.hooks[i])) {
+        inst.hooks[i] = next
+        state.dirty = true
+      }
+    }
+    return [inst.hooks[i], set]
+  }
+  const useRef = (initial) => {
+    const inst = state.currentInst
+    const i = inst.hookIndex++
+    if (!(i in inst.hooks)) inst.hooks[i] = { current: initial }
+    return inst.hooks[i]
+  }
+  const useCallback = (fn, deps) => {
+    const inst = state.currentInst
+    const i = inst.hookIndex++
+    const prev = inst.hooks[i]
+    if (prev && depsEqual(prev.deps, deps)) return prev.fn
+    inst.hooks[i] = { fn, deps }
+    return fn
+  }
+  const useEffect = (fn, deps) => {
+    const inst = state.currentInst
+    const i = inst.hookIndex++
+    const prev = inst.hooks[i]
+    if (!prev) {
+      inst.hooks[i] = { deps, cleanup: undefined }
+      state.effectQueue.push(() => {
+        const slot = inst.hooks[i]
+        const ret = fn()
+        slot.cleanup = typeof ret === 'function' ? ret : undefined
+      })
+    } else if (!deps || !depsEqual(prev.deps, deps)) {
+      prev.deps = deps
+      state.effectQueue.push(() => {
+        const slot = inst.hooks[i]
+        if (slot.cleanup) {
+          try { slot.cleanup() } catch { /* ignore */ }
+        }
+        const ret = fn()
+        slot.cleanup = typeof ret === 'function' ? ret : undefined
+      })
+    }
+  }
+  const react = { createElement: h, useState, useEffect, useCallback, useRef }
+
+  const fakeDomNode = (type, props) => {
+    const node = {
+      type,
+      props,
+      tagName: String(type).toUpperCase(),
+      className: typeof props.className === 'string' ? props.className : '',
+      children: [],
+      offsetHeight: 40,
+      clientWidth: 1100,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1100, height: 40, bottom: 40, right: 1100 }),
+      setPointerCapture: () => {},
+    }
+    node.classList = { contains: (cls) => node.className.split(/\s+/).includes(cls) }
+    return node
+  }
+  const renderNode = (el, p) => {
+    if (el === null || el === undefined || el === false || el === true) return null
+    if (typeof el === 'string' || typeof el === 'number') return String(el)
+    if (Array.isArray(el)) return el.map((c, i) => renderNode(c, `${p}.${i}`)).filter(c => c !== null)
+    if (typeof el.type === 'function') {
+      const inst = getInst(p, el.type)
+      const prev = state.currentInst
+      state.currentInst = inst
+      let out
+      try {
+        out = el.type({ ...el.props, children: el.props.children })
+      } finally {
+        state.currentInst = prev
+      }
+      return renderNode(out, `${p}.r`)
+    }
+    const node = fakeDomNode(el.type, el.props)
+    if (el.props.ref && typeof el.props.ref === 'object') el.props.ref.current = node
+    const kids = el.props.children
+    const list = Array.isArray(kids) ? kids : (kids === undefined ? [] : [kids])
+    let idx = 0
+    for (const child of list) {
+      const childKey = (child && typeof child === 'object' && child.props && child.props.key !== undefined)
+        ? `k${child.props.key}`
+        : `i${idx}`
+      idx++
+      const rendered = renderNode(child, `${p}.${childKey}`)
+      if (Array.isArray(rendered)) {
+        for (const r of rendered) if (r !== null) node.children.push(r)
+      } else if (rendered !== null) {
+        node.children.push(rendered)
+      }
+    }
+    for (const child of node.children) {
+      if (child && typeof child === 'object') child.parent = node
+    }
+    return node
+  }
+  const renderTree = () => {
+    let guard = 0
+    do {
+      state.dirty = false
+      state.effectQueue = []
+      const el = state.rootFactory()
+      state.tree = renderNode(el, 'root')
+      const queue = state.effectQueue
+      state.effectQueue = []
+      for (const run of queue) run()
+      guard++
+    } while (state.dirty && guard < 20)
+    return state.tree
+  }
+  const settle = async () => {
+    const deadline = Date.now() + 4000
+    for (let i = 0; i < 200; i++) {
+      if (state.dirty) renderTree()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 5))
+      if (state.pendingFetch === 0 && !state.dirty && i >= 2) break
+      if (Date.now() > deadline) break
+    }
+    if (state.dirty) renderTree()
+    return state.tree
+  }
+  const unmount = () => {
+    for (const inst of state.instances.values()) {
+      for (const hook of inst.hooks) {
+        if (hook && typeof hook.cleanup === 'function') {
+          try { hook.cleanup() } catch { /* ignore */ }
+        }
+      }
+    }
+  }
+
+  const sandbox = {
+    console,
+    globalThis: null,
+    window: null,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    localStorage: storage,
+    performance,
+    ResizeObserver: class {
+      constructor(cb) { this.cb = cb }
+      observe() { this.cb([{ contentRect: { width: 1100 } }]) }
+      disconnect() {}
+    },
+    FileReader: class {
+      constructor() {
+        this.result = ''
+        this.onload = null
+        this.onerror = null
+        this.error = null
+      }
+      readAsDataURL(file) {
+        Promise.resolve(typeof file?.arrayBuffer === 'function' ? file.arrayBuffer() : new Uint8Array([1, 2, 3]).buffer)
+          .then((buf) => {
+            const b64 = Buffer.from(new Uint8Array(buf)).toString('base64')
+            this.result = `data:${file?.type || 'image/png'};base64,${b64}`
+            if (typeof this.onload === 'function') this.onload()
+          })
+          .catch((err) => {
+            this.error = err
+            if (typeof this.onerror === 'function') this.onerror()
+          })
+      }
+    },
+    __ModuleLoader__: {
+      load(entry) { sandbox.__entry = entry },
+    },
+  }
+  sandbox.globalThis = sandbox
+  sandbox.window = sandbox
+
+  vm.runInNewContext(CLIENT_SOURCE(), sandbox, { filename: 'lib/client.js' })
+  const entry = sandbox.__entry
+  const mod = entry.factory((spec) => {
+    assert.equal(spec, 'react')
+    return react
+  })
+  const slots = []
+  const endpointOf = (url) => {
+    const prefix = '/api/superagent/'
+    const idx = String(url).indexOf(prefix)
+    return idx >= 0 ? String(url).slice(idx + prefix.length) : String(url)
+  }
+  const connection = {
+    fetch: async (url, init) => {
+      const env = JSON.parse(init.body)
+      state.pendingFetch++
+      try {
+        const value = await dispatchRpc(runtime, endpointOf(url), env.payload)
+        return { json: async () => ({ type: 'server-response', rpcId: env.rpcId, result: { ok: true, value } }) }
+      } catch (err) {
+        return {
+          json: async () => ({
+            type: 'server-response',
+            rpcId: env.rpcId,
+            result: { ok: false, error: { code: 'INTERNAL_ERROR', message: err instanceof Error ? err.message : String(err) } },
+          }),
+        }
+      } finally {
+        state.pendingFetch--
+      }
+    },
+  }
+  mod.apply({
+    get: () => undefined,
+    connection,
+    slots: {
+      inject: (_name, fn) => fn(),
+      register(opts, component) { slots.push({ opts, component }); return () => {} },
+    },
+  })
+  const main = slots.find(s => s.opts.name === 'main')
+  assert.ok(main)
+  state.rootFactory = () => main.component()
+  const api = {
+    get tree() { return state.tree },
+    storage,
+    connection,
+    react,
+    renderTree,
+    settle,
+    unmount,
+  }
+  renderTree()
+  return api
+}
+
+function walk(node, visit) {
+  if (node === null || node === undefined) return
+  if (Array.isArray(node)) {
+    for (const child of node) walk(child, visit)
+    return
+  }
+  if (typeof node !== 'object') return
+  visit(node)
+  for (const child of node.children ?? []) walk(child, visit)
+}
+
+function findAll(tree, predicate) {
+  const out = []
+  walk(tree, (node) => { if (predicate(node)) out.push(node) })
+  return out
+}
+
+function textOf(node) {
+  if (node === null || node === undefined) return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  if (typeof node !== 'object') return ''
+  return (node.children ?? []).map(textOf).join('')
+}
+
+function byText(tree, selector, text) {
+  return findAll(tree, (node) => {
+    if (!node.props) return false
+    if (selector && !String(node.className || '').split(/\s+/).includes(selector)) return false
+    return textOf(node).includes(text)
+  })
+}
+
+function click(node, extra = {}) {
+  assert.ok(node && node.props && typeof node.props.onClick === 'function', 'clickable node expected')
+  return node.props.onClick({
+    stopPropagation() {},
+    preventDefault() {},
+    currentTarget: node,
+    target: node,
+    clientX: 10,
+    clientY: 10,
+    ...extra,
+  })
+}
+
+test('repo picker sorts by stable usage + recency with explicit hover highlight and persists clicks', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-repo-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir })
+    seedStore(runtime, dir, {
+      repos: ['a/repo', 'm/repo', 'b/repo', 'z/repo', 'c/repo', 'd/repo'],
+      tracks: [
+        track({ id: 'TRK-1', title: 'one', trackDir: path.join(dir, 'tracks', 'TRK-1'), repos: ['m/repo', 'a/repo'], createdAt: 100 }),
+        track({ id: 'TRK-2', title: 'two', trackDir: path.join(dir, 'tracks', 'TRK-2'), repos: ['m/repo'], createdAt: 200 }),
+      ],
+    })
+    ui = mountClient(runtime, {
+      initialStorage: {
+        'dsh-superagent-repo-usage': {
+          'a/repo': { count: 5, lastUsedAt: 1000 },
+          'b/repo': { count: 1, lastUsedAt: 2000 },
+          'z/repo': { count: 0, lastUsedAt: 9000 },
+        },
+      },
+    })
+    await ui.settle()
+    // Open repo picker from the composer pill.
+    const repoPill = byText(ui.tree, 'sa-cmp-pill', '自动识别仓库').find(n => typeof n.props.onClick === 'function')
+    await click(repoPill)
+    await ui.settle()
+    const options = findAll(ui.tree, n => n.props && n.props['data-repo'])
+    // a/repo: 5 + 1 track = 6; m/repo: 2 tracks; b/repo: 1; z: 0 (recent 9000); c/d: 0 tie alphabetically.
+    assert.deepEqual(options.map(o => o.props['data-repo']), ['a/repo', 'm/repo', 'b/repo', 'z/repo', 'c/repo', 'd/repo'])
+    const first = options[0]
+    assert.ok(textOf(first).includes('常用'))
+    assert.ok(first.className.includes('sa-repo-opt'))
+
+    // Hover adds the explicit is-hover highlight class; leaving removes it.
+    const mOpt = options.find(o => o.props['data-repo'] === 'm/repo')
+    mOpt.props.onMouseEnter()
+    await ui.settle()
+    let mNow = findAll(ui.tree, n => n.props && n.props['data-repo'] === 'm/repo')[0]
+    assert.ok(mNow.className.includes('is-hover'))
+    mNow.props.onMouseLeave()
+    await ui.settle()
+    mNow = findAll(ui.tree, n => n.props && n.props['data-repo'] === 'm/repo')[0]
+    assert.equal(mNow.className.includes('is-hover'), false)
+
+    // Clicking persists local usage and increments the counter.
+    await click(mNow)
+    await ui.settle()
+    const persisted = JSON.parse(ui.storage.getItem('dsh-superagent-repo-usage'))
+    assert.equal(persisted['m/repo'].count, 1)
+    assert.ok(persisted['m/repo'].lastUsedAt > 0)
+    assert.equal(persisted['a/repo'].count, 5)
+    const after = findAll(ui.tree, n => n.props && n.props['data-repo'])
+    // m/repo now 2 tracks + 1 persisted = 3, still after a/repo (6).
+    assert.deepEqual(after.map(o => o.props['data-repo']), ['a/repo', 'm/repo', 'b/repo', 'z/repo', 'c/repo', 'd/repo'])
+    const source = CLIENT_SOURCE()
+    assert.ok(source.includes('.sa-cmp-opt:hover, .sa-cmp-opt.sa-repo-opt.is-hover'))
+    assert.ok(source.includes('inset 0 0 0 1px var(--sa-accent)'))
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('overview renders capped needs panel with total count, live orbit in place of recent panel, and grey done rows', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-overview-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir })
+    const now = Date.now()
+    seedStore(runtime, dir, {
+      sessions: [
+        session({ id: 'sess_done', ticketKey: 'T-10', title: 'Finished worker', state: 'done', trackId: 'TRK-A', createdAt: now - 1000, updatedAt: now - 500 }),
+        session({ id: 'sess_run', ticketKey: 'T-11', title: 'Running worker', state: 'running', trackId: 'TRK-A', holdsSlot: true }),
+      ],
+      tracks: [track({ id: 'TRK-A', title: 'Issue A', trackDir: path.join(dir, 'tracks', 'TRK-A'), sessionIds: ['sess_done', 'sess_run'], primarySessionId: 'sess_run' })],
+    })
+    // Four clarifying requests -> four attention cards.
+    for (let i = 1; i <= 4; i++) {
+      runtime.store.addRequest({
+        id: `req_clar_${i}`, text: `请确认仓库 ${i}`, mode: 'fast', state: 'clarifying',
+        routerNote: '需要确认', createdAt: 100 + i, updatedAt: 100 + i, dispatchIds: [],
+      })
+    }
+    ui = mountClient(runtime)
+    await ui.settle()
+    const title = byText(ui.tree, 'sa-section-title', '需要我处理 (4)')
+    assert.ok(title.length >= 1, 'header should display total count')
+    const needsList = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'needs-list')[0]
+    assert.ok(needsList)
+    assert.match(needsList.props.style.maxHeight, /^\d+px$/)
+    assert.equal(needsList.children.length, 4)
+    assert.equal(needsList.children[0].className.includes('sa-task-card'), true)
+    // No "最近完成" panel or text anywhere.
+    assert.equal(findAll(ui.tree, n => n.className && n.className.includes('sa-recent-panel')).length, 0)
+    assert.equal(textOf(ui.tree).includes('最近完成'), false)
+    // Overview panels stack vertically in DOM order: needs first, live orbit directly below.
+    const panels = findAll(ui.tree, n => n.className && n.className.includes('sa-overview-panels'))[0]
+    assert.ok(panels)
+    assert.equal(panels.children.length, 2)
+    assert.equal(panels.children[0].props['data-testid'], 'needs-panel')
+    const liveStage = panels.children[1]
+    assert.equal(liveStage.props['data-testid'], 'live-orbit-stage')
+    assert.ok(textOf(liveStage).includes('实时执行动态'))
+    // Done rows are rendered in the roster with grey 'done' styling class and remain visible.
+    const doneRow = findAll(ui.tree, n => n.className && n.className.split(/\s+/).includes('sa-roster-row') && n.className.includes('done'))
+    assert.ok(doneRow.length >= 1, 'done task row should stay visible')
+    const source = CLIENT_SOURCE()
+    assert.ok(source.includes('.sa-needs-list {\n      display: flex; flex-direction: column; gap: 8px; overflow-y: auto;'))
+    assert.ok(source.includes('.sa-orbit-canvas { position: relative; width: 100%; max-width: 320px;'))
+    assert.ok(source.includes('display: grid; grid-template-columns: minmax(0, 1fr);'))
+    assert.equal(source.includes('grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)'), false)
+    assert.ok(source.includes('.sa-live-stage { width: 100%; max-width: 100%; min-width: 0; }'))
+    assert.ok(source.includes('.sa-state-bracket.done { background: var(--sa-surface-2); color: var(--sa-muted); }'))
+    assert.ok(source.includes('.sa-roster-row.done, .sa-roster-row.done:hover, .sa-roster-row.done.hot'))
+    assert.ok(source.includes('node.opacity = 0.62'))
+    assert.ok(source.includes('r="24" fill="transparent" pointer-events="all"'))
+    assert.ok(source.includes('stroke="transparent" stroke-width="32"'))
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('issue detail shows running/pending sessions, renders option question cards, and submits exact answers', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-issue-'))
+  let ui
+  let askPromise
+  try {
+    const host = createFakeRuntimeHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, maxConcurrentWorkers: 4, questionPolicy: 'human_only', decisionEnabled: false })
+    seedStore(runtime, dir, {
+      sessions: [
+        session({ id: 'sess_run', ticketKey: 'T-21', title: 'Running worker', state: 'running', trackId: 'TRK-A', holdsSlot: true }),
+        session({ id: 'sess_pend', ticketKey: 'T-22', title: 'Pending worker', state: 'pending', trackId: 'TRK-A', holdsSlot: false, pendingQuestionCount: 1 }),
+      ],
+      tracks: [track({ id: 'TRK-A', title: 'Issue needs clarification', trackDir: path.join(dir, 'tracks', 'TRK-A'), sessionIds: ['sess_run', 'sess_pend'], primarySessionId: 'sess_run' })],
+    })
+    askPromise = runtime.questions.enqueueAndWait({
+      agent: { id: 'sess_pend' },
+      callId: 'call_ui_1',
+      questions: [
+        {
+          id: 'scope', header: '范围', question: '要包含哪些模块？', detail: '这是必须由用户决定的范围问题。',
+          options: [{ label: '只改前端' }, { label: '前后端都改', description: '覆盖完整链路' }],
+          multiSelect: false,
+        },
+        { id: 'extra', question: '还有补充要求吗？' },
+      ],
+    })
+    askPromise.catch(() => {})
+    await new Promise(resolve => setImmediate(resolve))
+    const q = runtime.store.data.questions[0]
+    assert.equal(q.state, 'pending_human')
+
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    // Execution default list shows Issue cards with active sessions even though nothing is completed.
+    const executionTab = findAll(ui.tree, n => n.props && n.props['data-tab'] === 'execution' && typeof n.props.onClick === 'function')[0]
+    await click(executionTab)
+    await ui.settle()
+    const issueList = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'issue-list')[0]
+    assert.ok(issueList, 'issue list block should be rendered')
+    const text = textOf(issueList)
+    assert.ok(text.includes('TRK-A'))
+    assert.ok(text.includes('Issue needs clarification'))
+    assert.ok(text.includes('运行中'))
+    assert.ok(text.includes('待回答'))
+    const chips = findAll(issueList, n => n.props && n.props['data-session-chip'])
+    assert.ok(chips.some(c => c.props['data-session-chip'] === 'sess_pend'))
+    assert.ok(chips.some(c => c.props['data-session-chip'] === 'sess_run'))
+
+    // Back to overview, click the question attention card -> opens its Issue detail.
+    const overviewTab = findAll(ui.tree, n => n.props && n.props['data-tab'] === 'overview' && typeof n.props.onClick === 'function')[0]
+    await click(overviewTab)
+    await ui.settle()
+    const needsList = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'needs-list')[0]
+    const qCard = findAll(needsList, n => n.className && n.className.includes('sa-task-card'))[0]
+    assert.ok(textOf(qCard).includes('要包含哪些模块？'))
+    await click(qCard)
+    await ui.settle()
+    assert.equal(ui.tree.props['data-tab'], 'execution')
+    const textDetail = textOf(ui.tree)
+    assert.ok(textDetail.includes('关联工单与会话'))
+    const sessRows = findAll(ui.tree, n => n.props && n.props['data-session-id'])
+    assert.equal(sessRows.length, 2)
+    const pendRow = sessRows.find(r => r.props['data-session-id'] === 'sess_pend')
+    const runRow = sessRows.find(r => r.props['data-session-id'] === 'sess_run')
+    assert.ok(textOf(pendRow).includes('待回答'))
+    assert.ok(textOf(runRow).includes('运行中'))
+
+    // Question card renders all items/options; pick option + custom text for the second item.
+    const card = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)[0]
+    assert.ok(card)
+    assert.ok(textOf(card).includes('待回答'))
+    const optB = findAll(card, n => n.props && n.props['data-option'] === '前后端都改')[0]
+    assert.ok(optB)
+    await click(optB)
+    await ui.settle()
+    const card2 = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)[0]
+    const optB2 = findAll(card2, n => n.props && n.props['data-option'] === '前后端都改')[0]
+    assert.ok(textOf(optB2).includes('✓'))
+    assert.ok(optB2.className.includes('sa-btn-primary'))
+    const customInput = findAll(card2, n => n.props && n.props['data-question-custom'] === 'extra')[0]
+    assert.ok(customInput)
+    customInput.props.onChange({ target: { value: '请一并加测试' } })
+    await ui.settle()
+    const card3 = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)[0]
+    const submitBtn = findAll(card3, n => n.props && n.props['data-action'] === 'submit-question')[0]
+    assert.ok(submitBtn)
+    await click(submitBtn)
+    await ui.settle()
+    const answer = await askPromise
+    assert.deepEqual(answer.answers, [
+      { id: 'scope', selected: ['前后端都改'] },
+      { id: 'extra', selected: [], custom: '请一并加测试' },
+    ])
+    const cardAfter = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)
+    assert.equal(cardAfter.length, 0, 'answered question card disappears')
+    const answerText = textOf(ui.tree)
+    assert.ok(answerText.includes('需求澄清'))
+    assert.ok(answerText.includes('前后端都改'))
+    assert.equal(runtime.store.getSession('sess_pend').state, 'running')
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('confirming track completion and session approval returns to overview and closes detail', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-finish-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir })
+    seedStore(runtime, dir, {
+      sessions: [
+        session({ id: 'sess_trk', ticketKey: 'T-31', title: 'Track worker', state: 'idle', awaitingReview: true, trackId: 'TRK-B' }),
+        session({ id: 'sess_trk2', ticketKey: 'T-33', title: 'Track worker 2', state: 'idle', awaitingReview: true, trackId: 'TRK-B' }),
+        session({ id: 'sess_solo', ticketKey: 'T-32', title: 'Solo worker', state: 'idle', awaitingReview: true }),
+      ],
+      tracks: [track({ id: 'TRK-B', title: 'Reviewable Issue', trackDir: path.join(dir, 'tracks', 'TRK-B'), sessionIds: ['sess_trk', 'sess_trk2'], primarySessionId: 'sess_trk', state: 'active' })],
+    })
+    ui = mountClient(runtime)
+    await ui.settle()
+    // Enter track detail via its attention card.
+    const needs = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'needs-list')[0]
+    const reviewCards = findAll(needs, n => n.className && n.className.includes('sa-task-card'))
+    const trackCard = reviewCards.find(c => textOf(c).includes('Reviewable Issue'))
+    assert.ok(trackCard)
+    await click(trackCard)
+    await ui.settle()
+    assert.equal(ui.tree.props['data-tab'], 'execution')
+    assert.ok(textOf(ui.tree).includes('ISSUE · 主验收台'))
+    const confirmBtn = byText(ui.tree, 'sa-btn', '确认完成').find(n => n.props && typeof n.props.onClick === 'function' && textOf(n).trim() === '确认完成')
+    assert.ok(confirmBtn)
+    await click(confirmBtn)
+    await ui.settle()
+    assert.equal(ui.tree.props['data-tab'], 'overview')
+    assert.equal(runtime.store.getTrack('TRK-B').state, 'done')
+    assert.equal(findAll(ui.tree, n => n.className && n.className.includes('sa-level-badge')).length, 0)
+
+    // Approve the solo session from its attention card directly on overview.
+    const needs2 = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'needs-list')[0]
+    const soloCard = findAll(needs2, n => n.className && n.className.includes('sa-task-card')).find(c => textOf(c).includes('Solo worker'))
+    assert.ok(soloCard)
+    const approveBtn = findAll(soloCard, n => n.props && typeof n.props.onClick === 'function' && textOf(n).trim() === '关闭 Issue')[0]
+    assert.ok(approveBtn)
+    await click(approveBtn)
+    await ui.settle()
+    assert.equal(ui.tree.props['data-tab'], 'overview')
+    assert.equal(runtime.store.getSession('sess_solo').state, 'done')
+    assert.equal(runtime.store.getSession('sess_solo').awaitingReview, false)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('orbit removes user-confirmed done after 10m and folds completed list beyond latest 2', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-done-rules-'))
+  const dir2 = mkdtempSync(path.join(tmpdir(), 'sa-ui-done-only-'))
+  let ui
+  let ui2
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir })
+    const now = Date.now()
+    seedStore(runtime, dir, {
+      sessions: [
+        session({ id: 'c_1m', ticketKey: 'T-51', title: 'done 1m', state: 'done', awaitingReview: false, confirmedAt: now - 60_000, endedAt: now - 30 * 60_000, updatedAt: now - 60_000 }),
+        session({ id: 'c_4m', ticketKey: 'T-52', title: 'done 4m', state: 'done', awaitingReview: false, confirmedAt: now - 4 * 60_000, endedAt: now - 4 * 60_000, updatedAt: now - 4 * 60_000 }),
+        session({ id: 'c_9m55', ticketKey: 'T-53', title: 'done 9m55', state: 'done', awaitingReview: false, confirmedAt: now - (10 * 60_000 - 5_000), endedAt: now - 60 * 60_000, updatedAt: now - (10 * 60_000 - 5_000) }),
+        session({ id: 'c_10m05', ticketKey: 'T-54', title: 'done 10m05', state: 'done', awaitingReview: false, confirmedAt: now - (10 * 60_000 + 5_000), endedAt: now - 60 * 60_000, updatedAt: now - (10 * 60_000 + 5_000) }),
+        session({ id: 'c_25m', ticketKey: 'T-55', title: 'done 25m', state: 'done', awaitingReview: false, confirmedAt: now - 25 * 60_000, endedAt: now - 25 * 60_000, updatedAt: now - 25 * 60_000 }),
+        session({ id: 'idle_30m', ticketKey: 'T-56', title: 'idle awaiting review', state: 'idle', awaitingReview: true, endedAt: now - 30 * 60_000, updatedAt: now - 30 * 60_000 }),
+        session({ id: 'run_1', ticketKey: 'T-57', title: 'running', state: 'running', holdsSlot: true, createdAt: now - 60_000, updatedAt: now - 1_000 }),
+      ],
+    })
+    ui = mountClient(runtime)
+    await ui.settle()
+    const canvas = findAll(ui.tree, n => n.props && n.props['data-orbit-task-ids'] !== undefined)[0]
+    assert.ok(canvas, 'orbit canvas should render')
+    const ids = String(canvas.props['data-orbit-task-ids']).split(',').filter(Boolean).sort()
+    assert.deepEqual(ids, ['sess:c_1m', 'sess:c_4m', 'sess:c_9m55', 'sess:idle_30m', 'sess:run_1'])
+    const doneRows = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'done-task-row')
+    const rowIds = () => doneRows().map(n => n.props['data-task-id'])
+    assert.deepEqual(rowIds(), ['sess:c_1m', 'sess:c_4m'])
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'done-list-extra').length, 0)
+    const toggle = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'done-list-toggle')[0]
+    assert.ok(toggle())
+    assert.ok(textOf(toggle()).includes('3'))
+    click(toggle())
+    ui.renderTree()
+    assert.equal(doneRows().length, 5)
+    const extra = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'done-list-extra')[0]
+    assert.ok(extra)
+    const extraIds = findAll(extra, n => n.props && n.props['data-testid'] === 'done-task-row').map(n => n.props['data-task-id'])
+    assert.deepEqual(extraIds, ['sess:c_9m55', 'sess:c_10m05', 'sess:c_25m'])
+    assert.ok(textOf(toggle()).includes('收起'))
+    click(toggle())
+    ui.renderTree()
+    assert.equal(doneRows().length, 2)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'done-list-extra').length, 0)
+
+    // Only an expired user-confirmed task: orbit still renders (empty), list keeps it, no toggle.
+    const runtime2 = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir2 })
+    seedStore(runtime2, dir2, {
+      sessions: [
+        session({ id: 'c_25m', ticketKey: 'T-61', title: 'only old done', state: 'done', awaitingReview: false, confirmedAt: now - 25 * 60_000, endedAt: now - 25 * 60_000, updatedAt: now - 25 * 60_000 }),
+      ],
+    })
+    ui2 = mountClient(runtime2)
+    await ui2.settle()
+    const canvas2 = findAll(ui2.tree, n => n.props && n.props['data-orbit-task-ids'] !== undefined)[0]
+    assert.ok(canvas2)
+    assert.equal(canvas2.props['data-orbit-task-ids'], '')
+    const rows2 = findAll(ui2.tree, n => n.props && n.props['data-testid'] === 'done-task-row')
+    assert.deepEqual(rows2.map(n => n.props['data-task-id']), ['sess:c_25m'])
+    assert.equal(findAll(ui2.tree, n => n.props && n.props['data-testid'] === 'done-list-toggle').length, 0)
+  } finally {
+    ui?.unmount()
+    ui2?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir2, { recursive: true, force: true })
+  }
+})
+
+test('runtime stamps confirmedAt on user confirmation without overwriting turn endedAt', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-confirmed-at-'))
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir })
+    const now = Date.now()
+    const idleEndedAt = now - 30 * 60_000
+    const priorConfirmedAt = now - 20 * 60_000
+    seedStore(runtime, dir, {
+      sessions: [
+        session({ id: 's_idle', ticketKey: 'T-41', title: 'Idle reviewable', state: 'idle', awaitingReview: true, endedAt: idleEndedAt, updatedAt: idleEndedAt, trackId: 'TRK-C' }),
+        session({ id: 's_done', ticketKey: 'T-42', title: 'Already confirmed', state: 'done', awaitingReview: false, endedAt: now - 25 * 60_000, confirmedAt: priorConfirmedAt, updatedAt: priorConfirmedAt, trackId: 'TRK-C' }),
+      ],
+      tracks: [track({ id: 'TRK-C', title: 'Confirmable Issue', trackDir: path.join(dir, 'tracks', 'TRK-C'), sessionIds: ['s_idle', 's_done'], primarySessionId: 's_idle' })],
+    })
+    const t0 = Date.now()
+    runtime.approveSession('s_idle')
+    const approved = runtime.store.getSession('s_idle')
+    assert.equal(approved.state, 'done')
+    assert.ok(approved.confirmedAt >= t0 && approved.confirmedAt - t0 < 5000, 'confirmedAt should stamp approval time')
+    assert.equal(approved.endedAt, idleEndedAt, 'approval must not overwrite turn endedAt')
+    await runtime.finishTrack('TRK-C')
+    const afterTrack = runtime.store.getSession('s_idle')
+    const sibling = runtime.store.getSession('s_done')
+    assert.equal(afterTrack.confirmedAt, sibling.confirmedAt)
+    assert.ok(afterTrack.confirmedAt - t0 < 5000)
+    assert.equal(runtime.store.getTrack('TRK-C').state, 'done')
+    runtime.store.upsertSession(session({ id: 's_fin', ticketKey: 'T-43', title: 'Running to finish', state: 'running', holdsSlot: true, createdAt: t0, updatedAt: t0 }))
+    await runtime.finishSession('s_fin')
+    const finished = runtime.store.getSession('s_fin')
+    assert.equal(finished.confirmedAt, finished.endedAt)
+    assert.ok(finished.confirmedAt >= t0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function findWorktreeInput(ui) {
+  return findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-input')[0]
+}
+
+function findSaveButton(ui) {
+  const bar = findAll(ui.tree, n => {
+    const cls = typeof n.className === 'string' ? n.className.split(/\s+/) : []
+    return cls.includes('sa-savebar')
+  })[0]
+  if (!bar) return undefined
+  return findAll(bar, n => n.type === 'button' && n.props && typeof n.props.onClick === 'function' && textOf(n).trim() === '保存')[0]
+}
+
+async function openWorktreeRootSettings(ui) {
+  const tab = findAll(ui.tree, n => n.props && n.props['data-tab'] === 'settings' && typeof n.props.onClick === 'function')[0]
+  assert.ok(tab, 'settings tab should exist')
+  await click(tab)
+  await ui.settle()
+  const sub = byText(ui.tree, 'sa-subtab', '执行与沙箱').find(n => n.props && typeof n.props.onClick === 'function')
+  assert.ok(sub, 'execution settings subtab should exist')
+  await click(sub)
+  await ui.settle()
+}
+
+test('worktreeRoot full-width tilde previews and cancel neither creates nor saves the directory', async () => {
+  const tempDir = mkdtempSync(path.join(tmpdir(), 'sa-ui-wt-cancel-'))
+  const fakeHome = path.join(tempDir, 'home')
+  mkdirSync(fakeHome, { recursive: true })
+  const prevHome = process.env.HOME
+  process.env.HOME = fakeHome
+  let ui
+  try {
+    assert.equal(homedir(), fakeHome)
+    const stateDir = path.join(tempDir, 'state')
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir })
+    ui = mountClient(runtime)
+    await ui.settle()
+    await openWorktreeRootSettings(ui)
+    const raw = '～/ui-wts/nested'
+    const expected = path.join(realpathSync(fakeHome), 'ui-wts', 'nested')
+    let input = findWorktreeInput(ui)
+    assert.ok(input)
+    input.props.onChange({ target: { value: raw } })
+    await ui.settle()
+    input = findWorktreeInput(ui)
+    await input.props.onBlur({ target: { value: raw } })
+    await ui.settle()
+    const resolved = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-resolved')[0]
+    assert.ok(resolved)
+    const resolvedText = textOf(resolved)
+    assert.ok(resolvedText.includes(expected))
+    assert.equal(resolvedText.includes('～/'), false)
+
+    const saveButton = findSaveButton(ui)
+    assert.ok(saveButton)
+    await click(saveButton)
+    await ui.settle()
+    assert.ok(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-confirm-modal')[0])
+    const confirmPath = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-confirm-path')[0]
+    assert.equal(textOf(confirmPath), expected)
+    assert.equal(existsSync(expected), false)
+    assert.equal(runtime.getSettings().worktreeRoot, '')
+    const settingsFile = path.join(stateDir, 'settings.json')
+    if (existsSync(settingsFile)) {
+      assert.equal(JSON.parse(readFileSync(settingsFile, 'utf8')).worktreeRoot ?? '', '')
+    }
+
+    const cancelButton = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-cancel')[0]
+    assert.ok(cancelButton)
+    await click(cancelButton)
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-confirm-modal').length, 0)
+    assert.equal(existsSync(expected), false)
+    assert.equal(findWorktreeInput(ui).props.value, runtime.getSettings().worktreeRoot)
+    assert.equal(findSaveButton(ui), undefined)
+  } finally {
+    if (ui) ui.unmount()
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('worktreeRoot half-width tilde creates on confirm and file target shows a persistent error without saving', async () => {
+  const tempDir = mkdtempSync(path.join(tmpdir(), 'sa-ui-wt-create-'))
+  const fakeHome = path.join(tempDir, 'home')
+  mkdirSync(fakeHome, { recursive: true })
+  const prevHome = process.env.HOME
+  process.env.HOME = fakeHome
+  let ui
+  try {
+    assert.equal(homedir(), fakeHome)
+    const stateDir = path.join(tempDir, 'state')
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir })
+    ui = mountClient(runtime)
+    await ui.settle()
+    await openWorktreeRootSettings(ui)
+    const raw = '~/ui-wts/nested'
+    const expected = path.join(realpathSync(fakeHome), 'ui-wts', 'nested')
+    let input = findWorktreeInput(ui)
+    assert.ok(input)
+    input.props.onChange({ target: { value: raw } })
+    await ui.settle()
+    const saveButton = findSaveButton(ui)
+    assert.ok(saveButton)
+    await click(saveButton)
+    await ui.settle()
+    const confirmPath = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-confirm-path')[0]
+    assert.ok(confirmPath)
+    assert.equal(textOf(confirmPath), expected)
+    assert.equal(existsSync(expected), false)
+
+    const createButton = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-create')[0]
+    assert.ok(createButton)
+    await click(createButton)
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-confirm-modal').length, 0)
+    assert.equal(existsSync(expected), true)
+    const settingsFile = path.join(stateDir, 'settings.json')
+    assert.equal(runtime.getSettings().worktreeRoot, expected)
+    assert.equal(JSON.parse(readFileSync(settingsFile, 'utf8')).worktreeRoot, expected)
+    input = findWorktreeInput(ui)
+    assert.equal(input.props.value, expected)
+    const active = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-active')[0]
+    assert.ok(textOf(active).includes(expected))
+    assert.equal(findSaveButton(ui), undefined)
+
+    const blockedFile = path.join(fakeHome, 'not-a-dir')
+    writeFileSync(blockedFile, 'x', 'utf8')
+    const blockedRaw = '～/not-a-dir'
+    const blockedExpected = realpathSync(blockedFile)
+    input = findWorktreeInput(ui)
+    input.props.onChange({ target: { value: blockedRaw } })
+    await ui.settle()
+    const saveButton2 = findSaveButton(ui)
+    assert.ok(saveButton2)
+    await click(saveButton2)
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-confirm-modal').length, 0)
+    const errorNode = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'worktree-root-error')[0]
+    assert.ok(errorNode)
+    const errorText = textOf(errorNode)
+    assert.ok(errorText.includes(blockedExpected))
+    assert.match(errorText, /不是目录|文件/)
+    assert.equal(runtime.getSettings().worktreeRoot, expected)
+    assert.equal(JSON.parse(readFileSync(settingsFile, 'utf8')).worktreeRoot, expected)
+    assert.equal(findWorktreeInput(ui).props.value, blockedRaw)
+  } finally {
+    if (ui) ui.unmount()
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('source page shows compact GitHub/GitLab segmented panels, folded advanced options, persisted settings, and inline connection status', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-source-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir, defaultWorktreeIsolation: false, githubEnabled: true, githubHost: 'https://github.com' })
+    runtime.store.upsertGitLabRepo({
+      repo: 'fan56/legacy-repo', localPath: dir, branch: 'main', enabled: true, status: 'healthy',
+      arrived24h: 1, filtered24h: 0, aliases: [],
+    })
+    runtime.store.upsertGitHubRepo({
+      repo: 'fan56/dsh-superagent', localPath: dir, branch: 'main', enabled: true, status: 'healthy',
+      arrived24h: 2, filtered24h: 1, aliases: [],
+    })
+    runtime.store.upsertGitHubRepo({
+      repo: 'fan56/broken-repo', localPath: '', branch: 'main', enabled: true, status: 'warn',
+      statusNote: 'HTTP 401 bad token', arrived24h: 0, filtered24h: 0, aliases: [],
+    })
+    runtime.testGitHubConnection = async () => ({ ok: true, host: 'https://github.com', username: 'octocat', name: 'Octo' })
+    runtime.testGitLabConnection = async () => ({ ok: true, host: 'https://gitlab.com', username: 'gluser' })
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    const sourceTab = findAll(ui.tree, n => n.props && n.props['data-tab'] === 'source' && typeof n.props.onClick === 'function')[0]
+    assert.ok(sourceTab)
+    await click(sourceTab)
+    await ui.settle()
+
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-provider-tabs').length, 1)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-panel-github').length, 1)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-panel-gitlab').length, 0)
+    // Advanced options and repo manager are folded by default (keeps the page compact).
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-advanced').length, 0)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-manager').length, 0)
+    const connStatus = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-conn-status')[0]
+    assert.ok(textOf(connStatus).includes('异常'))
+    assert.ok(textOf(connStatus).includes('HTTP 401 bad token'))
+    const ghRows = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-row')
+    assert.equal(ghRows.length, 2)
+    assert.ok(ghRows.every(r => r.props['data-provider'] === 'github'))
+    const source = CLIENT_SOURCE()
+    assert.ok(source.includes('.sa-src-repo-list {'))
+    assert.ok(source.includes('max-height: 200px; overflow-y: auto;'))
+
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-advanced-toggle')[0])
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-manager-toggle')[0])
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-advanced').length, 1)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-manager').length, 1)
+
+    // Edit host, enable, and save via the UI -> settings persist to disk.
+    const hostInput = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-host-input')[0]
+    hostInput.props.onChange({ target: { value: 'https://ghe.example.com' } })
+    await ui.settle()
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-enabled-toggle')[0])
+    await ui.settle()
+    assert.equal(runtime.getSettings().githubEnabled, false)
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-enabled-toggle')[0])
+    await ui.settle()
+    assert.equal(runtime.getSettings().githubEnabled, true)
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-save-config')[0])
+    await ui.settle()
+    assert.equal(runtime.getSettings().githubHost, 'https://ghe.example.com')
+    const persisted = JSON.parse(readFileSync(path.join(dir, 'settings.json'), 'utf8'))
+    assert.equal(persisted.githubHost, 'https://ghe.example.com')
+    assert.equal(persisted.githubEnabled, true)
+
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-test-connection')[0])
+    await ui.settle()
+    const result = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-test-result')[0]
+    assert.ok(result)
+    assert.ok(textOf(result).includes('连接成功：@octocat'))
+
+    // Switch segmented tab to GitLab: GitHub panel disappears, legacy repo + GitLab controls remain.
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-tab-gitlab')[0])
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-panel-github').length, 0)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-panel-gitlab').length, 1)
+    const glRows = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-row')
+    assert.equal(glRows.length, 1)
+    assert.equal(glRows[0].props['data-repo'], 'fan56/legacy-repo')
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-advanced-toggle')[0])
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-repo-manager-toggle')[0])
+    await ui.settle()
+    const pageText = textOf(ui.tree)
+    assert.ok(pageText.includes('一键安装 glab'))
+    assert.ok(findAll(ui.tree, n => n.type === 'input' && String(n.props?.placeholder || '').includes('搜索或输入 group/repo')).length >= 1)
+
+    // Settings tab reuses the same compact source page instead of the old long form.
+    await click(findAll(ui.tree, n => n.props && n.props['data-tab'] === 'settings' && typeof n.props.onClick === 'function')[0])
+    await ui.settle()
+    assert.ok(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'source-page').length >= 1)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('composer slash picker filters skills, selects via keyboard, inserts reference tokens, supports multiple chips, and submits requestedSkills', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-skills-'))
+  let ui
+  try {
+    const host = createFakeRuntimeHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, defaultWorktreeIsolation: false })
+    runtime.listSkills = async () => ({
+      skills: [
+        { name: 'code-review', description: '审查代码' },
+        { name: 'grilling', description: '需求澄清' },
+        { name: 'tdd', description: '测试驱动开发' },
+      ],
+    })
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    const textarea = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-textarea')[0]
+    const options = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-option')
+    const chips = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-skill-chip')
+
+    textarea().props.onChange({ target: { value: '/', selectionStart: 1 } })
+    await ui.settle()
+    const picker = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-picker')[0]
+    assert.ok(picker, 'slash should open the skill picker')
+    assert.ok(textOf(picker).includes('引用 skill（仅作为需求指定使用，不立即执行）'))
+    assert.deepEqual(options().map(o => o.props['data-skill-name']), ['code-review', 'grilling', 'tdd'])
+
+    textarea().props.onChange({ target: { value: '/td', selectionStart: 3 } })
+    await ui.settle()
+    assert.deepEqual(options().map(o => o.props['data-skill-name']), ['tdd'])
+
+    textarea().props.onKeyDown({ key: 'ArrowDown', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    const active = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-option' && n.className.includes('active'))[0]
+    assert.equal(active.props['data-skill-name'], 'tdd')
+    textarea().props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(runtime.store.data.requests.length, 0, 'selecting a skill must not submit/execute immediately')
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-picker').length, 0)
+    assert.equal(textarea().props.value, '/tdd ')
+    assert.deepEqual(chips().map(c => c.props['data-skill']), ['tdd'])
+
+    const typed = '/tdd 实现紧凑来源页 /gr'
+    textarea().props.onChange({ target: { value: typed, selectionStart: typed.length } })
+    await ui.settle()
+    assert.deepEqual(options().map(o => o.props['data-skill-name']), ['grilling'])
+    await click(options()[0])
+    await ui.settle()
+    assert.equal(textarea().props.value, '/tdd 实现紧凑来源页 /grilling ')
+    assert.deepEqual(chips().map(c => c.props['data-skill']), ['tdd', 'grilling'])
+
+    const withUnknown = '/tdd 实现紧凑来源页 /grilling 再看看 /zz'
+    textarea().props.onChange({ target: { value: withUnknown, selectionStart: withUnknown.length } })
+    await ui.settle()
+    assert.equal(options().length, 0)
+    assert.ok(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-picker-empty').length >= 1)
+    textarea().props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'skill-picker').length, 0)
+    assert.equal(textarea().props.value, withUnknown)
+
+    textarea().props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(runtime.store.data.requests.length, 1)
+    const card = runtime.store.data.requests[0]
+    assert.ok(card.text.includes('/tdd'))
+    assert.ok(card.text.includes('/grilling'))
+    assert.deepEqual([...card.requestedSkills].sort(), ['grilling', 'tdd'])
+    assert.equal(chips().length, 0, 'composer chips clear after submit')
+
+    // Esc on an unknown slash token then Enter submits it as plain text (no skill selected).
+    textarea().props.onChange({ target: { value: '/unknown', selectionStart: 8 } })
+    await ui.settle()
+    assert.equal(options().length, 0)
+    textarea().props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    textarea().props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    assert.equal(runtime.store.data.requests.length, 2)
+    const plain = runtime.store.data.requests[1]
+    assert.equal(plain.text, '/unknown')
+    assert.equal(plain.requestedSkills, undefined)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('composer accepts chosen, dropped and pasted images with thumbnail preview, removal, and forwards attachments on submit', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-images-'))
+  let ui
+  try {
+    const host = createFakeRuntimeHost()
+    let saved = 0
+    host.services.attachments = {
+      imageLimits: { maxImagesPerMessage: 8, maxImageBytes: 10 * 1024 * 1024 },
+      saveImages: async (inputs) => inputs.map(input => ({
+        attachmentId: `att_${++saved}`,
+        mediaType: input.mediaType,
+        bytes: input.data.byteLength,
+        width: 1,
+        height: 1,
+        ...(input.name ? { name: input.name } : {}),
+      })),
+    }
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, defaultWorktreeIsolation: false })
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    const makePng = (name) => ({
+      name,
+      type: 'image/png',
+      size: 8,
+      arrayBuffer: async () => new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]).buffer,
+    })
+    const attachments = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-card')[0]
+    const thumbs = () => findAll(ui.tree, n => n.className && n.className.split(/\s+/).includes('sa-composer-attachment'))
+
+    // File chooser path.
+    const fileInput = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-image-file-input')[0]
+    assert.ok(fileInput)
+    fileInput.props.onChange({ target: { files: [makePng('picked.png')], value: 'shot.png' } })
+    await ui.settle()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await ui.settle()
+    assert.equal(thumbs().length, 1)
+    const img = findAll(ui.tree, n => n.type === 'img' && String(n.props?.src || '').startsWith('data:image/png;base64,'))
+    assert.ok(img.length >= 1)
+    assert.ok(textOf(thumbs()[0]).includes('picked.png'))
+
+    // Drag-and-drop path.
+    attachments().props.onDrop({ preventDefault() {}, dataTransfer: { files: [makePng('dropped.png')] } })
+    await ui.settle()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await ui.settle()
+    assert.equal(thumbs().length, 2)
+    assert.ok(textOf(findAll(ui.tree, n => n.className && n.className.includes('sa-composer-attachments'))[0]).includes('dropped.png'))
+
+    // Remove the first thumbnail.
+    const removes = findAll(ui.tree, n => n.className && n.className.split(/\s+/).includes('sa-composer-attachment-remove'))
+    removes[0].props.onClick()
+    await ui.settle()
+    assert.equal(thumbs().length, 1)
+    assert.ok(textOf(thumbs()[0]).includes('dropped.png'))
+
+    // Paste path.
+    const ta = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-textarea')[0]
+    let prevented = false
+    ta.props.onPaste({
+      preventDefault() { prevented = true },
+      clipboardData: { items: [{ kind: 'file', getAsFile: () => makePng('pasted.png') }], files: [] },
+    })
+    assert.equal(prevented, true)
+    await ui.settle()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await ui.settle()
+    assert.equal(thumbs().length, 2)
+    assert.ok(textOf(thumbs()[1]).includes('pasted.png'))
+
+    // Submit image-only request: images are admitted and attached to the request card.
+    const sendBtn = findAll(ui.tree, n => n.className && n.className.split(/\s+/).includes('sa-send-btn'))[0]
+    assert.ok(sendBtn)
+    assert.equal(sendBtn.props.disabled, false)
+    await click(sendBtn)
+    await ui.settle()
+    assert.equal(runtime.store.data.requests.length, 1)
+    const card = runtime.store.data.requests[0]
+    assert.equal(card.text, '请查看并处理这些图片。')
+    assert.equal(card.attachments.length, 2)
+    assert.deepEqual(card.attachments.map(a => a.name), ['dropped.png', 'pasted.png'])
+    assert.equal(sendBtn ? findAll(ui.tree, n => n.className && n.className.split(/\s+/).includes('sa-composer-attachment')).length : -1, 0)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
