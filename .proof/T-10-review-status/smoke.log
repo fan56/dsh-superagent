@@ -1,0 +1,5 @@
+
+> @aiwayds/dsh-superagent@0.3.12 smoke
+> node scripts/smoke-boot.mjs
+
+smoke-boot: OK — plugin mounted, awaited, and disposed cleanly on real Cordis context

@@ -59,12 +59,13 @@ function renderTrackMarkdown(track: LocalTrackRecord, sessions: readonly Managed
     lines.push('- _(pending dispatch)_')
   } else {
     for (const s of linked) {
-      const check = s.state === 'done' || s.state === 'idle' ? 'x' : ' '
+      const check = s.state === 'done' ? 'x' : ' '
       const issue = s.issue ? ` · GitLab \`${s.issue.repo}#${s.issue.iid}\`` : ''
       const mrCount = s.deliverables ? ` · ${s.deliverables.mrs.length} MR / ${s.deliverables.commitCount} commits` : ''
       const verdict = s.acceptance ? ` · [${s.acceptance.verdictLabel}]` : ''
       const proof = s.acceptance?.proof ? ` · Proof: \`${s.acceptance.proof.reportPath}\`` : ''
-      lines.push(`- [${check}] **${s.ticketKey}** (${s.state}) — ${s.title}${verdict}${issue}${mrCount}${proof}`)
+      const displayState = s.state === 'idle' && s.awaitingReview !== false ? 'review' : s.state
+      lines.push(`- [${check}] **${s.ticketKey}** (${displayState}) — ${s.title}${verdict}${issue}${mrCount}${proof}`)
     }
   }
 

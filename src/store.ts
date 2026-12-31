@@ -133,9 +133,15 @@ export function deriveRequestState(
   if (openQ || linked.some(s => s.state === 'pending')) return 'attention'
   if (linked.some(s => s.state === 'running' || s.state === 'starting')) return 'in_progress'
   if (linked.some(s => s.state === 'queued')) return 'dispatched'
+  if (linked.some(s => isSessionAwaitingReview(s))) return 'attention'
   if (linked.every(s => s.state === 'done' || s.state === 'idle')) return 'done'
   if (linked.some(s => s.state === 'failed' || s.state === 'aborted')) return 'failed'
   return request.state
+}
+
+export function isSessionAwaitingReview(s: Pick<ManagedSession, 'state' | 'awaitingReview'>): boolean {
+  if (s.state === 'done' || s.state === 'aborted' || s.state === 'failed') return false
+  return s.awaitingReview === true || (s.state === 'idle' && s.awaitingReview !== false)
 }
 
 export class SuperAgentStore {
