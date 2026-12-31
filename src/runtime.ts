@@ -108,6 +108,7 @@ import type {
 
 export const ROUTER_PRESET = 'superagent-router'
 export const WORKER_PRESET = 'superagent-worker'
+const DECISION_KEY_STATUS_TTL_MS = 60_000
 
 const RESUME_AFTER_HALT_PROMPT = [
   '[Resume After Pause/Restart]',
@@ -170,6 +171,8 @@ export class SuperAgentRuntime {
   private scopedLlm?: ScopedLlmLike
   private repoDescCache = new Map<string, string>()
   private decisionKeyStatusCache: Partial<Record<DecisionProviderId, DashboardSnapshot['decisionKeyStatus'][DecisionProviderId]>> = {}
+  private decisionKeyStatusCacheAt: Partial<Record<DecisionProviderId, number>> = {}
+  private decisionKeyStatusInflight?: Promise<void>
   private summaryInFlight = new Map<string, Promise<{
     track: LocalTrackRecord
     summaryMarkdown: string
@@ -3578,24 +3581,48 @@ export class SuperAgentRuntime {
     return this.decisionKeyStatusCache[provider] ?? this.computeSyncDecisionKeyStatus(provider)
   }
 
-  async refreshDecisionKeyStatus(): Promise<void> {
-    const entries = await Promise.all(DECISION_PROVIDER_IDS.map(async (provider) => {
-      try {
-        return [provider, await this.decision.describeKey(provider)] as const
-      } catch {
-        return [provider, this.computeSyncDecisionKeyStatus(provider)] as const
+  async refreshDecisionKeyStatus(force = false): Promise<void> {
+    const now = Date.now()
+    const pending = force
+      ? [...DECISION_PROVIDER_IDS]
+      : DECISION_PROVIDER_IDS.filter(provider =>
+          !this.decisionKeyStatusCache[provider]
+          || now - (this.decisionKeyStatusCacheAt[provider] ?? 0) >= DECISION_KEY_STATUS_TTL_MS
+        )
+    if (pending.length === 0) return
+
+    const prior = this.decisionKeyStatusInflight
+    if (prior && !force) return prior
+
+    const run = async (): Promise<void> => {
+      const entries = await Promise.all(pending.map(async (provider) => {
+        try {
+          return [provider, await this.decision.describeKey(provider)] as const
+        } catch {
+          return [provider, this.computeSyncDecisionKeyStatus(provider)] as const
+        }
+      }))
+      const completedAt = Date.now()
+      for (const [provider, status] of entries) {
+        this.decisionKeyStatusCache[provider] = status
+        this.decisionKeyStatusCacheAt[provider] = completedAt
       }
-    }))
-    for (const [provider, status] of entries) {
-      this.decisionKeyStatusCache[provider] = status
     }
+
+    let tracked: Promise<void>
+    tracked = (prior ?? Promise.resolve()).then(run).finally(() => {
+      if (this.decisionKeyStatusInflight === tracked) this.decisionKeyStatusInflight = undefined
+    })
+    this.decisionKeyStatusInflight = tracked
+    return tracked
   }
 
   setDecisionApiKey(provider: DecisionProviderId, apiKey: string): DashboardSnapshot['decisionKeyStatus'][DecisionProviderId] {
     if (!isDecisionProviderId(provider)) throw new Error(`Unknown decision provider: ${String(provider)}`)
     writeDecisionKey(this.settings.stateDir, provider, apiKey)
     const status = this.computeSyncDecisionKeyStatus(provider)
-    this.decisionKeyStatusCache[provider] = status
+    delete this.decisionKeyStatusCache[provider]
+    delete this.decisionKeyStatusCacheAt[provider]
     return status
   }
 

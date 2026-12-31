@@ -576,25 +576,65 @@ test('runtime decisionKeyStatus resolves DSH credentials and masks the key', asy
   const previous = process.env.OPENCODE_GO_API_KEY
   delete process.env.OPENCODE_GO_API_KEY
   try {
+    let credCalls = 0
     const fakeCtx = {
       get: (name) => name === 'credentials'
-        ? { resolve: async (ref) => ref === 'OPENCODE_GO_API_KEY' ? { value: 'go-cred-key-1234567890' } : undefined }
+        ? {
+            resolve: async (ref) => {
+              credCalls++
+              return ref === 'OPENCODE_GO_API_KEY' ? { value: 'go-cred-key-1234567890' } : undefined
+            },
+          }
         : undefined,
       on: () => () => {},
       logger: { info: () => {}, warn: () => {} },
     }
     const runtime = new SuperAgentRuntime(fakeCtx, { stateDir: dir, decisionProvider: 'opencode-go' })
     try {
+      let describeCalls = 0
+      const origDescribeBound = runtime.decision.describeKey.bind(runtime.decision)
+      runtime.decision.describeKey = async (provider) => {
+        describeCalls++
+        return origDescribeBound(provider)
+      }
       const snap = await dispatchRpc(runtime, 'snapshot', {})
       const expected = {
         configured: true,
         mask: maskToken('go-cred-key-1234567890'),
         source: 'credential',
       }
+      assert.equal(describeCalls, 4)
+      const credCallsAfterFirst = credCalls
+      assert.ok(credCallsAfterFirst > 0)
       assert.deepEqual(snap.decisionKeyStatus['opencode-go'], expected)
       assert.equal(snap.decisionKeyStatus['opencode-go'].mask.includes('go-cred-key-1234567890'), false)
       assert.equal(JSON.stringify(snap).includes('go-cred-key-1234567890'), false)
-      assert.deepEqual(await runtime.decision.describeKey('opencode-go'), expected)
+      assert.deepEqual(await origDescribeBound('opencode-go'), expected)
+      const credCallsAfterDirect = credCalls
+
+      // Simulate the dashboard's 5s snapshot polling: cached statuses avoid new describeKey lookups.
+      for (let i = 0; i < 3; i++) {
+        await dispatchRpc(runtime, 'snapshot', {})
+      }
+      assert.equal(describeCalls, 4)
+      assert.equal(credCalls, credCallsAfterDirect)
+
+      // Writing a key invalidates only that provider; the next snapshot refreshes only it.
+      const keyResult = await dispatchRpc(runtime, 'decision/key/set', {
+        provider: 'opencode-go',
+        apiKey: 'saved-override-key-123456',
+      })
+      assert.equal(keyResult.status.configured, true)
+      assert.equal(keyResult.status.source, 'saved')
+      assert.equal(JSON.stringify(keyResult).includes('saved-override-key-123456'), false)
+      const afterKeySnap = await dispatchRpc(runtime, 'snapshot', {})
+      assert.deepEqual(afterKeySnap.decisionKeyStatus['opencode-go'], {
+        configured: true,
+        mask: maskToken('saved-override-key-123456'),
+        source: 'saved',
+      })
+      assert.equal(JSON.stringify(afterKeySnap).includes('saved-override-key-123456'), false)
+      assert.equal(describeCalls, 5)
     } finally {
       runtime.stop()
     }
