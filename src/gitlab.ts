@@ -809,6 +809,39 @@ export async function createGitLabIssue(
   }
 }
 
+export async function listGitLabIssues(
+  opts: GitLabClientOptions,
+  repo: string,
+  params?: { state?: 'open' | 'all' | 'closed'; perPage?: number },
+): Promise<Array<{
+  iid: number
+  title: string
+  description: string
+  state: string
+  webUrl: string
+  labels: string[]
+  updatedAt?: string
+}>> {
+  const state = params?.state === 'open' ? 'opened' : (params?.state ?? 'all')
+  const perPage = Math.max(1, Math.min(100, Math.floor(params?.perPage ?? 30)))
+  const enc = encodeURIComponent(repo)
+  const list = await gitlabApiRequest<RawGitLabIssue[]>(
+    opts,
+    'GET',
+    `projects/${enc}/issues?state=${state}&order_by=updated_at&sort=desc&per_page=${perPage}`,
+  )
+  if (!Array.isArray(list)) return []
+  return list.map(iss => ({
+    iid: iss.iid,
+    title: String(iss.title ?? ''),
+    description: String(iss.description ?? ''),
+    state: String(iss.state ?? 'opened'),
+    webUrl: iss.web_url ?? `${normalizeGitLabHost(opts.host)}/${repo}/-/issues/${iss.iid}`,
+    labels: Array.isArray(iss.labels) ? iss.labels : [],
+    ...(iss.updated_at ? { updatedAt: iss.updated_at } : {}),
+  }))
+}
+
 export async function commentGitLabIssue(
   opts: GitLabClientOptions,
   repo: string,
@@ -880,6 +913,7 @@ interface RawGitLabIssue {
   iid: number
   title: string
   description?: string
+  state?: string
   labels?: string[]
   web_url?: string
   created_at?: string
