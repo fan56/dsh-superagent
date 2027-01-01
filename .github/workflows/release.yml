@@ -112,10 +112,10 @@ jobs:
           echo "${DSH_DIR}/node_modules/.bin" >> "$GITHUB_PATH"
           echo "DSH_CLOSURE_DIR=${DSH_DIR}/node_modules/@deepseek-ai" >> "$GITHUB_ENV"
 
+      - name: Link dsh closure types
+        run: node scripts/link-dsh-closure.mjs
+
       # Gate: never publish from a tree that does not typecheck or pass tests.
-      # `npm run check`'s precheck hook re-runs scripts/link-dsh-closure.mjs,
-      # which resolves the global dsh closure (nested or npm's flat layout) —
-      # no manual symlink step needed.
       - name: Check & Test (pretest builds lib/)
         run: npm run check && npm test
 
