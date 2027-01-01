@@ -828,24 +828,60 @@ test('issue detail shows running/pending sessions, renders option question cards
     assert.ok(textOf(pendRow).includes('待回答'))
     assert.ok(textOf(runRow).includes('运行中'))
 
-    // Question card renders all items/options; pick option + custom text for the second item.
+    // Question card renders one native-style question at a time with vertical options + pager.
     const card = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)[0]
     assert.ok(card)
     assert.ok(textOf(card).includes('待回答'))
+    assert.ok(textOf(card).includes('1 / 2'))
     const optB = findAll(card, n => n.props && n.props['data-option'] === '前后端都改')[0]
     assert.ok(optB)
+    assert.equal(optB.props.role, 'radio')
+    assert.equal(optB.props['aria-checked'], 'false')
     await click(optB)
     await ui.settle()
     const card2 = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)[0]
     const optB2 = findAll(card2, n => n.props && n.props['data-option'] === '前后端都改')[0]
+    assert.equal(optB2.props['aria-checked'], 'true')
+    assert.ok(optB2.className.includes('sa-q-option-selected'))
     assert.ok(textOf(optB2).includes('✓'))
-    assert.ok(optB2.className.includes('sa-btn-primary'))
-    const customInput = findAll(card2, n => n.props && n.props['data-question-custom'] === 'extra')[0]
+    // Single-select custom text replaces the option; clicking the option clears custom text.
+    const scopeCustom = findAll(card2, n => n.props && n.props['data-question-custom'] === 'scope')[0]
+    assert.ok(scopeCustom)
+    scopeCustom.props.onChange({ target: { value: '自定义范围' } })
+    await ui.settle()
+    const cardAfterCustom = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)[0]
+    const optBAfterCustom = findAll(cardAfterCustom, n => n.props && n.props['data-option'] === '前后端都改')[0]
+    assert.equal(optBAfterCustom.props['aria-checked'], 'false')
+    await click(optBAfterCustom)
+    await ui.settle()
+    const cardAfterOpt = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)[0]
+    const scopeCustom2 = findAll(cardAfterOpt, n => n.props && n.props['data-question-custom'] === 'scope')[0]
+    assert.equal(scopeCustom2.props.value, '')
+    // Pager next reveals question 2; draft for question 1 survives prev/next navigation.
+    const nextBtn = findAll(cardAfterOpt, n => n.props && n.props['data-action'] === 'next-question-item')[0]
+    assert.ok(nextBtn)
+    await click(nextBtn)
+    await ui.settle()
+    const card3 = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)[0]
+    const activeItem = findAll(card3, n => n.props && n.props['data-question-item'] === 'extra')[0]
+    assert.ok(activeItem)
+    assert.ok(textOf(card3).includes('2 / 2'))
+    const customInput = findAll(card3, n => n.props && n.props['data-question-custom'] === 'extra')[0]
     assert.ok(customInput)
     customInput.props.onChange({ target: { value: '请一并加测试' } })
     await ui.settle()
-    const card3 = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)[0]
-    const submitBtn = findAll(card3, n => n.props && n.props['data-action'] === 'submit-question')[0]
+    const card3b = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)[0]
+    await click(findAll(card3b, n => n.props && n.props['data-action'] === 'prev-question-item')[0])
+    await ui.settle()
+    const card3c = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)[0]
+    assert.ok(findAll(card3c, n => n.props && n.props['data-question-item'] === 'scope').length === 1)
+    const optStillSelected = findAll(card3c, n => n.props && n.props['data-option'] === '前后端都改')[0]
+    assert.equal(optStillSelected.props['aria-checked'], 'true')
+    await click(findAll(card3c, n => n.props && n.props['data-action'] === 'next-question-item')[0])
+    await ui.settle()
+    const card3d = findAll(ui.tree, n => n.props && n.props['data-question-id'] === q.id)[0]
+    assert.equal(findAll(card3d, n => n.props && n.props['data-question-custom'] === 'extra')[0].props.value, '请一并加测试')
+    const submitBtn = findAll(card3d, n => n.props && n.props['data-action'] === 'submit-question')[0]
     assert.ok(submitBtn)
     await click(submitBtn)
     await ui.settle()

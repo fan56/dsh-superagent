@@ -223,3 +223,25 @@ test('matchGitLabReposFuzzy ignores shared org/prefix noise across many repos', 
   assert.equal(matchGitLabReposFuzzy('看一下 dsh 插件最近的情况', repos).length, 0)
   assert.equal(matchGitLabReposFuzzy('给 fan56 仓库补文档', repos).length, 0)
 })
+
+test('matchGitLabReposFuzzy matches GitHub repo shapes in a mixed monitored pool', () => {
+  const mk = (repo, aliases, provider) => ({
+    repo, provider, localPath: `/tmp/${repo.replace(/\W+/g, '_')}`, branch: 'main', enabled: true,
+    status: 'healthy', arrived24h: 0, filtered24h: 0, aliases,
+  })
+  const pool = [
+    mk('docs', ['docs'], 'gitlab'),
+    mk('fan56/dsh-topics-memory', ['fan56', 'dsh', 'topics', 'memory'], 'gitlab'),
+    mk('fan56/skills', ['fan56', 'skills'], 'gitlab'),
+    mk('fan56/dsh-superagent', ['fan56', 'dsh', 'superagent'], 'github'),
+  ]
+  assert.deepEqual(
+    matchGitLabReposFuzzy('重构一下 dsh-SuperAgent 的 UI', pool).map(r => r.repo),
+    ['fan56/dsh-superagent'],
+  )
+  assert.deepEqual(
+    matchGitLabReposFuzzy('重构 SuperAgent 的 UI', pool).map(r => r.repo),
+    ['fan56/dsh-superagent'],
+  )
+  assert.equal(matchGitLabReposFuzzy('随便聊聊整体架构演进方向', pool).length, 0)
+})

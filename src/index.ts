@@ -27,7 +27,7 @@ export {
   writeDecisionKey,
 } from './config.ts'
 export type * from './types.ts'
-export { SuperAgentRuntime, formatOrchestratorPhase } from './runtime.ts'
+export { SuperAgentRuntime, formatOrchestratorPhase, cleanRouterReason } from './runtime.ts'
 export { SuperAgentStore, deriveRequestState, deriveWorkerState, isSessionAwaitingReview, sortQuestions, detectHardHumanGate } from './store.ts'
 export { buildRecentCompleted, completionDedupeKey } from './recent.ts'
 export { admitPromptImages, buildPromptContent } from './images.ts'
