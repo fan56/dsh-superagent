@@ -379,7 +379,7 @@ function mountClient(runtime, options = {}) {
     },
   }
   mod.apply({
-    get: () => undefined,
+    get: (name) => (options.services ? options.services[name] : undefined),
     connection,
     slots: {
       inject: (_name, fn) => fn(),
@@ -1776,5 +1776,212 @@ test('source page keeps GitHub repos out of GitLab tab and GitLab remote search 
   } finally {
     ui?.unmount()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function extractFunctionSource(code, name) {
+  const start = code.indexOf(`function ${name}(`)
+  assert.ok(start >= 0, `missing function ${name} in lib/client.js`)
+  let depth = 0
+  let i = code.indexOf('{', start)
+  for (; i < code.length; i++) {
+    if (code[i] === '{') depth++
+    else if (code[i] === '}') {
+      depth--
+      if (depth === 0) break
+    }
+  }
+  assert.ok(depth === 0, `unbalanced braces for ${name}`)
+  return code.slice(start, i + 1)
+}
+
+function versionCheckButton(tree) {
+  return findAll(tree, n => n.props && n.props['data-testid'] === 'version-check-update')[0]
+}
+
+test('pickPluginUpdateCandidate mirrors host updateCandidate filtering', () => {
+  const code = readFileSync(path.join(root, 'lib', 'client.js'), 'utf8')
+  const pick = new Function(`${extractFunctionSource(code, 'pickPluginUpdateCandidate')}; return pickPluginUpdateCandidate;`)()
+  const list = {
+    status: 'listed',
+    installed: '0.3.22',
+    versions: [
+      { version: '0.3.30', prerelease: true, bundle: true },
+      { version: '0.3.29', prerelease: false, deprecated: 'bad', bundle: true },
+      { version: '0.3.28', prerelease: false, bundle: true, incompatible: { reason: 'dsh' } },
+      { version: '0.3.27', prerelease: false, bundle: false },
+      { version: '0.3.24', prerelease: false, bundle: true },
+      { version: '0.3.23', prerelease: false, bundle: true },
+    ],
+  }
+  assert.equal(pick(list)?.version, '0.3.24')
+  assert.equal(pick({ status: 'refused', versions: [] }), undefined)
+  assert.equal(pick({ status: 'listed', installed: '0.3.23', versions: [] }), undefined)
+  assert.equal(pick(null), undefined)
+})
+
+test('version check button sits top-right, stays idle on mount, and jumps to the exact plugin/version', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-version-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir, newProjectRoot: dir, defaultWorktreeIsolation: false })
+    const calls = { listVersions: [], openBundle: [] }
+    const listVersions = async (name, opts) => {
+      calls.listVersions.push({ name, opts })
+      return {
+        ok: true,
+        value: {
+          status: 'listed',
+          installed: '0.3.22',
+          versions: [
+            { version: '0.3.30', prerelease: true, bundle: true },
+            { version: '0.3.29', prerelease: false, deprecated: 'bad', bundle: true },
+            { version: '0.3.28', prerelease: false, bundle: true, incompatible: { reason: 'dsh' } },
+            { version: '0.3.27', prerelease: false, bundle: false },
+            { version: '0.3.24', prerelease: false, bundle: true },
+          ],
+        },
+      }
+    }
+    ui = mountClient(runtime, {
+      services: {
+        'remote.pluginManager': { listVersions },
+        pluginNavigation: { openBundle: (name) => { calls.openBundle.push(name) } },
+      },
+    })
+    await ui.settle()
+
+    const right = findAll(ui.tree, n => n.props && String(n.props.className || '').includes('sa-topbar-right'))[0]
+    assert.ok(right, 'topbar right group expected')
+    const buttons = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'version-check-update')
+    assert.equal(buttons.length, 1)
+    const btn = buttons[0]
+    assert.ok(textOf(right).includes('新版本检查和更新'))
+    assert.equal(btn.props['data-check-status'], 'idle')
+    assert.equal(calls.listVersions.length, 0, 'mount must not auto-check versions')
+
+    await click(btn)
+    await ui.settle()
+    assert.equal(calls.listVersions.length, 1)
+    assert.equal(calls.listVersions[0].name, '@aiwayds/dsh-superagent')
+    assert.deepEqual(calls.openBundle, ['@aiwayds/dsh-superagent'])
+    const after = versionCheckButton(ui.tree)
+    assert.equal(after.props['data-check-status'], 'update-available')
+    assert.equal(after.props['data-target-version'], '0.3.24')
+    assert.equal(after.props['data-current-version'], '0.3.22')
+    assert.ok(textOf(after).includes('v0.3.24'))
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('version check is single-flight and ignores re-entrant clicks', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-version-single-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir, newProjectRoot: dir, defaultWorktreeIsolation: false })
+    let listCalls = 0
+    let resolvePending
+    const pending = new Promise((resolve) => { resolvePending = resolve })
+    const openBundleCalls = []
+    ui = mountClient(runtime, {
+      services: {
+        'remote.pluginManager': {
+          listVersions: () => {
+            listCalls++
+            return pending
+          },
+        },
+        pluginNavigation: { openBundle: (name) => { openBundleCalls.push(name) } },
+      },
+    })
+    await ui.settle()
+    const btn = versionCheckButton(ui.tree)
+    await click(btn)
+    await click(versionCheckButton(ui.tree))
+    await ui.settle()
+    assert.equal(listCalls, 1)
+    resolvePending({ ok: true, value: { status: 'listed', installed: '0.3.22', versions: [{ version: '0.3.24', prerelease: false, bundle: true }] } })
+    await ui.settle()
+    assert.deepEqual(openBundleCalls, ['@aiwayds/dsh-superagent'])
+    assert.equal(listCalls, 1)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('version check reports up-to-date without navigating when no installable newer version exists', async () => {
+  for (const fixture of [
+    { installed: '0.3.23', versions: [] },
+    { installed: '0.3.23', versions: [{ version: '0.3.30', prerelease: true, bundle: true }, { version: '0.3.29', prerelease: false, deprecated: 'x', bundle: true }, { version: '0.3.28', prerelease: false, bundle: true, incompatible: {} }] },
+  ]) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-version-latest-'))
+    let ui
+    try {
+      const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir, newProjectRoot: dir, defaultWorktreeIsolation: false })
+      const openBundleCalls = []
+      ui = mountClient(runtime, {
+        services: {
+          'remote.pluginManager': { listVersions: async () => ({ ok: true, value: { status: 'listed', ...fixture } }) },
+          pluginNavigation: { openBundle: (name) => { openBundleCalls.push(name) } },
+        },
+      })
+      await ui.settle()
+      await click(versionCheckButton(ui.tree))
+      await ui.settle()
+      assert.deepEqual(openBundleCalls, [])
+      const after = versionCheckButton(ui.tree)
+      assert.equal(after.props['data-check-status'], 'up-to-date')
+      assert.equal(after.props['data-current-version'], fixture.installed)
+      assert.ok(textOf(ui.tree).includes('已是最新'))
+      assert.ok(textOf(ui.tree).includes('新版本检查和更新'))
+    } finally {
+      ui?.unmount()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('version check failures never navigate and the button stays usable for retry', async () => {
+  for (const mode of ['rpc-error', 'refused', 'missing-service']) {
+    const dir = mkdtempSync(path.join(tmpdir(), `sa-ui-version-fail-${mode}-`))
+    let ui
+    try {
+      const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir, newProjectRoot: dir, defaultWorktreeIsolation: false })
+      const openBundleCalls = []
+      let current = () => {
+        if (mode === 'rpc-error') return Promise.resolve({ ok: false, error: { message: 'offline' } })
+        if (mode === 'refused') return Promise.resolve({ ok: true, value: { status: 'refused', problem: 'not-updatable', reason: 'Git installed' } })
+        return Promise.resolve(null)
+      }
+      const services = {
+        pluginNavigation: { openBundle: (name) => { openBundleCalls.push(name) } },
+      }
+      if (mode !== 'missing-service') services['remote.pluginManager'] = { listVersions: () => current() }
+      ui = mountClient(runtime, { services })
+      await ui.settle()
+      await click(versionCheckButton(ui.tree))
+      await ui.settle()
+      assert.deepEqual(openBundleCalls, [])
+      const failed = versionCheckButton(ui.tree)
+      assert.equal(failed.props['data-check-status'], 'error')
+      assert.ok(String(failed.props['data-check-error'] || '').length > 0)
+      assert.equal(Boolean(failed.props.disabled), false)
+
+      current = async () => ({ ok: true, value: { status: 'listed', installed: '0.3.22', versions: [{ version: '0.3.24', prerelease: false, bundle: true }] } })
+      await click(versionCheckButton(ui.tree))
+      await ui.settle()
+      if (mode === 'missing-service') {
+        assert.equal(versionCheckButton(ui.tree).props['data-check-status'], 'error')
+      } else {
+        assert.equal(versionCheckButton(ui.tree).props['data-check-status'], 'update-available')
+        assert.deepEqual(openBundleCalls, ['@aiwayds/dsh-superagent'])
+      }
+    } finally {
+      ui?.unmount()
+      rmSync(dir, { recursive: true, force: true })
+    }
   }
 })
