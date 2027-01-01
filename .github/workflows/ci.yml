@@ -1,0 +1,127 @@
+# CI: build, typecheck, unit suite, and a real-host boot smoke on every push
+# to main and every pull request.
+#
+# The dsh CLI closure is PINNED to the supported rc line (SUPPORTED =
+# 0.4.0-rc.1 in the install step below). It is an explicit constant, never
+# derived from package.json (devDependencies pin 0.4.0-rc.1 and the peer
+# floors sit at >=0.4.0-rc.1 — the peer range still admits older rc hosts)
+# and never floated across dist-tags. History: the retired `alpha`
+# tag was filtered out on 2026-09-03 (policy 2026-09-03); rc kept floating
+# via newest-of(latest,next) until 2026-12-12, when upstream put
+# 0.3.0-rc.1 on `next`, the float picked it, and compile broke against the
+# rc.5-only source (run 48989274885) — rc is pinned now too. Bump SUPPORTED
+# only in the same PR that adapts src/ to the new host closure. The smoke
+# boots a scratch profile with the plugin mounted via the real dsh CLI
+# (scripts/smoke-boot.mjs) so "loads under real cordis" is a gate, not a
+# hope.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Build, Test & Boot-Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          # engines: node >=22.19.0
+          node-version: 24.22.3
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies (frozen lockfile)
+        run: npm ci --no-audit --no-fund
+
+      - name: Install dsh CLI (pinned to the supported 0.4.0-rc.1 line; wave-pinned closure)
+        run: |
+          # The supported dsh host is an explicit constant, NOT derived from
+          # package.json: devDependencies pin 0.4.0-rc.1 and the peer floors
+          # sit at >=0.4.0-rc.1 — the range still admits older rc hosts, so
+          # any derivation would not pin the exact line.
+          # BUMP RULE: raising SUPPORTED must land in the SAME PR that adapts
+          # src/ to the new host closure (this workflow compiles, tests and
+          # boot-smokes against it).
+          SUPPORTED='0.4.0-rc.1'
+          # Policy (2026-12-12, incident): the closure is PINNED to the
+          # supported rc — floating is retired. On 2026-12-12 upstream put
+          # 0.3.0-rc.1 on `next`; newest-of(latest,next) picked it and broke
+          # compile (run 48989274885: src/session.ts "Property 'data' does
+          # not exist on type 'never'", subagent/descriptor event type
+          # errors, startup-info Context.root) — tui-pi targets the
+          # 0.3.0 line only (CHANGELOG: a dsh host at rc.5+ is
+          # required; v3.1.0 was verified end-to-end on rc.5). History: the
+          # `alpha` tag was filtered out on 2026-09-03; with the rc pinned
+          # too, no prerelease floats into this gate any more.
+          DSH_VERSION="$SUPPORTED"
+          # The install goes into a scratch prefix as the publish wave's OWN
+          # closure: every @deepseek-ai/* range the resolved version declares
+          # is pinned to its base version via npm overrides. A plain
+          # `npm install -g dsh@$VER` is not resilient enough:
+          # 1. a caret range like ^0.1.5-rc.2 FLOATS to a newer prerelease in
+          #    the same tower, so one incomplete upstream wave (next=0.1.5-rc.3
+          #    shipped without dsh-client-ui-sidebar-documentpreview@rc.3)
+          #    poisons fresh installs of the OLDER, complete version too;
+          # 2. a wave with missing base versions fails HERE — redding CI is
+          #    the real signal; installing an unsupported version is not a
+          #    fallback.
+          DSH_DIR="${RUNNER_TEMP:-/tmp}/dsh-cli-install"
+          install_dsh() {
+            local ver="$1" dir="$2"
+            node -e '
+              const { execFileSync } = require("node:child_process")
+              const { writeFileSync, mkdirSync } = require("node:fs")
+              const [ver, dir] = process.argv.slice(1)
+              const deps = JSON.parse(execFileSync("npm", ["view", `@deepseek-ai/dsh@${ver}`, "dependencies", "--json"], { encoding: "utf8" }))
+              const overrides = {}
+              for (const [name, range] of Object.entries(deps ?? {})) {
+                if (name.startsWith("@deepseek-ai/") && /^[~^]/.test(range)) overrides[name] = range.replace(/^[~^]/, "")
+              }
+              mkdirSync(dir, { recursive: true })
+              writeFileSync(`${dir}/package.json`, JSON.stringify({
+                name: "dsh-ci-install",
+                private: true,
+                dependencies: { "@deepseek-ai/dsh": ver },
+                overrides,
+              }, null, 2))
+            ' "$ver" "$dir"
+            (cd "$dir" && npm install --no-audit --no-fund >/dev/null)
+          }
+          echo "dsh closure: ${DSH_VERSION} (pinned to the supported 0.4.0-rc.1 line)"
+          install_dsh "$DSH_VERSION" "$DSH_DIR" || { echo "::error:: dsh@${DSH_VERSION} won't install — fix the upstream publish wave or bump SUPPORTED in the same PR as the host adaptation"; exit 1; }
+          # Later steps (link-dsh-closure, boot smoke) use the scratch CLI.
+          echo "${DSH_DIR}/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "DSH_CLOSURE_DIR=${DSH_DIR}/node_modules/@deepseek-ai" >> "$GITHUB_ENV"
+
+      # Point node_modules/@deepseek-ai/* at the installed CLI's closure so
+      # tsc sees exactly the type graph the host runs (one cordis instance —
+      # a second local copy breaks the declare-module augmentation merge).
+      - name: Link dsh closure types
+        run: node scripts/link-dsh-closure.mjs
+
+      # pnpm does not run npm pre/post hooks by default, so build explicitly
+      # before test (the test files import lib/).
+      - name: Build & Check (tsc)
+        run: npm run build && npm run check
+
+      - name: Test (unit suite)
+        run: npm test
+
+      - name: Boot smoke (real dsh host, scratch profile)
+        run: node scripts/smoke-boot.mjs
+
