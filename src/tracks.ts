@@ -34,6 +34,7 @@ function renderTrackMarkdown(track: LocalTrackRecord, sessions: readonly Managed
     '',
     `- **Mode**: \`${track.mode}\``,
     `- **State**: \`${track.state}\``,
+    ...(track.intakePolicy ? [`- **Intake Policy**: \`${track.intakePolicy}\``] : []),
     `- **Repos**: ${track.repos.length > 0 ? track.repos.map(r => `\`${r}\``).join(', ') : '_(none / local)_'}`,
     `- **Updated**: ${new Date(track.updatedAt).toISOString()}`,
     '',
@@ -60,7 +61,8 @@ function renderTrackMarkdown(track: LocalTrackRecord, sessions: readonly Managed
   } else {
     for (const s of linked) {
       const check = s.state === 'done' ? 'x' : ' '
-      const issue = s.issue ? ` · GitLab \`${s.issue.repo}#${s.issue.iid}\`` : ''
+      const providerLabel = s.issue?.provider === 'github' ? 'GitHub' : 'GitLab'
+      const issue = s.issue ? ` · ${providerLabel} \`${s.issue.repo}#${s.issue.iid}\`` : ''
       const mrCount = s.deliverables ? ` · ${s.deliverables.mrs.length} MR / ${s.deliverables.commitCount} commits` : ''
       const verdict = s.acceptance ? ` · [${s.acceptance.verdictLabel}]` : ''
       const proof = s.acceptance?.proof ? ` · Proof: \`${s.acceptance.proof.reportPath}\`` : ''
@@ -70,9 +72,23 @@ function renderTrackMarkdown(track: LocalTrackRecord, sessions: readonly Managed
   }
 
   if (track.issues.length > 0) {
-    lines.push('', '## Linked GitLab Issues', '')
+    lines.push('', '## Linked Issues', '')
     for (const iss of track.issues) {
-      lines.push(`- \`${iss.repo}#${iss.iid}\` — [${iss.title}](${iss.url})`)
+      const prov = iss.provider === 'github' ? 'GitHub' : 'GitLab'
+      const roleTag = iss.authorRole ? ` · ${iss.authorRole}` : ''
+      const kindTag = iss.kind === 'pr' ? ' PR' : ''
+      lines.push(`- ${prov}${kindTag} \`${iss.repo}#${iss.iid}\`${roleTag} — [${iss.title}](${iss.url})`)
+    }
+  }
+
+  if (track.linkedPrs && track.linkedPrs.length > 0) {
+    lines.push('', '## Linked PRs / MRs', '')
+    for (const pr of track.linkedPrs) {
+      const prov = pr.provider === 'github' ? 'GitHub' : 'GitLab'
+      const label = pr.provider === 'github' ? `PR #${pr.number}` : `MR !${pr.number}`
+      const managedTag = pr.managedBySuperAgent ? ' · SuperAgent' : ''
+      const roleTag = pr.authorRole ? ` · ${pr.authorRole}` : ''
+      lines.push(`- ${prov} \`${pr.repo}\` ${label}${managedTag}${roleTag} — [${pr.title || label}](${pr.url})`)
     }
   }
 
@@ -103,6 +119,8 @@ export function createLocalTrack(
     mode: LocalTrackRecord['mode']
     repos: string[]
     issues?: LocalTrackRecord['issues']
+    linkedPrs?: LocalTrackRecord['linkedPrs']
+    intakePolicy?: LocalTrackRecord['intakePolicy']
   },
 ): LocalTrackRecord {
   const now = Date.now()
@@ -120,6 +138,8 @@ export function createLocalTrack(
     repos: [...params.repos],
     sessionIds: [],
     issues: params.issues ? [...params.issues] : [],
+    ...(params.linkedPrs && params.linkedPrs.length > 0 ? { linkedPrs: [...params.linkedPrs] } : {}),
+    ...(params.intakePolicy ? { intakePolicy: params.intakePolicy } : {}),
     state: 'active',
     createdAt: now,
     updatedAt: now,

@@ -58,17 +58,21 @@ import {
 } from './gitlab.ts'
 import type { GitLabRemoteProject, LocalRepoDirCandidate } from './gitlab.ts'
 import {
+  addGitHubIssueLabels,
   commentGitHubIssue,
   createGitHubIssue,
   fetchGitHubPull,
+  formatIssueLabel,
+  formatTrackLabel,
   normalizeGitHubHost,
+  parseLinkedIssuesFromText,
   pollGitHubRepo,
   readGitHubToken,
   searchGitHubRepos,
   testGitHubConnection,
   writeGitHubToken,
 } from './github.ts'
-import type { GitHubRemoteRepo } from './github.ts'
+import type { GitHubPolledTrigger, GitHubRemoteRepo } from './github.ts'
 import {
   artifactKeyOf,
   extractArtifactRefsFromText,
@@ -84,7 +88,7 @@ import {
   listAvailableSkills,
 } from './skills.ts'
 import type { SkillCatalogResult } from './skills.ts'
-import { extractEntities, extractExplicitTicketKey, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
+import { extractEntities, extractExplicitTicketKey, extractRemoteIssuePrRefs, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
 import { admitPromptImages, buildPromptContent } from './images.ts'
 import { QuestionQueue } from './question-queue.ts'
 import { buildRecentCompleted } from './recent.ts'
@@ -125,8 +129,10 @@ import type {
   GitLabIssueLink,
   GitLabRepoMonitor,
   GlabStatus,
+  IntakePolicy,
   IssuePolicy,
   IssueQaTurn,
+  LinkedPrRecord,
   LlmCatalogProvider,
   LocalTrackRecord,
   ManagedSession,
@@ -136,6 +142,7 @@ import type {
   QueuedQuestion,
   SourceConnectionStatus,
   SourceProvider,
+  SourceTriggerMeta,
   SuperAgentSettings,
   TaskArtifact,
   TaskArtifactStatus,
@@ -258,6 +265,7 @@ export class SuperAgentRuntime {
   private artifactRelatedMrCache = new Map<string, { artifacts: TaskArtifact[]; checkedAt: number; ok: boolean }>()
   private artifactBackfillAt = new Map<string, number>()
   private artifactRefreshPromise?: Promise<void>
+  private syncedGitHubLabels = new Set<string>()
 
   constructor(ctx: Context, initialConfig: Partial<SuperAgentSettings>) {
     this.ctx = ctx
@@ -636,11 +644,17 @@ export class SuperAgentRuntime {
       if (!managed) return
       const now = Date.now()
       if (ev.type === 'assistant/message' || ev.type === 'tool/result') {
-        const urls = extractArtifactRefsFromText(extractTextFromEvent(ev)).map(r => r.url)
+        const refs = extractArtifactRefsFromText(extractTextFromEvent(ev))
+        const urls = refs.map(r => r.url)
         if (urls.length > 0) {
           const prev = managed.artifactUrls ?? []
           const merged = [...new Set([...prev, ...urls])]
           if (merged.length !== prev.length) managed.artifactUrls = merged.slice(-30)
+          for (const ref of refs) {
+            if (ref.provider === 'github' && ref.kind === 'pr') {
+              void this.onSessionGitHubPrDetected(managed, ref).catch(() => {})
+            }
+          }
         }
       }
       let slotFreed = false
@@ -999,7 +1013,7 @@ export class SuperAgentRuntime {
 
     jsonTool(
       'superagent_list_sessions',
-      'List recent managed Worker sessions, optionally filtered by workspaceId.',
+      'List recent managed Worker sessions and active Tracks (with linked Issues & PRs), optionally filtered by workspaceId.',
       { workspaceId: { type: 'string' } },
       [],
       async (args) => {
@@ -1007,7 +1021,19 @@ export class SuperAgentRuntime {
         const list = this.store.data.sessions
           .filter(s => !wsId || s.workspaceId === wsId)
           .slice(-30)
-        return { sessions: list }
+        const tracks = this.store.data.tracks
+          .slice(-30)
+          .map(t => ({
+            id: t.id,
+            title: t.title,
+            state: t.state,
+            repos: t.repos,
+            issues: t.issues.map(i => `${i.repo}#${i.iid}`),
+            linkedPrs: (t.linkedPrs ?? []).map(p => `${p.repo} PR #${p.number}${p.managedBySuperAgent ? ' (SA)' : ''}`),
+            sessionIds: t.sessionIds,
+            ...(t.intakePolicy ? { intakePolicy: t.intakePolicy } : {}),
+          }))
+        return { sessions: list, tracks }
       },
     )
 
@@ -1203,6 +1229,7 @@ export class SuperAgentRuntime {
     projectSlug?: string
     issueTitle?: string
     issueLabels?: string[]
+    sourceTrigger?: SourceTriggerMeta
     forceNew?: boolean
     forceOrchestrator?: boolean
     mode?: 'fast' | 'wayfinder'
@@ -1231,6 +1258,7 @@ export class SuperAgentRuntime {
       ...(input.projectSlug ? { projectSlug: input.projectSlug } : {}),
       ...(input.issueTitle ? { issueTitle: input.issueTitle } : {}),
       ...(input.issueLabels ? { issueLabels: input.issueLabels } : {}),
+      ...(input.sourceTrigger ? { sourceTrigger: input.sourceTrigger } : {}),
       ...(input.forceOrchestrator !== undefined ? { forceOrchestrator: input.forceOrchestrator } : {}),
       mode: input.mode === 'wayfinder' ? 'wayfinder' : 'fast',
       state: 'queued',
@@ -1323,6 +1351,55 @@ export class SuperAgentRuntime {
         }
         await this.routeRequestCard(card, false)
         return card
+      }
+
+      // L0c deterministic remote Issue/PR reference anchor (for manual follow-ups).
+      if (!input.sourceTrigger) {
+        const refs = extractRemoteIssuePrRefs(text)
+        if (refs.issueNumbers.length > 0 || refs.prNumbers.length > 0 || refs.urls.length > 0) {
+          const scopedRepo = input.targetSpec?.startsWith('gh:')
+            ? input.targetSpec.slice(3)
+            : input.targetSpec?.startsWith('gl:')
+              ? input.targetSpec.slice(3)
+              : refs.repos[0]
+          const refTrack = this.store.findTrackByRemoteRef({
+            ...(input.targetSpec?.startsWith('gh:') ? { provider: 'github' as const } : {}),
+            ...(input.targetSpec?.startsWith('gl:') ? { provider: 'gitlab' as const } : {}),
+            ...(scopedRepo ? { repo: scopedRepo } : {}),
+            ...(refs.issueNumbers.length > 0 ? { issueNumbers: refs.issueNumbers } : {}),
+            ...(refs.prNumbers.length > 0 ? { prNumber: refs.prNumbers[0] } : {}),
+            ...(refs.urls.length > 0 ? { url: refs.urls[0] } : {}),
+          })
+          if (refTrack) {
+            card.trackId = refTrack.id
+            card.state = 'routing'
+            card.updatedAt = Date.now()
+            this.recordTrackFollowUp(refTrack.id, text)
+            this.store.addEval({
+              id: newId('ev'),
+              decision: 'attach',
+              rule: 'dedup-remote-ref',
+              reason: `命中已有远端引用，复用本地追踪 ${refTrack.id}`,
+              requestId: card.id,
+              trackId: refTrack.id,
+              createdAt: Date.now(),
+            })
+            this.store.save()
+            const linked = this.store.data.sessions.filter(
+              s => s.trackId === refTrack.id || refTrack.sessionIds.includes(s.id),
+            )
+            if (linked.length === 1) {
+              await this.attachToSession({
+                requestId: card.id,
+                sessionId: linked[0].id,
+                message: text,
+              })
+              return card
+            }
+            await this.routeRequestCard(card, false)
+            return card
+          }
+        }
       }
     }
 
@@ -1579,6 +1656,66 @@ export class SuperAgentRuntime {
   private async handleSingleGitLabRepoRequest(card: UserRequestCard, repoName: string): Promise<void> {
     const monitor = this.store.data.gitlabRepos.find(r => r.repo.toLowerCase() === repoName.toLowerCase())
     const firstLine = card.text.split('\n')[0].slice(0, 64)
+    const trigger = card.sourceTrigger
+    const wantsIssue = card.issuePolicy === 'force_new' || card.issuePolicy === 'issue_only'
+    card.targetRepos = [repoName]
+
+    if (!wantsIssue) {
+      const refs = extractRemoteIssuePrRefs(card.text)
+      const existingTrack = this.store.findTrackByRemoteRef({
+        provider: 'gitlab',
+        repo: repoName,
+        ...(trigger?.trackIdHint ? { trackId: trigger.trackIdHint } : {}),
+        ...(trigger?.ticketKeyHint ? { ticketKey: trigger.ticketKeyHint } : {}),
+        ...(trigger?.isPr ? { prNumber: trigger.number, url: trigger.url } : (refs.prNumbers[0] ? { prNumber: refs.prNumbers[0] } : {})),
+        issueNumbers: [
+          ...(trigger && !trigger.isPr ? [trigger.number] : []),
+          ...(trigger?.linkedIssueNumbers ?? []),
+          ...refs.issueNumbers,
+        ],
+      })
+      if (existingTrack) {
+        card.trackId = existingTrack.id
+        if (monitor?.localPath) {
+          const ws = this.ensureWorkspaceForPath(monitor.localPath, repoName.split('/').pop() ?? repoName, this.settings.defaultWorktreeIsolation)
+          card.requestedWorkspaceId = ws.id
+        }
+        this.recordTrackFollowUp(existingTrack.id, card.text)
+        this.store.addEval({
+          id: newId('ev'),
+          decision: 'attach',
+          rule: 'dedup-remote-ref',
+          reason: `GitLab 引用匹配已有追踪 ${existingTrack.id} → ${repoName}`,
+          requestId: card.id,
+          trackId: existingTrack.id,
+          ...(trigger ? { issueRef: `${repoName}#${trigger.number}` } : {}),
+          createdAt: Date.now(),
+        })
+        const linked = this.store.data.sessions.filter(
+          s => s.trackId === existingTrack.id || existingTrack.sessionIds.includes(s.id),
+        )
+        if (linked.length === 1) {
+          await this.attachToSession({
+            requestId: card.id,
+            sessionId: linked[0].id,
+            message: card.text,
+          })
+          return
+        }
+        await this.routeRequestCard(card, false, existingTrack.issues[0])
+        return
+      }
+      if (monitor?.localPath) {
+        const ws = this.ensureWorkspaceForPath(monitor.localPath, repoName.split('/').pop() ?? repoName, this.settings.defaultWorktreeIsolation)
+        card.requestedWorkspaceId = ws.id
+      }
+      const triggerIssueLink: GitLabIssueLink | undefined = trigger && !trigger.isPr
+        ? { repo: repoName, iid: trigger.number, title: trigger.title, url: trigger.url, provider: 'gitlab', kind: 'issue', author: trigger.author, authorRole: trigger.authorRole }
+        : undefined
+      await this.routeRequestCard(card, false, triggerIssueLink)
+      return
+    }
+
     const track = createLocalTrack(this.settings.tracksDir, {
       id: this.store.allocateTrackId(),
       title: firstLine,
@@ -1588,10 +1725,8 @@ export class SuperAgentRuntime {
     })
     this.store.upsertTrack(track)
     card.trackId = track.id
-    card.targetRepos = [repoName]
 
     let createdIssue: GitLabIssueLink | undefined
-    const wantsIssue = card.issuePolicy === 'force_new' || card.issuePolicy === 'issue_only'
     if (wantsIssue && this.isGitLabConfigured()) {
       try {
         const created = await createGitLabIssue(this.getGitLabClientOptions(), repoName, {
@@ -1650,6 +1785,81 @@ export class SuperAgentRuntime {
   private async handleSingleGitHubRepoRequest(card: UserRequestCard, repoName: string): Promise<void> {
     const monitor = this.store.data.githubRepos.find(r => r.repo.toLowerCase() === repoName.toLowerCase())
     const firstLine = card.text.split('\n')[0].slice(0, 64)
+    const trigger = card.sourceTrigger
+    const wantsIssue = card.issuePolicy === 'force_new' || card.issuePolicy === 'issue_only'
+    card.targetRepos = [repoName]
+
+    if (!wantsIssue) {
+      const refs = extractRemoteIssuePrRefs(card.text)
+      const existingTrack = this.store.findTrackByRemoteRef({
+        provider: 'github',
+        repo: repoName,
+        ...(trigger?.trackIdHint ? { trackId: trigger.trackIdHint } : {}),
+        ...(trigger?.ticketKeyHint ? { ticketKey: trigger.ticketKeyHint } : {}),
+        ...(trigger?.isPr ? { prNumber: trigger.number, url: trigger.url } : (refs.prNumbers[0] ? { prNumber: refs.prNumbers[0] } : {})),
+        issueNumbers: [
+          ...(trigger && !trigger.isPr ? [trigger.number] : []),
+          ...(trigger?.linkedIssueNumbers ?? []),
+          ...refs.issueNumbers,
+        ],
+      })
+      if (existingTrack) {
+        card.trackId = existingTrack.id
+        if (monitor?.localPath) {
+          const ws = this.ensureWorkspaceForPath(monitor.localPath, repoName.split('/').pop() ?? repoName, this.settings.defaultWorktreeIsolation)
+          card.requestedWorkspaceId = ws.id
+        }
+        if (trigger) {
+          await this.attachTriggerMetadataToTrack(existingTrack, trigger)
+        }
+        this.recordTrackFollowUp(existingTrack.id, card.text)
+        this.store.addEval({
+          id: newId('ev'),
+          decision: 'attach',
+          rule: 'dedup-remote-ref',
+          reason: `GitHub 引用匹配已有追踪 ${existingTrack.id} → ${repoName}${trigger ? ` (#${trigger.number})` : ''}`,
+          requestId: card.id,
+          trackId: existingTrack.id,
+          ...(trigger ? { issueRef: `${repoName}#${trigger.number}` } : {}),
+          createdAt: Date.now(),
+        })
+        const linked = this.store.data.sessions.filter(
+          s => s.trackId === existingTrack.id || existingTrack.sessionIds.includes(s.id),
+        )
+        if (linked.length === 1) {
+          await this.attachToSession({
+            requestId: card.id,
+            sessionId: linked[0].id,
+            message: card.text,
+          })
+          return
+        }
+        const existingIssue = existingTrack.issues.find(i => i.kind !== 'pr') ?? existingTrack.issues[0]
+        await this.routeRequestCard(card, false, existingIssue)
+        return
+      }
+      if (monitor?.localPath) {
+        const ws = this.ensureWorkspaceForPath(monitor.localPath, repoName.split('/').pop() ?? repoName, this.settings.defaultWorktreeIsolation)
+        card.requestedWorkspaceId = ws.id
+      }
+      const triggerIssueLink: GitLabIssueLink | undefined = trigger
+        ? {
+          repo: repoName,
+          iid: trigger.isPr ? (trigger.linkedIssueNumbers?.[0] ?? trigger.number) : trigger.number,
+          title: trigger.title,
+          url: trigger.isPr && trigger.linkedIssueNumbers?.[0]
+            ? `${normalizeGitHubHost(this.settings.githubHost)}/${repoName}/issues/${trigger.linkedIssueNumbers[0]}`
+            : trigger.url,
+          provider: 'github',
+          kind: trigger.isPr && !trigger.linkedIssueNumbers?.[0] ? 'pr' : 'issue',
+          author: trigger.author,
+          authorRole: trigger.authorRole,
+        }
+        : undefined
+      await this.routeRequestCard(card, false, triggerIssueLink)
+      return
+    }
+
     const track = createLocalTrack(this.settings.tracksDir, {
       id: this.store.allocateTrackId(),
       title: firstLine,
@@ -1659,18 +1869,18 @@ export class SuperAgentRuntime {
     })
     this.store.upsertTrack(track)
     card.trackId = track.id
-    card.targetRepos = [repoName]
 
     let createdIssue: GitLabIssueLink | undefined
-    const wantsIssue = card.issuePolicy === 'force_new' || card.issuePolicy === 'issue_only'
     if (wantsIssue && this.isGitHubConfigured()) {
       try {
+        const baseLabels = card.issueLabels ?? this.settings.githubIssueLabels.split(',').map(s => s.trim()).filter(Boolean)
+        const withTrackLabel = [...new Set([...baseLabels, formatTrackLabel(track.id)])]
         const created = await createGitHubIssue(this.getGitHubClientOptions(), repoName, {
           title: card.issueTitle?.trim() || firstLine,
           description: `${card.text}\n\nLocal Track: \`${track.id}\``,
-          labels: card.issueLabels ?? this.settings.githubIssueLabels.split(',').map(s => s.trim()).filter(Boolean),
+          labels: withTrackLabel,
         })
-        createdIssue = { repo: repoName, iid: created.number, title: created.title, url: created.webUrl, provider: 'github' }
+        createdIssue = { repo: repoName, iid: created.number, title: created.title, url: created.webUrl, provider: 'github', kind: 'issue' }
         track.issues.push(createdIssue)
         syncLocalTrackFile(track, this.store.data.sessions)
         this.store.upsertTrack(track)
@@ -1799,7 +2009,7 @@ export class SuperAgentRuntime {
       : ''
 
     // L1 deterministic candidate recall (zero LLM cost).
-    const ranked = forceNew ? [] : rankSessionCandidates(text, this.store.data.sessions)
+    const ranked = forceNew ? [] : rankSessionCandidates(text, this.store.data.sessions, Date.now(), this.store.data.tracks)
     if (ranked.length > 0) {
       card.candidateMatches = ranked.slice(0, 3).map(r => ({
         sessionId: r.session.id,
@@ -1857,12 +2067,41 @@ export class SuperAgentRuntime {
       const openQs = this.store.data.questions.filter(q => isQuestionOpen(q.state))
       const formatSessionLine = (s: ManagedSession, matchExtra?: string) => {
         const qCount = openQs.filter(q => q.sessionId === s.id).length
+        const tr = s.trackId ? this.store.getTrack(s.trackId) : undefined
         const tl = s.timeline ? ` tl=${s.timeline.doneCount}/${s.timeline.totalCount}${s.timeline.activeTask ? `:${redactText(s.timeline.activeTask, 32)}` : ''}` : ''
         const ent = s.entities?.length ? ` ent=[${s.entities.slice(0, 5).join(',')}]` : ''
         const files = s.touchedFiles?.length ? ` files=[${s.touchedFiles.slice(0, 3).join(',')}]` : ''
         const wt = s.worktree ? ` wt=${s.worktree.branch}(${s.worktree.state})` : ''
-        return `- ${s.ticketKey} (${s.id}) | ws=${s.workspaceId} | ${s.state}${s.phase ? ` (${s.phase})` : ''}${s.currentTool ? ` tool=${s.currentTool}` : ''} | openQ=${qCount}${tl}${wt}${ent}${files} | goal="${redactText(s.goal || s.title, 64)}"${matchExtra ? ` | ${matchExtra}` : ''}`
+        const trTag = s.trackId ? ` track=${s.trackId}` : ''
+        const issTag = s.issue ? ` issue=${s.issue.repo}#${s.issue.iid}` : ''
+        const prTag = tr?.linkedPrs?.length ? ` prs=[${tr.linkedPrs.map(p => `#${p.number}${p.managedBySuperAgent ? '(SA)' : ''}`).join(',')}]` : ''
+        const polTag = s.intakePolicy ? ` policy=${s.intakePolicy}` : ''
+        return `- ${s.ticketKey} (${s.id}) | ws=${s.workspaceId} | ${s.state}${s.phase ? ` (${s.phase})` : ''}${s.currentTool ? ` tool=${s.currentTool}` : ''} | openQ=${qCount}${trTag}${issTag}${prTag}${polTag}${tl}${wt}${ent}${files} | goal="${redactText(s.goal || s.title, 64)}"${matchExtra ? ` | ${matchExtra}` : ''}`
       }
+
+      const activeTracksSection = this.store.data.tracks
+        .filter(t => t.state === 'active' || t.issues.length > 0 || (t.linkedPrs?.length ?? 0) > 0)
+        .slice(-15)
+        .map(t => {
+          const iss = t.issues.map(i => `${i.repo}#${i.iid}`).join(', ') || 'none'
+          const prs = (t.linkedPrs ?? []).map(p => `${p.repo} PR #${p.number}${p.managedBySuperAgent ? '(SA)' : ''}`).join(', ') || 'none'
+          const sess = t.sessionIds.join(', ') || 'none'
+          return `- ${t.id} | state=${t.state}${t.intakePolicy ? ` | policy=${t.intakePolicy}` : ''} | repos=[${t.repos.join(',')}] | issues=[${iss}] | prs=[${prs}] | sessions=[${sess}] | title="${redactText(t.title, 64)}"`
+        })
+        .join('\n') || '(none)'
+
+      const trigger = card.sourceTrigger
+      const sourceEventBlock = trigger
+        ? [
+          '[Source Event]',
+          `provider=${trigger.provider} repo=${trigger.repo} type=${trigger.isPr ? 'PR' : 'Issue'} #${trigger.number} kind=${trigger.kind}`,
+          `author=@${trigger.author} role=${trigger.authorRole} intakePolicy=${trigger.intakePolicy}`,
+          ...(trigger.headBranch ? [`headBranch=${trigger.headBranch}`] : []),
+          ...(trigger.linkedIssueNumbers?.length ? [`linkedIssues=[${trigger.linkedIssueNumbers.map(n => `#${n}`).join(', ')}]`] : []),
+          ...(trigger.trackIdHint ? [`trackIdHint=${trigger.trackIdHint}`] : []),
+          `url=${trigger.url}`,
+        ].join('\n')
+        : ''
 
       const rankedIds = new Set(ranked.map(r => r.session.id))
       const rankedLines = ranked.map(r => formatSessionLine(r.session, `matchScore=${r.score} reasons=${r.reasons.join(',')}`))
@@ -1894,16 +2133,22 @@ export class SuperAgentRuntime {
           : []),
         ...(trackHint ? [trackHint] : []),
         ...(issueHint ? [issueHint] : []),
+        ...(sourceEventBlock ? [sourceEventBlock] : []),
         targetHint,
         orchHint,
         ...(forceNewHint ? [forceNewHint] : []),
         `Workspaces:\n${wsSummary}`,
+        `Active Tracks (Issues & PRs):\n${activeTracksSection}`,
         `Recent Requests:\n${recentReqs}`,
         `Candidate & Recent Sessions (ranked matches first):\n${sessionSection}`,
         `Open Questions:\n${openQSummary}`,
         `User Request:\n${text}`,
         [
           'Routing Rules (choose exactly one tool action):',
+          ...(trigger ? [
+            'DEDUP RULE: First check Active Tracks and Candidate Sessions above. If this GitHub/GitLab Issue or PR is about the SAME task/bug/feature/matter as an existing Track or Session (even with different wording), you MUST call superagent_attach_session({ requestId, sessionId, message }) — NEVER create a duplicate Track or Issue.',
+            `Only if genuinely new, call superagent_dispatch_task({ requestId, workspaceId, title, goal, entities, mandate, mode: "new" }) preserving intakePolicy="${trigger.intakePolicy}" (${trigger.intakePolicy === 'external_triage' ? 'read-only analysis report for human decision; do NOT edit/push/open PR/comment on GitHub' : trigger.intakePolicy === 'self_pr_review' ? 'identify which Issue this PR addresses and review for merge decision; do NOT auto-merge' : 'analyze, fix, verify, and open a PR with labels for human merge decision'}).`,
+          ] : []),
           ...(forceNew
             ? ['0. User explicitly asked to start a NEW session -> call superagent_dispatch_task with mode="new".']
             : [
@@ -2043,8 +2288,22 @@ export class SuperAgentRuntime {
     if (req) {
       req.attachedSessionId = session.id
       req.attachedToRequestId = session.requestId
+      if (session.trackId) req.trackId = session.trackId
       req.disambiguationOptions = undefined
       req.updatedAt = now
+    }
+    if (req?.sourceTrigger) {
+      const tr = session.trackId ? this.store.getTrack(session.trackId) : undefined
+      if (tr) {
+        await this.attachTriggerMetadataToTrack(tr, req.sourceTrigger)
+      }
+      if (req.sourceTrigger.isPr) {
+        const prev = session.artifactUrls ?? []
+        if (!prev.includes(req.sourceTrigger.url)) {
+          session.artifactUrls = [...prev, req.sourceTrigger.url].slice(-30)
+          this.store.upsertSession(session)
+        }
+      }
     }
 
     const dispatchId = newId('dsp')
@@ -2399,31 +2658,156 @@ export class SuperAgentRuntime {
     })
 
     const reqForTrack = this.store.data.requests.find(r => r.id === params.requestId)
-    const effectiveTrackId = params.trackId ?? reqForTrack?.trackId
-    const trackRecord = effectiveTrackId ? this.store.getTrack(effectiveTrackId) : undefined
+    const trigger = reqForTrack?.sourceTrigger
+    let effectiveTrackId = params.trackId ?? reqForTrack?.trackId
+    let trackRecord = effectiveTrackId ? this.store.getTrack(effectiveTrackId) : undefined
+
+    // Lazy Track creation: only allocate TRK-n when a genuinely new Worker is dispatched.
+    if (!trackRecord && params.mode !== 'continue') {
+      const trackRepos = trigger
+        ? [trigger.repo]
+        : (reqForTrack?.targetRepos?.length ? [...reqForTrack.targetRepos] : [ws.name])
+      const trackTitle = trigger
+        ? (trigger.isPr ? `[PR #${trigger.number}] ${trigger.title}` : `[GH #${trigger.number}] ${trigger.title}`)
+        : params.title
+      const initialIssues: GitLabIssueLink[] = []
+      const initialPrs: LinkedPrRecord[] = []
+      if (trigger) {
+        if (trigger.isPr) {
+          initialPrs.push({
+            provider: trigger.provider,
+            repo: trigger.repo,
+            number: trigger.number,
+            url: trigger.url,
+            title: trigger.title,
+            author: trigger.author,
+            authorRole: trigger.authorRole,
+            managedBySuperAgent: false,
+          })
+          for (const issNum of trigger.linkedIssueNumbers ?? []) {
+            if (issNum === trigger.number) continue
+            const issUrl = trigger.provider === 'github'
+              ? `${normalizeGitHubHost(this.settings.githubHost)}/${trigger.repo}/issues/${issNum}`
+              : `${normalizeGitLabHost(this.settings.gitlabHost)}/${trigger.repo}/-/issues/${issNum}`
+            initialIssues.push({ repo: trigger.repo, iid: issNum, title: `Issue #${issNum}`, url: issUrl, provider: trigger.provider, kind: 'issue' })
+          }
+        } else {
+          initialIssues.push({
+            repo: trigger.repo,
+            iid: trigger.number,
+            title: trigger.title,
+            url: trigger.url,
+            provider: trigger.provider,
+            kind: 'issue',
+            author: trigger.author,
+            authorRole: trigger.authorRole,
+          })
+        }
+      } else if (params.issue) {
+        initialIssues.push(params.issue)
+      }
+      trackRecord = createLocalTrack(this.settings.tracksDir, {
+        id: this.store.allocateTrackId(),
+        title: trackTitle.slice(0, 80),
+        requirement: reqForTrack?.text || params.mandate,
+        mode: 'single',
+        repos: trackRepos,
+        issues: initialIssues,
+        linkedPrs: initialPrs,
+        ...(trigger ? { intakePolicy: trigger.intakePolicy } : {}),
+      })
+      this.store.upsertTrack(trackRecord)
+      effectiveTrackId = trackRecord.id
+      if (reqForTrack) reqForTrack.trackId = trackRecord.id
+    }
+
+    const effectivePolicy: IntakePolicy | undefined = trigger?.intakePolicy ?? trackRecord?.intakePolicy
+    const resolvedIssue: GitLabIssueLink | undefined = params.issue
+      ?? (trigger && !trigger.isPr
+        ? {
+          repo: trigger.repo,
+          iid: trigger.number,
+          title: trigger.title,
+          url: trigger.url,
+          provider: trigger.provider,
+          kind: 'issue',
+          author: trigger.author,
+          authorRole: trigger.authorRole,
+        }
+        : (trackRecord?.issues.find(i => i.kind !== 'pr')
+          ?? (trigger?.isPr
+            ? {
+              repo: trigger.repo,
+              iid: trigger.number,
+              title: trigger.title,
+              url: trigger.url,
+              provider: trigger.provider,
+              kind: 'pr',
+              author: trigger.author,
+              authorRole: trigger.authorRole,
+            }
+            : undefined)))
+
     const trackNote = trackRecord
       ? `\n\n[Local Track]\nTrack ID: ${trackRecord.id}\nShared Track file: ${trackRecord.trackFile}`
       : ''
     const wtNote = worktree?.state === 'active'
       ? `\n\n[Worktree Isolation]\nWorking in isolated git worktree ${worktree.path} on branch ${worktree.branch} (base ${worktree.baseRepo}).`
       : ''
-    const clarifyHint = reqForTrack?.mode === 'wayfinder'
-      ? '\n\n[Intake Mode: wayfinder] 请先使用 wayfinder 技能（加载/遵循 `wayfinder` 与 `grilling` 技能）澄清目的地与关键未知项：用 `ask_user_question` 提出 1–5 个带选项的问题并等待用户回答，再拆解执行。'
-      : '\n\n[Requirement Clarification] 若需求存在用户才清楚的实质歧义（范围/交互/验收/优先级/安全边界），先读仓，再用一次 `ask_user_question` 集中发问（带具体 options 与推荐项）；用户希望被问到时不要自行假定。无实质歧义则直接推进。'
-    const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}${wtNote}${trackNote}${clarifyHint}\n\n# Mandate (${ticketKey})\n${params.mandate}${formatSkillRequirementHint(reqForTrack?.requestedSkills ?? [])}`
+    const prLabelName = this.settings.githubPrLabel || 'superagent'
+    const linkedIssueHintNum = resolvedIssue && resolvedIssue.kind !== 'pr' ? resolvedIssue.iid : undefined
+    const trackLabelLine = trackRecord ? `\`${formatTrackLabel(trackRecord.id)}\`` : '`track:<TRK-n>`'
+    const issueLabelHint = linkedIssueHintNum ? `, \`${formatIssueLabel(linkedIssueHintNum)}\`` : ''
+    const policyGuidance = effectivePolicy === 'external_triage'
+      ? [
+        '\n\n[GitHub Intake Policy: external_triage]',
+        'This Issue/PR was opened by an EXTERNAL contributor.',
+        '- Produce a thorough, read-only technical analysis report (root cause / feasibility / impact / risk / recommended decision options) for the maintainer to review in SuperAgent.',
+        '- STRICTLY FORBIDDEN: `git push`, `gh pr create`, `gh pr merge`, `gh issue comment`, `gh pr comment`, or creating new GitHub issues.',
+        '- Do NOT modify repository branches or post anything publicly to GitHub; stop after writing the report.',
+      ].join('\n')
+      : effectivePolicy === 'self_fix'
+        ? [
+          '\n\n[GitHub Intake Policy: self_fix]',
+          'This Issue was opened by the repository owner.',
+          '- Analyze the issue, implement the minimal clean fix in your worktree, run tests, and write `.proof/<ticket-key>-<slug>/report.md`.',
+          `- Open a GitHub PR for human merge decision (DO NOT auto-merge).`,
+          `- Apply GitHub labels: \`${prLabelName}\`, ${trackLabelLine}${issueLabelHint}.`,
+          `- Include in the PR body: ${linkedIssueHintNum ? `\`Closes #${linkedIssueHintNum}\` (or \`Refs #${linkedIssueHintNum}\`), ` : ''}\`SuperAgent-Track: ${trackRecord?.id ?? 'TRK-n'}\`, and hidden marker \`${BOT_MARKER}\`.`,
+        ].join('\n')
+        : effectivePolicy === 'self_pr_review'
+          ? [
+            '\n\n[GitHub Intake Policy: self_pr_review]',
+            'This PR was opened by the repository owner.',
+            '- DO NOT auto-merge or push unsolicited code changes.',
+            '- Determine which GitHub Issue this PR addresses (check PR title/body, branch name, commits, and repo issues). When identified, write an explicit line `Linked GitHub Issue: #<number>` in your report.',
+            '- Review the diff, test status, and any risks, then finish with a concise report awaiting the owner\'s merge decision.',
+          ].join('\n')
+          : (trackRecord
+            ? `\n\n[GitHub PR Convention]\nIf you open a GitHub PR for this task, apply labels \`${prLabelName}\` and ${trackLabelLine}${issueLabelHint}, and include ${linkedIssueHintNum ? `\`Closes #${linkedIssueHintNum}\` (or \`Refs #${linkedIssueHintNum}\`), ` : ''}\`SuperAgent-Track: ${trackRecord.id}\`, and \`${BOT_MARKER}\` in the PR body.`
+            : '')
+    const clarifyHint = effectivePolicy === 'external_triage' || effectivePolicy === 'self_pr_review'
+      ? ''
+      : (reqForTrack?.mode === 'wayfinder'
+        ? '\n\n[Intake Mode: wayfinder] 请先使用 wayfinder 技能（加载/遵循 `wayfinder` 与 `grilling` 技能）澄清目的地与关键未知项：用 `ask_user_question` 提出 1–5 个带选项的问题并等待用户回答，再拆解执行。'
+        : '\n\n[Requirement Clarification] 若需求存在用户才清楚的实质歧义（范围/交互/验收/优先级/安全边界），先读仓，再用一次 `ask_user_question` 集中发问（带具体 options 与推荐项）；用户希望被问到时不要自行假定。无实质歧义则直接推进。')
+    const fullPrompt = `${PARALLEL_WORKER_GUIDANCE}${wtNote}${trackNote}${policyGuidance}${clarifyHint}\n\n# Mandate (${ticketKey})\n${params.mandate}${formatSkillRequirementHint(reqForTrack?.requestedSkills ?? [])}`
     const requestImages = reqForTrack?.attachments ?? []
     const existing = this.store.getSession(sessionId)
     const targetMode: ExecutionTargetMode = params.targetMode
       ?? (reqForTrack?.targetSpec === 'new-project' ? 'new-project'
         : reqForTrack?.targetSpec === 'scratch' ? 'scratch'
           : (worktree?.state === 'active' ? 'worktree' : 'local'))
+    const initialArtifactUrls = trigger?.isPr ? [trigger.url] : undefined
     const managed: ManagedSession = existing
       ? {
         ...existing,
         requestId: params.requestId,
         dispatchId,
         ...(effectiveTrackId ? { trackId: effectiveTrackId } : {}),
-        ...(params.issue ? { issue: params.issue } : {}),
+        ...(resolvedIssue ? { issue: resolvedIssue } : {}),
+        ...(effectivePolicy ? { intakePolicy: effectivePolicy } : {}),
+        ...(initialArtifactUrls ? { artifactUrls: [...new Set([...(existing.artifactUrls ?? []), ...initialArtifactUrls])].slice(-30) } : {}),
         state: hasSlot ? 'starting' : 'queued',
         holdsSlot: hasSlot,
         ...(hasSlot ? { pendingPrompt: undefined } : { pendingPrompt: fullPrompt }),
@@ -2437,7 +2821,9 @@ export class SuperAgentRuntime {
         requestId: params.requestId,
         dispatchId,
         ...(effectiveTrackId ? { trackId: effectiveTrackId } : {}),
-        ...(params.issue ? { issue: params.issue } : {}),
+        ...(resolvedIssue ? { issue: resolvedIssue } : {}),
+        ...(effectivePolicy ? { intakePolicy: effectivePolicy } : {}),
+        ...(initialArtifactUrls ? { artifactUrls: initialArtifactUrls } : {}),
         targetMode,
         title: params.title.slice(0, 64),
         goal,
@@ -2460,11 +2846,36 @@ export class SuperAgentRuntime {
     if (trackRecord) {
       if (!trackRecord.sessionIds.includes(sessionId)) trackRecord.sessionIds.push(sessionId)
       if (!trackRecord.primarySessionId) trackRecord.primarySessionId = sessionId
-      if (params.issue && !trackRecord.issues.some(i => i.repo === params.issue?.repo && i.iid === params.issue.iid)) {
-        trackRecord.issues.push(params.issue)
+      if (effectivePolicy && !trackRecord.intakePolicy) trackRecord.intakePolicy = effectivePolicy
+      if (resolvedIssue && !trackRecord.issues.some(i => i.repo.toLowerCase() === resolvedIssue.repo.toLowerCase() && i.iid === resolvedIssue.iid && (i.kind ?? 'issue') === (resolvedIssue.kind ?? 'issue'))) {
+        if (resolvedIssue.kind !== 'pr') trackRecord.issues.push(resolvedIssue)
+      }
+      if (trigger?.isPr) {
+        this.store.linkPrToTrack(trackRecord.id, {
+          provider: trigger.provider,
+          repo: trigger.repo,
+          number: trigger.number,
+          url: trigger.url,
+          title: trigger.title,
+          author: trigger.author,
+          authorRole: trigger.authorRole,
+          managedBySuperAgent: false,
+        })
       }
       syncLocalTrackFile(trackRecord, this.store.data.sessions)
       this.store.upsertTrack(trackRecord)
+      if (trigger?.provider === 'github') {
+        const labelsForTrigger = [
+          formatTrackLabel(trackRecord.id),
+          ...(trigger.isPr ? (trigger.linkedIssueNumbers ?? []).map(formatIssueLabel) : []),
+        ]
+        void this.syncGitHubTrackingLabels(trigger.repo, trigger.number, labelsForTrigger).catch(() => {})
+        if (trigger.isPr && trigger.linkedIssueNumbers?.length) {
+          for (const issNum of trigger.linkedIssueNumbers) {
+            void this.syncGitHubTrackingLabels(trigger.repo, issNum, [formatTrackLabel(trackRecord.id)]).catch(() => {})
+          }
+        }
+      }
     }
 
     const req = this.store.data.requests.find(r => r.id === params.requestId)
@@ -4012,6 +4423,61 @@ export class SuperAgentRuntime {
   }
 
   private async syncSessionTrackAndNotify(managed: ManagedSession): Promise<void> {
+    // Ensure any GitHub PR URLs captured on this session are linked & labeled.
+    for (const ref of this.sessionArtifactRefs(managed)) {
+      if (ref.provider === 'github' && ref.kind === 'pr') {
+        await this.onSessionGitHubPrDetected(managed, ref).catch(() => {})
+      }
+    }
+
+    // For self_pr_review sessions, extract explicit Linked GitHub Issue from the report/summary.
+    if (managed.intakePolicy === 'self_pr_review' && managed.trackId) {
+      const tr = this.store.getTrack(managed.trackId)
+      if (tr) {
+        const text = readSessionReportFile(managed.reportFile) ?? managed.lastSummary ?? ''
+        const explicitMatch = /Linked\s+GitHub\s+Issue\s*:\s*#(\d+)/i.exec(text)
+        const extracted = explicitMatch
+          ? [Number.parseInt(explicitMatch[1], 10)]
+          : parseLinkedIssuesFromText(text)
+        const prRec = tr.linkedPrs?.find(p => p.provider === 'github')
+        const repo = prRec?.repo ?? tr.repos[0] ?? managed.issue?.repo
+        const prNum = prRec?.number ?? (managed.issue?.kind === 'pr' ? managed.issue.iid : undefined)
+        if (repo && extracted.length > 0) {
+          let linkedAny = false
+          const newlyLinkedNums: number[] = []
+          for (const num of extracted) {
+            if (!Number.isFinite(num) || num <= 0 || num === prNum) continue
+            const url = `${normalizeGitHubHost(this.settings.githubHost)}/${repo}/issues/${num}`
+            const added = this.store.linkIssueToTrack(tr.id, {
+              repo,
+              iid: num,
+              title: `Issue #${num}`,
+              url,
+              provider: 'github',
+              kind: 'issue',
+            })
+            if (added) {
+              linkedAny = true
+              newlyLinkedNums.push(num)
+            }
+          }
+          if (linkedAny) {
+            syncLocalTrackFile(tr, this.store.data.sessions, { preserveState: true })
+            this.store.upsertTrack(tr)
+          }
+          if (prNum && newlyLinkedNums.length > 0) {
+            await this.syncGitHubTrackingLabels(repo, prNum, [
+              formatTrackLabel(tr.id),
+              ...newlyLinkedNums.map(formatIssueLabel),
+            ]).catch(() => {})
+            for (const num of newlyLinkedNums) {
+              await this.syncGitHubTrackingLabels(repo, num, [formatTrackLabel(tr.id)]).catch(() => {})
+            }
+          }
+        }
+      }
+    }
+
     if (managed.trackId) {
       const tr = this.store.getTrack(managed.trackId)
       if (tr) {
@@ -4069,7 +4535,11 @@ export class SuperAgentRuntime {
         // Non-fatal optional回写.
       }
     }
+    const suppressGitHubComment = managed.intakePolicy === 'external_triage'
+      || managed.intakePolicy === 'self_pr_review'
+      || managed.issue?.kind === 'pr'
     if (managed.issue && managed.issue.provider === 'github'
+      && !suppressGitHubComment
       && this.settings.notifyGitHubComment && this.isGitHubConfigured()) {
       try {
         const comment = await commentGitHubIssue(
@@ -4613,6 +5083,230 @@ export class SuperAgentRuntime {
     return { pulled, filtered: filteredCount, errors }
   }
 
+  private async syncGitHubTrackingLabels(
+    repo: string,
+    number: number,
+    labels: readonly string[],
+  ): Promise<boolean> {
+    if (!this.isGitHubConfigured() || !repo || !Number.isFinite(number) || number <= 0) return false
+    const clean = [...new Set(labels.map(l => String(l ?? '').trim()).filter(Boolean))]
+    if (clean.length === 0) return false
+    const cacheKey = `${repo.toLowerCase()}#${Math.floor(number)}:${clean.map(l => l.toLowerCase()).sort().join(',')}`
+    if (this.syncedGitHubLabels.has(cacheKey)) return true
+    try {
+      const ok = await addGitHubIssueLabels(this.getGitHubClientOptions(), repo, Math.floor(number), clean)
+      if (ok) this.syncedGitHubLabels.add(cacheKey)
+      return ok
+    } catch {
+      return false
+    }
+  }
+
+  private async attachTriggerMetadataToTrack(track: LocalTrackRecord, trigger: SourceTriggerMeta): Promise<void> {
+    let changed = false
+    if (trigger.isPr) {
+      const addedPr = this.store.linkPrToTrack(track.id, {
+        provider: trigger.provider,
+        repo: trigger.repo,
+        number: trigger.number,
+        url: trigger.url,
+        title: trigger.title,
+        author: trigger.author,
+        authorRole: trigger.authorRole,
+        managedBySuperAgent: false,
+      })
+      if (addedPr) changed = true
+      for (const issNum of trigger.linkedIssueNumbers ?? []) {
+        if (issNum === trigger.number) continue
+        const issUrl = trigger.provider === 'github'
+          ? `${normalizeGitHubHost(this.settings.githubHost)}/${trigger.repo}/issues/${issNum}`
+          : `${normalizeGitLabHost(this.settings.gitlabHost)}/${trigger.repo}/-/issues/${issNum}`
+        if (this.store.linkIssueToTrack(track.id, {
+          repo: trigger.repo,
+          iid: issNum,
+          title: `Issue #${issNum}`,
+          url: issUrl,
+          provider: trigger.provider,
+          kind: 'issue',
+        })) changed = true
+      }
+      if (trigger.provider === 'github') {
+        const labels = [
+          formatTrackLabel(track.id),
+          ...(trigger.linkedIssueNumbers ?? []).filter(n => n !== trigger.number).map(formatIssueLabel),
+        ]
+        void this.syncGitHubTrackingLabels(trigger.repo, trigger.number, labels).catch(() => {})
+        for (const issNum of trigger.linkedIssueNumbers ?? []) {
+          if (issNum !== trigger.number) {
+            void this.syncGitHubTrackingLabels(trigger.repo, issNum, [formatTrackLabel(track.id)]).catch(() => {})
+          }
+        }
+      }
+    } else {
+      const addedIss = this.store.linkIssueToTrack(track.id, {
+        repo: trigger.repo,
+        iid: trigger.number,
+        title: trigger.title,
+        url: trigger.url,
+        provider: trigger.provider,
+        kind: 'issue',
+        author: trigger.author,
+        authorRole: trigger.authorRole,
+      })
+      if (addedIss) changed = true
+      if (trigger.provider === 'github') {
+        void this.syncGitHubTrackingLabels(trigger.repo, trigger.number, [formatTrackLabel(track.id)]).catch(() => {})
+      }
+    }
+    if (changed) {
+      syncLocalTrackFile(track, this.store.data.sessions, { preserveState: true })
+      this.store.upsertTrack(track)
+    }
+  }
+
+  private async onSessionGitHubPrDetected(managed: ManagedSession, ref: ArtifactRef): Promise<void> {
+    if (ref.provider !== 'github' || ref.kind !== 'pr' || ref.number === undefined) return
+    this.store.markNoteSeen(`gh:${ref.repo}#${ref.number}:pr`)
+    const req = managed.requestId ? this.store.data.requests.find(r => r.id === managed.requestId) : undefined
+    const trigger = req?.sourceTrigger
+    const isIncomingReviewPr = Boolean(
+      trigger?.isPr
+      && trigger.number === ref.number
+      && trigger.repo.toLowerCase() === ref.repo.toLowerCase()
+      && (managed.intakePolicy === 'external_triage' || managed.intakePolicy === 'self_pr_review'),
+    )
+    const tr = managed.trackId
+      ? this.store.getTrack(managed.trackId)
+      : this.store.data.tracks.find(t => t.sessionIds.includes(managed.id))
+    if (tr) {
+      const added = this.store.linkPrToTrack(tr.id, {
+        provider: 'github',
+        repo: ref.repo,
+        number: ref.number,
+        url: ref.url,
+        managedBySuperAgent: !isIncomingReviewPr,
+      })
+      if (added) {
+        syncLocalTrackFile(tr, this.store.data.sessions, { preserveState: true })
+        this.store.upsertTrack(tr)
+      }
+    }
+    if (!isIncomingReviewPr) {
+      const linkedIssueNums = new Set<number>()
+      if (managed.issue && managed.issue.kind !== 'pr' && managed.issue.repo.toLowerCase() === ref.repo.toLowerCase()) {
+        linkedIssueNums.add(managed.issue.iid)
+      }
+      if (tr) {
+        for (const iss of tr.issues) {
+          if (iss.kind !== 'pr' && iss.repo.toLowerCase() === ref.repo.toLowerCase()) {
+            linkedIssueNums.add(iss.iid)
+          }
+        }
+      }
+      linkedIssueNums.delete(ref.number)
+      const labels = [
+        this.settings.githubPrLabel || 'superagent',
+        ...(tr ? [formatTrackLabel(tr.id)] : []),
+        ...[...linkedIssueNums].map(formatIssueLabel),
+      ]
+      await this.syncGitHubTrackingLabels(ref.repo, ref.number, labels)
+      if (tr) {
+        for (const issNum of linkedIssueNums) {
+          await this.syncGitHubTrackingLabels(ref.repo, issNum, [formatTrackLabel(tr.id)])
+        }
+      }
+    }
+  }
+
+  private async reconcilePolledSuperAgentPr(trg: GitHubPolledTrigger): Promise<void> {
+    const track = this.store.findTrackByRemoteRef({
+      provider: 'github',
+      repo: trg.repo,
+      ...(trg.trackIdHint ? { trackId: trg.trackIdHint } : {}),
+      ...(trg.ticketKeyHint ? { ticketKey: trg.ticketKeyHint } : {}),
+      prNumber: trg.issueIid,
+      issueNumbers: trg.linkedIssueNumbers,
+      url: trg.issueUrl,
+    })
+    if (!track) {
+      this.store.addGitHubFiltered({
+        id: newId('flt'),
+        repo: trg.repo,
+        title: `PR #${trg.issueIid} ${trg.issueTitle}`,
+        reason: `忽略 SuperAgent 自建 PR #${trg.issueIid}（未找到本地 Track）`,
+        createdAt: Date.now(),
+      })
+      return
+    }
+    this.store.linkPrToTrack(track.id, {
+      provider: 'github',
+      repo: trg.repo,
+      number: trg.issueIid,
+      url: trg.issueUrl,
+      title: trg.issueTitle,
+      author: trg.author,
+      authorRole: trg.authorRole,
+      managedBySuperAgent: true,
+    })
+    const primarySession = (track.primarySessionId ? this.store.getSession(track.primarySessionId) : undefined)
+      ?? this.store.data.sessions.filter(s => s.trackId === track.id || track.sessionIds.includes(s.id)).slice(-1)[0]
+    if (primarySession) {
+      const prev = primarySession.artifactUrls ?? []
+      if (!prev.includes(trg.issueUrl)) {
+        primarySession.artifactUrls = [...prev, trg.issueUrl].slice(-30)
+        this.store.upsertSession(primarySession)
+      }
+    }
+    const allIssueNums = new Set<number>()
+    for (const n of trg.linkedIssueNumbers) {
+      if (n !== trg.issueIid) allIssueNums.add(n)
+    }
+    for (const iss of track.issues) {
+      if (iss.kind !== 'pr' && iss.repo.toLowerCase() === trg.repo.toLowerCase() && iss.iid !== trg.issueIid) {
+        allIssueNums.add(iss.iid)
+      }
+    }
+    for (const num of allIssueNums) {
+      const issUrl = `${normalizeGitHubHost(this.settings.githubHost)}/${trg.repo}/issues/${num}`
+      this.store.linkIssueToTrack(track.id, {
+        repo: trg.repo,
+        iid: num,
+        title: `Issue #${num}`,
+        url: issUrl,
+        provider: 'github',
+        kind: 'issue',
+      })
+    }
+    syncLocalTrackFile(track, this.store.data.sessions, { preserveState: true })
+    this.store.upsertTrack(track)
+
+    const labels = [
+      this.settings.githubPrLabel || 'superagent',
+      formatTrackLabel(track.id),
+      ...[...allIssueNums].map(formatIssueLabel),
+    ]
+    await this.syncGitHubTrackingLabels(trg.repo, trg.issueIid, labels)
+    for (const num of allIssueNums) {
+      await this.syncGitHubTrackingLabels(trg.repo, num, [formatTrackLabel(track.id)])
+    }
+    this.store.addGitHubFiltered({
+      id: newId('flt'),
+      repo: trg.repo,
+      title: `PR #${trg.issueIid} ${trg.issueTitle}`,
+      reason: `忽略 SuperAgent 自建 PR #${trg.issueIid}（已关联 ${track.id}）`,
+      createdAt: Date.now(),
+    })
+    this.store.addEval({
+      id: newId('ev'),
+      decision: 'attach',
+      rule: 'github-pr-self-linked',
+      reason: `SuperAgent 自建 PR ${trg.repo}#${trg.issueIid} 已自动关联至 ${track.id}`,
+      trackId: track.id,
+      issueRef: `${trg.repo}#${trg.issueIid}`,
+      createdAt: Date.now(),
+    })
+  }
+
   async pollGitHubNow(repoFilter?: string): Promise<{ pulled: number; filtered: number; errors: string[] }> {
     if (this.githubPolling) return { pulled: 0, filtered: 0, errors: [] }
     if (!this.isGitHubConfigured()) return { pulled: 0, filtered: 0, errors: ['GitHub 未启用或未配置地址/认证'] }
@@ -4630,9 +5324,12 @@ export class SuperAgentRuntime {
             {
               watchIssueCreate: this.settings.githubWatchIssueCreate,
               watchIssueComment: this.settings.githubWatchIssueComment,
+              watchPrCreate: this.settings.githubWatchPrCreate,
               requireLabelOrMention: this.settings.githubRequireLabelOrMention,
               globalLabels: this.settings.githubIssueLabels,
+              prLabel: this.settings.githubPrLabel,
               username: this.settings.githubUsername,
+              autoIntakeNewItems: true,
             },
             (k) => this.store.hasSeenNote(k),
           )
@@ -4641,19 +5338,72 @@ export class SuperAgentRuntime {
             this.store.addGitHubFiltered({ id: newId('flt'), repo: f.repo, title: f.title, reason: f.reason, createdAt: Date.now() })
             filteredCount++
           }
+          for (const prTrg of res.linkedPrs) {
+            await this.reconcilePolledSuperAgentPr(prTrg)
+            filteredCount++
+          }
           monitor.lastPollAt = Date.now()
           monitor.cursorIso = res.nextCursorIso
           monitor.status = 'healthy'
           monitor.statusNote = undefined
-          monitor.arrived24h += res.accepted.length
-          monitor.filtered24h += res.filtered.length
+          monitor.filtered24h += res.filtered.length + res.linkedPrs.length
           for (const trg of res.accepted) {
+            if (trg.isPr) {
+              const existingPrTrack = this.store.findTrackByRemoteRef({
+                provider: 'github',
+                repo: trg.repo,
+                prNumber: trg.issueIid,
+                url: trg.issueUrl,
+              })
+              const alreadyOwnedBySa = existingPrTrack && (
+                existingPrTrack.linkedPrs?.some(p =>
+                  p.provider === 'github'
+                  && p.repo.toLowerCase() === trg.repo.toLowerCase()
+                  && p.number === trg.issueIid
+                  && p.managedBySuperAgent,
+                )
+                || this.store.data.sessions.some(s =>
+                  (s.trackId === existingPrTrack.id || existingPrTrack.sessionIds.includes(s.id))
+                  && s.intakePolicy !== 'external_triage'
+                  && s.intakePolicy !== 'self_pr_review'
+                  && s.artifactUrls?.some(u => u.toLowerCase().includes(`/pull/${trg.issueIid}`)),
+                )
+              )
+              if (alreadyOwnedBySa) {
+                await this.reconcilePolledSuperAgentPr(trg)
+                filteredCount++
+                monitor.filtered24h += 1
+                continue
+              }
+            }
+            const intakePolicy: IntakePolicy = trg.authorRole === 'external'
+              ? 'external_triage'
+              : (trg.isPr ? 'self_pr_review' : 'self_fix')
             pulled++
+            monitor.arrived24h += 1
             await this.submitRequest({
-              text: `[GitHub ${trg.repo}#${trg.issueIid}] ${trg.body}`,
+              text: trg.isPr
+                ? `[GitHub ${trg.repo} PR #${trg.issueIid}] ${trg.body}`
+                : `[GitHub ${trg.repo}#${trg.issueIid}] ${trg.body}`,
               targetSpec: `gh:${trg.repo}`,
               issueTitle: trg.issueTitle,
               issuePolicy: 'auto',
+              sourceTrigger: {
+                provider: 'github',
+                kind: trg.kind,
+                repo: trg.repo,
+                number: trg.issueIid,
+                title: trg.issueTitle,
+                url: trg.issueUrl,
+                isPr: trg.isPr,
+                author: trg.author,
+                authorRole: trg.authorRole,
+                ...(trg.linkedIssueNumbers.length > 0 ? { linkedIssueNumbers: trg.linkedIssueNumbers } : {}),
+                ...(trg.trackIdHint ? { trackIdHint: trg.trackIdHint } : {}),
+                ...(trg.ticketKeyHint ? { ticketKeyHint: trg.ticketKeyHint } : {}),
+                ...(trg.headBranch ? { headBranch: trg.headBranch } : {}),
+                intakePolicy,
+              },
             })
           }
         } catch (err) {
@@ -4841,6 +5591,29 @@ export class SuperAgentRuntime {
         const rel = this.artifactRelatedMrCache.get(`${String(iss.repo).toLowerCase()}#${iss.iid}`)
         if (rel?.artifacts.length) lists.push(rel.artifacts)
       }
+      if (t.linkedPrs?.length) {
+        const linkedArts: TaskArtifact[] = []
+        for (const pr of t.linkedPrs) {
+          const host = hostKeyOfHost(pr.url) || (pr.provider === 'github' ? hostKeyOfHost(this.settings.githubHost) || 'github.com' : hostKeyOfHost(this.settings.gitlabHost))
+          if (!host) continue
+          const kind = pr.provider === 'github' ? 'pr' : 'mr'
+          const key = artifactKeyOf({ kind, host, repo: pr.repo, number: pr.number })
+          const cached = this.artifactStatusCache.get(key)
+          linkedArts.push({
+            key,
+            provider: pr.provider,
+            kind,
+            repo: pr.repo,
+            host,
+            number: pr.number,
+            label: kind === 'pr' ? `PR #${pr.number}` : `MR !${pr.number}`,
+            url: pr.url,
+            status: cached?.status ?? 'Unknown',
+            ...(cached?.title || pr.title ? { title: cached?.title || pr.title } : {}),
+          })
+        }
+        if (linkedArts.length > 0) lists.push(linkedArts)
+      }
       const merged = mergeTaskArtifacts(lists)
       if (merged.length > 0) byTrack.set(t.id, merged)
     }
@@ -4897,6 +5670,14 @@ export class SuperAgentRuntime {
       for (const ref of this.sessionArtifactRefs(s)) {
         if (ref.kind !== 'pr' && ref.kind !== 'mr') continue
         if (!refsByKey.has(ref.key)) refsByKey.set(ref.key, ref)
+      }
+    }
+    for (const t of this.store.data.tracks) {
+      for (const pr of t.linkedPrs ?? []) {
+        for (const ref of extractArtifactRefsFromText(pr.url)) {
+          if (ref.kind !== 'pr' && ref.kind !== 'mr') continue
+          if (!refsByKey.has(ref.key)) refsByKey.set(ref.key, ref)
+        }
       }
     }
     const due: ArtifactRef[] = []

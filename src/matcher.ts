@@ -6,7 +6,7 @@
  * rather than truncated raw chat summaries.
  */
 
-import type { ManagedSession } from './types.ts'
+import type { LocalTrackRecord, ManagedSession } from './types.ts'
 
 const EXPLICIT_TICKET_RE = /(?:^|[\s([{#])#?(T-\d+)(?=$|[\s)\]}.,:;!?，。！？：；])/i
 const FOLLOWUP_INTENT_RE = /为什么不继续|为啥.*不动|怎么.*不动|继续|顺便|补充|改一下|再查|重试|进度怎样|卡住了?|progress|status|continue|follow.?up|resume|also\s+/i
@@ -108,6 +108,118 @@ function cjkBigrams(text: string): Set<string> {
   return out
 }
 
+export interface RemoteIssuePrRefs {
+  issueNumbers: number[]
+  prNumbers: number[]
+  repos: string[]
+  urls: string[]
+}
+
+/**
+ * Extract explicit GitHub/GitLab Issue and PR/MR references from free text.
+ * Ignores ticket keys (`T-n`), track IDs (`TRK-n`), and 6-digit hex colors.
+ */
+export function extractRemoteIssuePrRefs(text: string): RemoteIssuePrRefs {
+  const src = String(text ?? '')
+  const issueSet = new Set<number>()
+  const prSet = new Set<number>()
+  const repoSet = new Set<string>()
+  const urlSet = new Set<string>()
+
+  const addNum = (target: Set<number>, raw?: string) => {
+    if (!raw) return
+    const num = Number.parseInt(raw, 10)
+    if (Number.isFinite(num) && num > 0) target.add(num)
+  }
+
+  // 1. URLs: GitHub /pull/N, /issues/N; GitLab /-/merge_requests/N, /-/issues/N
+  const urlRe = /https?:\/\/[^\s<>"'`)\]]+/gi
+  let m: RegExpExecArray | null
+  while ((m = urlRe.exec(src)) !== null) {
+    const rawUrl = m[0].replace(/[.,;:!?。，；：！？]+$/, '')
+    let u: URL
+    try {
+      u = new URL(rawUrl)
+    } catch {
+      continue
+    }
+    const p = u.pathname
+    let pm = /^\/([^/]+\/[^/]+)\/pull\/(\d+)(?:\/|$)/.exec(p)
+    if (pm) {
+      repoSet.add(pm[1])
+      addNum(prSet, pm[2])
+      urlSet.add(`${u.origin}/${pm[1]}/pull/${pm[2]}`)
+      continue
+    }
+    pm = /^\/([^/]+\/[^/]+)\/issues\/(\d+)(?:\/|$)/.exec(p)
+    if (pm) {
+      repoSet.add(pm[1])
+      addNum(issueSet, pm[2])
+      urlSet.add(`${u.origin}/${pm[1]}/issues/${pm[2]}`)
+      continue
+    }
+    pm = /^\/(.+?)\/-\/merge_requests\/(\d+)(?:\/|$)/.exec(p)
+    if (pm) {
+      repoSet.add(pm[1])
+      addNum(prSet, pm[2])
+      urlSet.add(`${u.origin}/${pm[1]}/-/merge_requests/${pm[2]}`)
+      continue
+    }
+    pm = /^\/(.+?)\/-\/issues\/(\d+)(?:\/|$)/.exec(p)
+    if (pm) {
+      repoSet.add(pm[1])
+      addNum(issueSet, pm[2])
+      urlSet.add(`${u.origin}/${pm[1]}/-/issues/${pm[2]}`)
+      continue
+    }
+  }
+
+  // 2. Explicit `PR #N` / `MR !N` / `MR #N` / `PR N`
+  const prRe = /\b(?:PR|pull\s*request)\s*#(\d+)\b|\bMR\s*[!#](\d+)\b/gi
+  while ((m = prRe.exec(src)) !== null) {
+    addNum(prSet, m[1] ?? m[2])
+  }
+
+  // 3. Explicit `owner/repo PR #N` and `owner/repo#N`
+  const repoPrRe = /\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\s+PR\s*#(\d+)\b/gi
+  while ((m = repoPrRe.exec(src)) !== null) {
+    repoSet.add(m[1])
+    addNum(prSet, m[2])
+  }
+  const repoIssueRe = /\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)\b/g
+  while ((m = repoIssueRe.exec(src)) !== null) {
+    repoSet.add(m[1])
+    addNum(issueSet, m[2])
+  }
+
+  // 4. Explicit issue keywords: `closes #N`, `fixes #N`, `resolves #N`, `refs #N`, `issue #N`, `related to #N`
+  const kwIssueRe = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|related\s+to|issue)\s*:?\s*#(\d+)\b/gi
+  while ((m = kwIssueRe.exec(src)) !== null) {
+    addNum(issueSet, m[1])
+  }
+
+  // 5. Bare `#N` (skip those already captured as PRs, skip hex color contexts and T-n/TRK-n)
+  const bareRe = /(?:^|[\s([{#,:;，。：；])#(\d+)(?=$|[\s)\]}.,:;!?，。！？：；])/g
+  while ((m = bareRe.exec(src)) !== null) {
+    const startIdx = m.index
+    const prefix = src.slice(Math.max(0, startIdx - 12), startIdx + 2).toLowerCase()
+    if (/color\s*:?\s*$/.test(prefix) || /background\s*:?\s*$/.test(prefix)) continue
+    const num = Number.parseInt(m[1], 10)
+    if (!Number.isFinite(num) || num <= 0) continue
+    if (m[1].length === 6 && /#[0-9]{6}\b/.test(m[0]) && /(?:color|bg|fill|stroke|hex)/i.test(src.slice(Math.max(0, startIdx - 20), startIdx))) {
+      continue
+    }
+    if (!prSet.has(num)) issueSet.add(num)
+  }
+
+  return {
+    issueNumbers: [...issueSet],
+    prNumbers: [...prSet],
+    repos: [...repoSet],
+    urls: [...urlSet],
+  }
+}
+
 export interface RankedSessionCandidate {
   session: ManagedSession
   score: number
@@ -119,11 +231,25 @@ export function rankSessionCandidates(
   text: string,
   sessions: readonly ManagedSession[],
   now = Date.now(),
+  tracks?: readonly LocalTrackRecord[],
 ): RankedSessionCandidate[] {
   const trimmed = text.trim()
   if (!trimmed || sessions.length === 0) return []
 
   const explicitKey = extractExplicitTicketKey(trimmed)
+  const trackIdMatch = /#?(TRK-\d+)\b/i.exec(trimmed)
+  const explicitTrackId = trackIdMatch ? trackIdMatch[1].toUpperCase() : undefined
+  const remoteRefs = extractRemoteIssuePrRefs(trimmed)
+  const prNumSet = new Set(remoteRefs.prNumbers)
+  const issueNumSet = new Set(remoteRefs.issueNumbers)
+  const trackById = new Map<string, LocalTrackRecord>()
+  const trackBySessionId = new Map<string, LocalTrackRecord>()
+  if (tracks) {
+    for (const tr of tracks) {
+      trackById.set(tr.id, tr)
+      for (const sid of tr.sessionIds ?? []) trackBySessionId.set(sid, tr)
+    }
+  }
   const lowerText = trimmed.toLowerCase()
   const reqEntities = extractEntities(trimmed)
   const reqBigrams = cjkBigrams(trimmed)
@@ -137,6 +263,51 @@ export function rankSessionCandidates(
     if (explicitKey && s.ticketKey.toUpperCase() === explicitKey) {
       ranked.push({ session: s, score: 100, reasons: ['explicit_ticket'] })
       continue
+    }
+
+    const tr = (s.trackId ? trackById.get(s.trackId) : undefined) ?? trackBySessionId.get(s.id)
+    if (explicitTrackId && s.trackId?.toUpperCase() === explicitTrackId) {
+      score += 90
+      reasons.push(`track:${explicitTrackId}`)
+    } else if (explicitTrackId && tr?.id.toUpperCase() === explicitTrackId) {
+      score += 90
+      reasons.push(`track:${explicitTrackId}`)
+    }
+
+    if (prNumSet.size > 0) {
+      let matchedPr: number | undefined
+      for (const pr of tr?.linkedPrs ?? []) {
+        if (prNumSet.has(pr.number)) { matchedPr = pr.number; break }
+      }
+      if (!matchedPr && s.artifactUrls?.length) {
+        for (const u of s.artifactUrls) {
+          const pm = /\/(?:pull|merge_requests)\/(\d+)(?:\/|$)/.exec(u)
+          if (pm) {
+            const n = Number.parseInt(pm[1], 10)
+            if (prNumSet.has(n)) { matchedPr = n; break }
+          }
+        }
+      }
+      if (matchedPr) {
+        score += 80
+        reasons.push(`pr:#${matchedPr}`)
+      }
+    }
+
+    if (issueNumSet.size > 0) {
+      let matchedIssue: number | undefined
+      if (s.issue && s.issue.kind !== 'pr' && issueNumSet.has(s.issue.iid)) {
+        matchedIssue = s.issue.iid
+      }
+      if (!matchedIssue && tr) {
+        for (const iss of tr.issues ?? []) {
+          if (iss.kind !== 'pr' && issueNumSet.has(iss.iid)) { matchedIssue = iss.iid; break }
+        }
+      }
+      if (matchedIssue) {
+        score += 75
+        reasons.push(`issue:#${matchedIssue}`)
+      }
     }
 
     const sessEntities = (s.entities ?? []).map(e => e.toLowerCase())

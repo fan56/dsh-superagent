@@ -81,6 +81,9 @@ export type DecisionSite =
 
 export type GitLabAuthMode = 'token' | 'glab'
 export type SourceProvider = 'github' | 'gitlab'
+export type GitHubAuthorRole = 'self' | 'external'
+export type GitHubTriggerKind = 'issue_created' | 'issue_comment' | 'pr_created' | 'pr_comment'
+export type IntakePolicy = 'external_triage' | 'self_fix' | 'self_pr_review'
 export type IssuePolicy = 'auto' | 'force_new' | 'issue_only'
 export type ExecutionTargetMode = 'worktree' | 'new-project' | 'scratch' | 'local'
 export type NotifyScope = 'attention_only' | 'with_done' | 'mute'
@@ -139,6 +142,37 @@ export interface GitLabIssueLink {
   title: string
   url: string
   provider?: SourceProvider
+  kind?: 'issue' | 'pr'
+  author?: string
+  authorRole?: GitHubAuthorRole
+}
+
+export interface LinkedPrRecord {
+  provider: SourceProvider
+  repo: string
+  number: number
+  url: string
+  title?: string
+  author?: string
+  authorRole?: GitHubAuthorRole
+  managedBySuperAgent?: boolean
+}
+
+export interface SourceTriggerMeta {
+  provider: SourceProvider
+  kind: GitHubTriggerKind
+  repo: string
+  number: number
+  title: string
+  url: string
+  isPr: boolean
+  author: string
+  authorRole: GitHubAuthorRole
+  linkedIssueNumbers?: number[]
+  trackIdHint?: string
+  ticketKeyHint?: string
+  headBranch?: string
+  intakePolicy: IntakePolicy
 }
 
 export interface GitLabDeliverableMr {
@@ -224,6 +258,8 @@ export interface LocalTrackRecord {
   sessionIds: string[]
   primarySessionId?: string
   issues: GitLabIssueLink[]
+  linkedPrs?: LinkedPrRecord[]
+  intakePolicy?: IntakePolicy
   followUps?: Array<{ id: string; text: string; createdAt: number }>
   pendingFollowUpReport?: boolean
   state: 'active' | 'done' | 'failed'
@@ -412,6 +448,7 @@ export interface UserRequestCard {
   projectSlug?: string
   issueTitle?: string
   issueLabels?: string[]
+  sourceTrigger?: SourceTriggerMeta
   repoClarifyCandidates?: string[]
   trackId?: string
   issueRefs?: string[]
@@ -450,6 +487,7 @@ export interface ManagedSession {
   targetMode?: ExecutionTargetMode
   trackId?: string
   issue?: GitLabIssueLink
+  intakePolicy?: IntakePolicy
   deliverables?: { mrs: GitLabDeliverableMr[]; commitCount: number }
   /** Persisted raw PR/MR/Release URLs extracted from assistant/tool events (max 30). */
   artifactUrls?: string[]
@@ -629,8 +667,10 @@ export interface SuperAgentSettings {
   githubPollIntervalSec: number
   githubWatchIssueCreate: boolean
   githubWatchIssueComment: boolean
+  githubWatchPrCreate: boolean
   githubRequireLabelOrMention: boolean
   githubIssueLabels: string
+  githubPrLabel: string
   newProjectRoot: string
   scratchRoot: string
   tracksDir: string

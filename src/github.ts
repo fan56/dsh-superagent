@@ -14,8 +14,8 @@ import http from 'node:http'
 import https from 'node:https'
 import path from 'node:path'
 import { BOT_MARKER } from './gitlab.ts'
-import type { GitLabPolledFiltered, GitLabPolledTrigger } from './gitlab.ts'
-import type { GitHubRepoMonitor } from './types.ts'
+import type { GitLabPolledFiltered } from './gitlab.ts'
+import type { GitHubAuthorRole, GitHubRepoMonitor, GitHubTriggerKind } from './types.ts'
 
 const TOKEN_FILE_NAME = 'github-token.secret'
 
@@ -291,11 +291,191 @@ export function mapGitHubPrStatus(pr: { state?: string; merged_at?: string | nul
   return 'Open'
 }
 
+export interface GitHubPolledTrigger {
+  kind: GitHubTriggerKind
+  repo: string
+  issueIid: number
+  issueTitle: string
+  issueUrl: string
+  noteId?: number
+  author: string
+  authorRole: GitHubAuthorRole
+  isPr: boolean
+  labels: string[]
+  headBranch?: string
+  linkedIssueNumbers: number[]
+  trackIdHint?: string
+  ticketKeyHint?: string
+  isSuperAgentManaged?: boolean
+  body: string
+  createdAt: string
+}
+
+export function formatTrackLabel(trackId: string): string {
+  return `track:${String(trackId ?? '').trim().toUpperCase()}`
+}
+
+export function formatIssueLabel(issueNumber: number): string {
+  return `issue:#${Math.floor(Number(issueNumber))}`
+}
+
+export function parseTrackIdFromLabels(labels: readonly string[]): string | undefined {
+  for (const raw of labels ?? []) {
+    const m = /^track:(TRK-\d+)$/i.exec(String(raw ?? '').trim())
+    if (m) return m[1].toUpperCase()
+  }
+  return undefined
+}
+
+export function parseLinkedIssuesFromLabels(labels: readonly string[]): number[] {
+  const out: number[] = []
+  const seen = new Set<number>()
+  for (const raw of labels ?? []) {
+    const m = /^issue:#?(\d+)$/i.exec(String(raw ?? '').trim())
+    if (!m) continue
+    const num = Number.parseInt(m[1], 10)
+    if (Number.isFinite(num) && num > 0 && !seen.has(num)) {
+      seen.add(num)
+      out.push(num)
+    }
+  }
+  return out
+}
+
+export function parseLinkedIssuesFromText(text: string): number[] {
+  const src = String(text ?? '')
+  if (!src) return []
+  const out: number[] = []
+  const seen = new Set<number>()
+  const push = (raw: string | undefined) => {
+    if (!raw) return
+    const num = Number.parseInt(raw, 10)
+    if (Number.isFinite(num) && num > 0 && !seen.has(num)) {
+      seen.add(num)
+      out.push(num)
+    }
+  }
+  const keywordRe = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|related\s+to|issue)\s*:?\s*#(\d+)\b/gi
+  let m: RegExpExecArray | null
+  while ((m = keywordRe.exec(src)) !== null) push(m[1])
+  const urlRe = /\/issues\/(\d+)\b/gi
+  while ((m = urlRe.exec(src)) !== null) push(m[1])
+  const repoRefRe = /\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#(\d+)\b/g
+  while ((m = repoRefRe.exec(src)) !== null) push(m[1])
+  return out
+}
+
+export function parseTrackIdFromText(text: string): string | undefined {
+  const m = /\b(TRK-\d+)\b/i.exec(String(text ?? ''))
+  return m ? m[1].toUpperCase() : undefined
+}
+
+export function parseTicketKeyFromText(text: string): string | undefined {
+  const src = String(text ?? '')
+  const branchMatch = /^sa\/(t-\d+)-/i.exec(src.trim())
+  if (branchMatch) return branchMatch[1].toUpperCase()
+  const m = /\b(T-\d+)\b/i.exec(src)
+  return m ? m[1].toUpperCase() : undefined
+}
+
+export function isSuperAgentManagedPr(input: {
+  body?: string | null
+  labels?: readonly string[]
+  headBranch?: string
+  prLabel?: string
+}): boolean {
+  const body = String(input.body ?? '')
+  if (
+    body.includes(BOT_MARKER)
+    || /\bSuperAgent-Track\s*:/i.test(body)
+    || /\bLocal\s+Track\s*:/i.test(body)
+  ) {
+    return true
+  }
+  const prLabelLower = String(input.prLabel ?? 'superagent').trim().toLowerCase() || 'superagent'
+  for (const raw of input.labels ?? []) {
+    const lower = String(raw ?? '').trim().toLowerCase()
+    if (!lower) continue
+    if (lower === prLabelLower || /^track:trk-\d+$/.test(lower)) return true
+  }
+  if (input.headBranch && /^sa\/t-\d+-/i.test(input.headBranch.trim())) {
+    return true
+  }
+  return false
+}
+
+export async function ensureGitHubLabel(
+  opts: GitHubClientOptions,
+  repo: string,
+  name: string,
+  color?: string,
+  description?: string,
+): Promise<boolean> {
+  const cleanName = String(name ?? '').trim().slice(0, 50)
+  if (!cleanName) return false
+  const lower = cleanName.toLowerCase()
+  const defaultColor = lower.startsWith('track:')
+    ? '1D76DB'
+    : (lower.startsWith('issue:#') || lower.startsWith('issue:'))
+      ? '5319E7'
+      : '0E8A16'
+  try {
+    await githubApiRequest(
+      opts,
+      'POST',
+      `/repos/${repo}/labels`,
+      {
+        name: cleanName,
+        color: (color ?? defaultColor).replace(/^#/, ''),
+        ...(description ? { description: description.slice(0, 100) } : {}),
+      },
+    )
+    return true
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/\b422\b/.test(msg) || /already_exists/i.test(msg)) return true
+    return false
+  }
+}
+
+export async function addGitHubIssueLabels(
+  opts: GitHubClientOptions,
+  repo: string,
+  issueOrPrNumber: number,
+  labels: readonly string[],
+): Promise<boolean> {
+  const deduped: string[] = []
+  const seen = new Set<string>()
+  for (const raw of labels ?? []) {
+    const clean = String(raw ?? '').trim().slice(0, 50)
+    if (!clean) continue
+    const key = clean.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    deduped.push(clean)
+  }
+  if (deduped.length === 0) return false
+  for (const lbl of deduped) {
+    await ensureGitHubLabel(opts, repo, lbl)
+  }
+  await githubApiRequest(
+    opts,
+    'POST',
+    `/repos/${repo}/issues/${issueOrPrNumber}/labels`,
+    { labels: deduped },
+  )
+  return true
+}
+
 export interface GitHubPullSummary {
   number: number
   title: string
   status: 'Merged' | 'Closed' | 'Draft' | 'Open'
   url: string
+  headBranch?: string
+  body?: string
+  labels?: string[]
+  author?: string
 }
 
 /** Fetch one PR's live state for task artifact tags (uses the existing REST helper). */
@@ -304,16 +484,40 @@ export async function fetchGitHubPull(
   repo: string,
   number: number,
 ): Promise<GitHubPullSummary> {
-  const raw = await githubApiRequest<{ number?: number; title?: string; html_url?: string; state?: string; merged_at?: string | null; draft?: boolean }>(
+  const raw = await githubApiRequest<{
+    number?: number
+    title?: string
+    html_url?: string
+    state?: string
+    merged_at?: string | null
+    draft?: boolean
+    body?: string | null
+    head?: { ref?: string }
+    labels?: Array<string | { name?: string }>
+    user?: { login?: string; type?: string }
+  }>(
     opts,
     'GET',
     `/repos/${repo}/pulls/${number}`,
   )
+  const headBranch = typeof raw?.head?.ref === 'string' && raw.head.ref.trim() ? raw.head.ref.trim() : undefined
+  const body = typeof raw?.body === 'string' ? raw.body : undefined
+  const labels = Array.isArray(raw?.labels)
+    ? raw.labels
+      .map(l => (typeof l === 'string' ? l : (l && typeof l.name === 'string' ? l.name : '')))
+      .map(s => s.trim())
+      .filter(Boolean)
+    : undefined
+  const author = typeof raw?.user?.login === 'string' && raw.user.login.trim() ? raw.user.login.trim() : undefined
   return {
     number: Number(raw?.number ?? number),
     title: raw?.title ?? '',
     status: mapGitHubPrStatus(raw ?? {}),
     url: raw?.html_url ?? `${normalizeGitHubHost(opts.host)}/${repo}/pull/${number}`,
+    ...(headBranch ? { headBranch } : {}),
+    ...(body !== undefined ? { body } : {}),
+    ...(labels ? { labels } : {}),
+    ...(author ? { author } : {}),
   }
 }
 
@@ -345,12 +549,30 @@ function isBotUser(user?: { login?: string; type?: string }): boolean {
   return String(user.login ?? '').toLowerCase().endsWith('[bot]')
 }
 
-function issueLabelNames(labels: RawGitHubIssue['labels']): string[] {
+function issueLabelNamesRaw(labels: RawGitHubIssue['labels']): string[] {
   if (!Array.isArray(labels)) return []
   const out: string[] = []
   for (const l of labels) {
-    if (typeof l === 'string') out.push(l.toLowerCase())
-    else if (l && typeof l.name === 'string') out.push(l.name.toLowerCase())
+    if (typeof l === 'string') {
+      if (l.trim()) out.push(l.trim())
+    } else if (l && typeof l.name === 'string' && l.name.trim()) {
+      out.push(l.name.trim())
+    }
+  }
+  return out
+}
+
+function issueLabelNames(labels: RawGitHubIssue['labels']): string[] {
+  return issueLabelNamesRaw(labels).map(l => l.toLowerCase())
+}
+
+function mergeLinkedIssueNumbers(a: readonly number[], b: readonly number[], excludeNumber: number): number[] {
+  const out: number[] = []
+  const seen = new Set<number>()
+  for (const n of [...a, ...b]) {
+    if (!Number.isFinite(n) || n <= 0 || n === excludeNumber || seen.has(n)) continue
+    seen.add(n)
+    out.push(n)
   }
   return out
 }
@@ -361,13 +583,17 @@ export async function pollGitHubRepo(
   rules: {
     watchIssueCreate: boolean
     watchIssueComment: boolean
+    watchPrCreate?: boolean
     requireLabelOrMention: boolean
     globalLabels: string
+    prLabel?: string
     username?: string
+    autoIntakeNewItems?: boolean
   },
   hasSeenNote: (key: string) => boolean,
 ): Promise<{
-  accepted: GitLabPolledTrigger[]
+  accepted: GitHubPolledTrigger[]
+  linkedPrs: GitHubPolledTrigger[]
   filtered: GitLabPolledFiltered[]
   seenKeysToMark: string[]
   nextCursorIso: string
@@ -382,33 +608,106 @@ export async function pollGitHubRepo(
     .split(',')
     .map(l => l.trim().toLowerCase())
     .filter(Boolean)
-  const mentionToken = rules.username ? `@${rules.username.toLowerCase()}` : ''
-  const accepted: GitLabPolledTrigger[] = []
+  const ownerLower = String(rules.username ?? '').trim().replace(/^@/, '').toLowerCase()
+  const mentionToken = ownerLower ? `@${ownerLower}` : ''
+  const watchPrCreate = rules.watchPrCreate !== false
+  const autoIntakeNewItems = rules.autoIntakeNewItems !== false
+  const prLabel = String(rules.prLabel ?? 'superagent').trim() || 'superagent'
+  const accepted: GitHubPolledTrigger[] = []
+  const linkedPrs: GitHubPolledTrigger[] = []
   const filtered: GitLabPolledFiltered[] = []
   const seenKeysToMark: string[] = []
   const nextCursorIso = new Date().toISOString()
 
   if (!Array.isArray(issues)) {
-    return { accepted, filtered, seenKeysToMark, nextCursorIso }
+    return { accepted, linkedPrs, filtered, seenKeysToMark, nextCursorIso }
   }
 
   for (const iss of issues) {
-    // The /issues endpoint also lists pull requests; only real issues are polled.
-    if (iss.pull_request) continue
-    const issueKey = `gh:${monitor.repo}#${iss.number}:issue`
-    const issueUrl = iss.html_url ?? `${normalizeGitHubHost(opts.host)}/${monitor.repo}/issues/${iss.number}`
-    const issueLabels = issueLabelNames(iss.labels)
+    const isPr = Boolean(iss.pull_request)
+    if (isPr && !watchPrCreate) continue
+    const itemKey = `gh:${monitor.repo}#${iss.number}:${isPr ? 'pr' : 'issue'}`
+    const issueUrl = iss.html_url ?? `${normalizeGitHubHost(opts.host)}/${monitor.repo}/${isPr ? 'pull' : 'issues'}/${iss.number}`
+    const rawLabels = issueLabelNamesRaw(iss.labels)
+    const issueLabels = rawLabels.map(l => l.toLowerCase())
     const hasLabel = effectiveLabels.length > 0 && effectiveLabels.some(l => issueLabels.includes(l))
     const desc = String(iss.body ?? '')
     const hasMentionInDesc = Boolean(mentionToken && desc.toLowerCase().includes(mentionToken))
-    const isBotIssue = desc.includes(BOT_MARKER) || isBotUser(iss.user) || isBotUser(iss.author)
+    const isBotAuthor = isBotUser(iss.user) || isBotUser(iss.author)
+    const isBotIssue = desc.includes(BOT_MARKER) || isBotAuthor
     const author = iss.user?.login ?? iss.author?.login ?? 'unknown'
+    const authorRole: GitHubAuthorRole = (ownerLower && author.toLowerCase() === ownerLower) ? 'self' : 'external'
+    const baseTrackIdHint = parseTrackIdFromLabels(rawLabels) ?? parseTrackIdFromText(`${iss.title}\n${desc}`)
+    const baseLinkedIssues = mergeLinkedIssueNumbers(
+      parseLinkedIssuesFromLabels(rawLabels),
+      parseLinkedIssuesFromText(`${iss.title}\n${desc}`),
+      iss.number,
+    )
 
-    if (rules.watchIssueCreate && !hasSeenNote(issueKey)) {
-      seenKeysToMark.push(issueKey)
+    if (isPr && watchPrCreate && !hasSeenNote(itemKey)) {
+      seenKeysToMark.push(itemKey)
+      let headBranch: string | undefined
+      try {
+        const prSummary = await fetchGitHubPull(opts, monitor.repo, iss.number)
+        headBranch = prSummary.headBranch
+      } catch {
+        // Non-fatal: fall back to body/label signals.
+      }
+      const ticketKeyHint = parseTicketKeyFromText(headBranch ?? '') ?? parseTicketKeyFromText(`${iss.title}\n${desc}`)
+      const managed = isSuperAgentManagedPr({
+        body: desc,
+        labels: rawLabels,
+        headBranch,
+        prLabel,
+      })
+      if (managed) {
+        linkedPrs.push({
+          kind: 'pr_created',
+          repo: monitor.repo,
+          issueIid: iss.number,
+          issueTitle: iss.title,
+          issueUrl,
+          author,
+          authorRole,
+          isPr: true,
+          labels: rawLabels,
+          ...(headBranch ? { headBranch } : {}),
+          linkedIssueNumbers: baseLinkedIssues,
+          ...(baseTrackIdHint ? { trackIdHint: baseTrackIdHint } : {}),
+          ...(ticketKeyHint ? { ticketKeyHint } : {}),
+          isSuperAgentManaged: true,
+          body: `${iss.title}\n\n${desc}`.trim(),
+          createdAt: iss.created_at ?? nextCursorIso,
+        })
+      } else if (isBotAuthor) {
+        filtered.push({ repo: monitor.repo, title: `PR #${iss.number} ${iss.title}`, reason: '忽略机器人创建' })
+      } else if (!autoIntakeNewItems && rules.requireLabelOrMention && !hasLabel && !hasMentionInDesc) {
+        filtered.push({ repo: monitor.repo, title: `PR #${iss.number} ${iss.title}`, reason: '未命中 label 或 @提及' })
+      } else {
+        accepted.push({
+          kind: 'pr_created',
+          repo: monitor.repo,
+          issueIid: iss.number,
+          issueTitle: iss.title,
+          issueUrl,
+          author,
+          authorRole,
+          isPr: true,
+          labels: rawLabels,
+          ...(headBranch ? { headBranch } : {}),
+          linkedIssueNumbers: baseLinkedIssues,
+          ...(baseTrackIdHint ? { trackIdHint: baseTrackIdHint } : {}),
+          ...(ticketKeyHint ? { ticketKeyHint } : {}),
+          isSuperAgentManaged: false,
+          body: `${iss.title}\n\n${desc}`.trim(),
+          createdAt: iss.created_at ?? nextCursorIso,
+        })
+      }
+    } else if (!isPr && rules.watchIssueCreate && !hasSeenNote(itemKey)) {
+      seenKeysToMark.push(itemKey)
       if (isBotIssue) {
         filtered.push({ repo: monitor.repo, title: `Issue #${iss.number} ${iss.title}`, reason: '忽略 SuperAgent/机器人创建' })
-      } else if (rules.requireLabelOrMention && !hasLabel && !hasMentionInDesc) {
+      } else if (!autoIntakeNewItems && rules.requireLabelOrMention && !hasLabel && !hasMentionInDesc) {
         filtered.push({ repo: monitor.repo, title: `Issue #${iss.number} ${iss.title}`, reason: '未命中 label 或 @提及' })
       } else {
         accepted.push({
@@ -418,6 +717,11 @@ export async function pollGitHubRepo(
           issueTitle: iss.title,
           issueUrl,
           author,
+          authorRole,
+          isPr: false,
+          labels: rawLabels,
+          linkedIssueNumbers: baseLinkedIssues,
+          ...(baseTrackIdHint ? { trackIdHint: baseTrackIdHint } : {}),
           body: `${iss.title}\n\n${desc}`.trim(),
           createdAt: iss.created_at ?? nextCursorIso,
         })
@@ -441,23 +745,33 @@ export async function pollGitHubRepo(
         if (hasSeenNote(noteKey)) continue
         seenKeysToMark.push(noteKey)
         const body = String(comment.body ?? '')
+        const kindLabel = isPr ? 'PR' : 'Issue'
         if (body.includes(BOT_MARKER) || isBotUser(comment.user)) {
-          filtered.push({ repo: monitor.repo, title: `Issue #${iss.number} 评论 #${comment.id}`, reason: '忽略自身回声/机器人评论' })
+          filtered.push({ repo: monitor.repo, title: `${kindLabel} #${iss.number} 评论 #${comment.id}`, reason: '忽略自身回声/机器人评论' })
           continue
         }
         const mentioned = Boolean(mentionToken && body.toLowerCase().includes(mentionToken))
         if (rules.requireLabelOrMention && !hasLabel && !mentioned) {
-          filtered.push({ repo: monitor.repo, title: `Issue #${iss.number} 评论 #${comment.id}`, reason: '未命中 label 或 @提及' })
+          filtered.push({ repo: monitor.repo, title: `${kindLabel} #${iss.number} 评论 #${comment.id}`, reason: '未命中 label 或 @提及' })
           continue
         }
+        const commentAuthor = comment.user?.login ?? 'unknown'
+        const commentAuthorRole: GitHubAuthorRole = (ownerLower && commentAuthor.toLowerCase() === ownerLower) ? 'self' : 'external'
+        const commentTrackHint = parseTrackIdFromText(body) ?? baseTrackIdHint
+        const commentLinkedIssues = mergeLinkedIssueNumbers(baseLinkedIssues, parseLinkedIssuesFromText(body), iss.number)
         accepted.push({
-          kind: 'issue_comment',
+          kind: isPr ? 'pr_comment' : 'issue_comment',
           repo: monitor.repo,
           issueIid: iss.number,
           issueTitle: iss.title,
           issueUrl,
           noteId: comment.id,
-          author: comment.user?.login ?? 'unknown',
+          author: commentAuthor,
+          authorRole: commentAuthorRole,
+          isPr,
+          labels: rawLabels,
+          linkedIssueNumbers: commentLinkedIssues,
+          ...(commentTrackHint ? { trackIdHint: commentTrackHint } : {}),
           body,
           createdAt: comment.created_at ?? nextCursorIso,
         })
@@ -465,5 +779,5 @@ export async function pollGitHubRepo(
     }
   }
 
-  return { accepted, filtered, seenKeysToMark, nextCursorIso }
+  return { accepted, linkedPrs, filtered, seenKeysToMark, nextCursorIso }
 }

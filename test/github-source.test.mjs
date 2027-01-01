@@ -223,17 +223,23 @@ test('github REST client (mock server): connection, search, issue create/comment
       { watchIssueCreate: true, watchIssueComment: true, requireLabelOrMention: true, globalLabels: 'superagent', username: 'octocat' },
       (k) => seen.has(k),
     )
-    // PR #10 skipped; #7 accepted (+1 human comment); #8 no label + #9 bot + bot comment filtered (3).
-    assert.equal(first.accepted.length, 2)
+    // #7 (labeled issue) + #8 (unlabeled human issue, auto-ingested) + #7 comment 1.
+    // PR #10 carries `superagent` label -> classified as SuperAgent-managed PR in linkedPrs (not accepted).
+    // Filtered: #9 (bot issue) + #7 comment 2 (bot comment).
+    assert.equal(first.accepted.length, 3)
+    assert.equal(first.linkedPrs.length, 1)
+    assert.equal(first.linkedPrs[0].issueIid, 10)
     assert.equal(first.accepted[0].kind, 'issue_created')
     assert.equal(first.accepted[0].issueIid, 7)
     assert.equal(first.accepted[1].kind, 'issue_comment')
     assert.equal(first.accepted[1].noteId, 1)
-    assert.equal(first.filtered.length, 3)
-    assert.equal(first.accepted.some(t => t.issueIid === 10), false)
+    assert.equal(first.accepted[2].kind, 'issue_created')
+    assert.equal(first.accepted[2].issueIid, 8)
+    assert.equal(first.filtered.length, 2)
     assert.ok(mock.urls.some(u => u.includes('/api/v3/repos/fan56/dsh-superagent/issues?') && u.includes('since=')))
     assert.ok(first.seenKeysToMark.includes('gh:fan56/dsh-superagent#7:issue'))
     assert.ok(first.seenKeysToMark.includes('gh:fan56/dsh-superagent#7:note-1'))
+    assert.ok(first.seenKeysToMark.includes('gh:fan56/dsh-superagent#10:pr'))
     for (const k of first.seenKeysToMark) seen.add(k)
 
     const second = await pollGitHubRepo(
@@ -324,13 +330,14 @@ test('runtime GitHub settings/token/repo/config persist across restart, leave Gi
     assert.equal(JSON.stringify(tested.snapshot).includes('test-token'), false)
 
     const poll1 = await dispatchRpc(runtime, 'github/poll', { repo: 'fan56/dsh-superagent' })
-    assert.equal(poll1.result.pulled, 2)
+    assert.equal(poll1.result.pulled, 3)
     assert.equal(poll1.result.errors.length, 0)
     const repoAfter = poll1.snapshot.githubRepos.find(r => r.repo === 'fan56/dsh-superagent')
     assert.equal(repoAfter.status, 'healthy')
-    assert.equal(repoAfter.arrived24h, 2)
+    assert.equal(repoAfter.arrived24h, 3)
     assert.equal(poll1.snapshot.githubFiltered.length, 3)
     assert.ok(poll1.snapshot.requests.some(r => String(r.text).startsWith('[GitHub fan56/dsh-superagent#7]')))
+    assert.ok(poll1.snapshot.githubFiltered.some(f => String(f.title).includes('PR #10')))
     const poll2 = await dispatchRpc(runtime, 'github/poll', { repo: 'fan56/dsh-superagent' })
     assert.equal(poll2.result.pulled, 0)
 

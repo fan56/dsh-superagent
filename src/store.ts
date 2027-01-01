@@ -15,7 +15,9 @@ import type {
   EvalRecord,
   GitHubRepoMonitor,
   GitLabFilteredItem,
+  GitLabIssueLink,
   GitLabRepoMonitor,
+  LinkedPrRecord,
   LocalTrackRecord,
   ManagedSession,
   QuestionCategory,
@@ -25,6 +27,7 @@ import type {
   QueuedQuestion,
   RequestState,
   RouterInboxItem,
+  SourceProvider,
   SuperAgentStateData,
   TrackedWorktreeRecord,
   UserRequestCard,
@@ -476,6 +479,183 @@ export class SuperAgentStore {
 
   getTrack(trackId: string): LocalTrackRecord | undefined {
     return this.data.tracks.find(t => t.id === trackId)
+  }
+
+  findTrackByRemoteRef(params: {
+    provider?: SourceProvider
+    repo?: string
+    issueNumbers?: readonly number[]
+    prNumber?: number
+    trackId?: string
+    ticketKey?: string
+    url?: string
+  }): LocalTrackRecord | undefined {
+    const repoLower = params.repo ? params.repo.trim().toLowerCase() : ''
+    const urlNorm = params.url ? params.url.trim().replace(/\/+$/, '').toLowerCase() : ''
+    const matchesRepo = (candidateRepo?: string): boolean => {
+      if (!repoLower) return true
+      if (!candidateRepo) return false
+      return candidateRepo.trim().toLowerCase() === repoLower
+    }
+
+    // 1. Exact trackId (TRK-n)
+    if (params.trackId) {
+      const tr = this.data.tracks.find(t => t.id.toUpperCase() === params.trackId!.trim().toUpperCase())
+      if (tr) return tr
+    }
+
+    // 2. Exact ticketKey (T-n) -> session.trackId
+    if (params.ticketKey) {
+      const sess = this.getSessionByTicketKey(params.ticketKey)
+      if (sess?.trackId) {
+        const tr = this.getTrack(sess.trackId)
+        if (tr) return tr
+      }
+      if (sess) {
+        const tr = this.data.tracks.find(t => t.sessionIds.includes(sess.id))
+        if (tr) return tr
+      }
+    }
+
+    // 3. Exact PR match across linkedPrs, issues(kind==='pr'), url, and session.artifactUrls
+    if ((params.prNumber && params.prNumber > 0) || urlNorm) {
+      const prNum = params.prNumber && params.prNumber > 0 ? params.prNumber : undefined
+      const prPathSuffix = prNum ? `/pull/${prNum}` : ''
+      const mrPathSuffix = prNum ? `/-/merge_requests/${prNum}` : ''
+      const urlMatchesPr = (rawUrl?: string): boolean => {
+        if (!rawUrl) return false
+        const norm = rawUrl.trim().replace(/\/+$/, '').toLowerCase()
+        if (urlNorm && norm === urlNorm) return true
+        if (!prNum) return false
+        const hasPath = norm.endsWith(prPathSuffix) || norm.includes(`${prPathSuffix}/`)
+          || norm.endsWith(mrPathSuffix) || norm.includes(`${mrPathSuffix}/`)
+        if (!hasPath) return false
+        if (!repoLower) return true
+        return norm.includes(`/${repoLower}${prPathSuffix}`) || norm.includes(`/${repoLower}${mrPathSuffix}`)
+      }
+      for (const tr of this.data.tracks) {
+        if (params.provider && tr.linkedPrs?.some(p =>
+          p.provider === params.provider
+          && matchesRepo(p.repo)
+          && ((prNum && p.number === prNum) || (urlNorm && p.url.trim().replace(/\/+$/, '').toLowerCase() === urlNorm))
+        )) return tr
+        if (!params.provider && tr.linkedPrs?.some(p =>
+          matchesRepo(p.repo)
+          && ((prNum && p.number === prNum) || (urlNorm && p.url.trim().replace(/\/+$/, '').toLowerCase() === urlNorm))
+        )) return tr
+        if (tr.issues.some(iss =>
+          iss.kind === 'pr'
+          && matchesRepo(iss.repo)
+          && ((prNum && iss.iid === prNum) || (urlNorm && iss.url.trim().replace(/\/+$/, '').toLowerCase() === urlNorm))
+        )) return tr
+        if (urlNorm && tr.issues.some(iss => iss.url.trim().replace(/\/+$/, '').toLowerCase() === urlNorm)) {
+          return tr
+        }
+      }
+      for (const sess of this.data.sessions) {
+        if (!sess.artifactUrls?.length) continue
+        if (sess.artifactUrls.some(u => urlMatchesPr(u))) {
+          const tr = sess.trackId
+            ? this.getTrack(sess.trackId)
+            : this.data.tracks.find(t => t.sessionIds.includes(sess.id))
+          if (tr) return tr
+        }
+      }
+    }
+
+    // 4. Exact Issue match across track.issues, session.issue, and legacy requirement prefix
+    const issueNums = (params.issueNumbers ?? []).filter(n => Number.isFinite(n) && n > 0)
+    if (issueNums.length > 0) {
+      const numSet = new Set(issueNums)
+      for (const tr of this.data.tracks) {
+        if (tr.issues.some(iss =>
+          iss.kind !== 'pr'
+          && (!params.provider || !iss.provider || iss.provider === params.provider)
+          && matchesRepo(iss.repo)
+          && numSet.has(iss.iid)
+        )) return tr
+      }
+      for (const sess of this.data.sessions) {
+        const iss = sess.issue
+        if (!iss || iss.kind === 'pr') continue
+        if (params.provider && iss.provider && iss.provider !== params.provider) continue
+        if (!matchesRepo(iss.repo) || !numSet.has(iss.iid)) continue
+        const tr = sess.trackId
+          ? this.getTrack(sess.trackId)
+          : this.data.tracks.find(t => t.sessionIds.includes(sess.id))
+        if (tr) return tr
+      }
+      for (const tr of this.data.tracks) {
+        const reqText = tr.requirement ?? ''
+        const legacyMatch = /^\[(GitHub|GitLab)\s+([^\s#\]]+)#(\d+)\]/i.exec(reqText.trim())
+        if (!legacyMatch) continue
+        const legProvider: SourceProvider = legacyMatch[1].toLowerCase() === 'github' ? 'github' : 'gitlab'
+        const legRepo = legacyMatch[2]
+        const legNum = Number.parseInt(legacyMatch[3], 10)
+        if (params.provider && legProvider !== params.provider) continue
+        if (matchesRepo(legRepo) && numSet.has(legNum)) return tr
+      }
+    }
+
+    return undefined
+  }
+
+  linkPrToTrack(trackId: string, pr: LinkedPrRecord): boolean {
+    const tr = this.getTrack(trackId)
+    if (!tr) return false
+    const list = tr.linkedPrs ?? (tr.linkedPrs = [])
+    const idx = list.findIndex(p =>
+      p.provider === pr.provider
+      && p.repo.toLowerCase() === pr.repo.toLowerCase()
+      && p.number === pr.number,
+    )
+    if (idx >= 0) {
+      const prev = list[idx]
+      list[idx] = {
+        ...prev,
+        ...pr,
+        title: pr.title || prev.title,
+        author: pr.author || prev.author,
+        authorRole: pr.authorRole ?? prev.authorRole,
+        managedBySuperAgent: prev.managedBySuperAgent || pr.managedBySuperAgent || undefined,
+      }
+      tr.updatedAt = Date.now()
+      this.save()
+      return false
+    }
+    list.push({ ...pr })
+    tr.updatedAt = Date.now()
+    this.save()
+    return true
+  }
+
+  linkIssueToTrack(trackId: string, issue: GitLabIssueLink): boolean {
+    const tr = this.getTrack(trackId)
+    if (!tr) return false
+    const idx = tr.issues.findIndex(i =>
+      i.repo.toLowerCase() === issue.repo.toLowerCase()
+      && i.iid === issue.iid
+      && (i.kind ?? 'issue') === (issue.kind ?? 'issue'),
+    )
+    if (idx >= 0) {
+      const prev = tr.issues[idx]
+      tr.issues[idx] = {
+        ...prev,
+        ...issue,
+        title: issue.title || prev.title,
+        url: issue.url || prev.url,
+        provider: issue.provider ?? prev.provider,
+        author: issue.author || prev.author,
+        authorRole: issue.authorRole ?? prev.authorRole,
+      }
+      tr.updatedAt = Date.now()
+      this.save()
+      return false
+    }
+    tr.issues.push({ ...issue })
+    tr.updatedAt = Date.now()
+    this.save()
+    return true
   }
 
   addEval(record: EvalRecord): EvalRecord {

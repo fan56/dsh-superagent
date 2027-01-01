@@ -34,7 +34,7 @@ export { admitPromptImages, buildPromptContent } from './images.ts'
 export { TelemetryCollector, redactText } from './telemetry.ts'
 export { DecisionClient, extractConfidenceAndMargin, resolveDecisionCallConfig, normalizeOpenAiAnswers } from './decision.ts'
 export { QuestionQueue } from './question-queue.ts'
-export { extractExplicitTicketKey, extractEntities, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
+export { extractExplicitTicketKey, extractEntities, extractTouchedPath, extractRemoteIssuePrRefs, rankSessionCandidates } from './matcher.ts'
 export { isGitRepo, createTicketWorktree, inspectWorktree, cleanupWorktree, gcWorktrees, gcOrphanWorktrees } from './worktree.ts'
 export type { WorktreeGcResult } from './worktree.ts'
 export {
@@ -74,12 +74,22 @@ export {
   searchGitHubRepos,
   createGitHubIssue,
   commentGitHubIssue,
+  ensureGitHubLabel,
+  addGitHubIssueLabels,
+  formatTrackLabel,
+  formatIssueLabel,
+  parseTrackIdFromLabels,
+  parseLinkedIssuesFromLabels,
+  parseLinkedIssuesFromText,
+  parseTrackIdFromText,
+  parseTicketKeyFromText,
+  isSuperAgentManagedPr,
   normalizeGitHubIssueState,
   mapGitHubPrStatus,
   fetchGitHubPull,
   pollGitHubRepo,
 } from './github.ts'
-export type { GitHubRemoteRepo, GitHubClientOptions, GitHubConnectionResult, GitHubPullSummary } from './github.ts'
+export type { GitHubRemoteRepo, GitHubClientOptions, GitHubConnectionResult, GitHubPullSummary, GitHubPolledTrigger } from './github.ts'
 export {
   artifactKeyOf,
   extractArtifactRefsFromText,

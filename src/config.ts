@@ -174,8 +174,10 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   githubPollIntervalSec: 30,
   githubWatchIssueCreate: true,
   githubWatchIssueComment: true,
+  githubWatchPrCreate: true,
   githubRequireLabelOrMention: true,
   githubIssueLabels: 'superagent',
+  githubPrLabel: 'superagent',
   newProjectRoot: DEFAULT_NEW_PROJECT_ROOT,
   scratchRoot: DEFAULT_SCRATCH_ROOT,
   tracksDir: DEFAULT_TRACKS_DIR,
@@ -243,8 +245,10 @@ export const Config = z.object({
   githubPollIntervalSec: z.number().default(30),
   githubWatchIssueCreate: z.boolean().default(true),
   githubWatchIssueComment: z.boolean().default(true),
+  githubWatchPrCreate: z.boolean().default(true),
   githubRequireLabelOrMention: z.boolean().default(true),
   githubIssueLabels: z.string().default('superagent'),
+  githubPrLabel: z.string().default('superagent'),
   newProjectRoot: z.string().default(DEFAULT_NEW_PROJECT_ROOT),
   scratchRoot: z.string().default(DEFAULT_SCRATCH_ROOT),
   tracksDir: z.string().default(DEFAULT_TRACKS_DIR),
@@ -288,7 +292,9 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.githubHost = String(merged.githubHost ?? '').trim()
   merged.githubUsername = String(merged.githubUsername ?? '').trim().replace(/^@/, '')
   merged.githubScope = String(merged.githubScope ?? '').trim()
+  merged.githubWatchPrCreate = merged.githubWatchPrCreate !== false
   merged.githubIssueLabels = String(merged.githubIssueLabels ?? 'superagent').trim()
+  merged.githubPrLabel = String(merged.githubPrLabel ?? 'superagent').trim() || 'superagent'
   merged.githubPollIntervalSec = Math.max(10, Math.min(600, Math.floor(merged.githubPollIntervalSec || 30)))
   merged.scratchRetentionDays = Math.max(1, Math.min(90, Math.floor(merged.scratchRetentionDays || 7)))
   const rawWtRoot = String(merged.worktreeRoot ?? '').trim()
