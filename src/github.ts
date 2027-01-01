@@ -264,6 +264,42 @@ export async function createGitHubIssue(
   }
 }
 
+export interface GitHubIssueSummary {
+  number: number
+  title: string
+  body: string
+  state: string
+  htmlUrl: string
+  labels: string[]
+  updatedAt?: string
+}
+
+export async function listGitHubIssues(
+  opts: GitHubClientOptions,
+  repo: string,
+  params?: { state?: 'open' | 'all' | 'closed'; perPage?: number },
+): Promise<GitHubIssueSummary[]> {
+  const state = params?.state ?? 'all'
+  const perPage = Math.max(1, Math.min(100, Math.floor(params?.perPage ?? 30)))
+  const raw = await githubApiRequest<RawGitHubIssue[]>(
+    opts,
+    'GET',
+    `/repos/${repo}/issues?state=${state}&sort=updated&direction=desc&per_page=${perPage}`,
+  )
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter(iss => !iss.pull_request)
+    .map((iss) => ({
+      number: iss.number,
+      title: String(iss.title ?? ''),
+      body: String(iss.body ?? ''),
+      state: String(iss.state ?? 'open'),
+      htmlUrl: iss.html_url ?? `${normalizeGitHubHost(opts.host)}/${repo}/issues/${iss.number}`,
+      labels: issueLabelNamesRaw(iss.labels),
+      ...(iss.updated_at ? { updatedAt: iss.updated_at } : {}),
+    }))
+}
+
 export async function commentGitHubIssue(
   opts: GitHubClientOptions,
   repo: string,

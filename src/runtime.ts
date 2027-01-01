@@ -45,6 +45,7 @@ import {
   hostKeyOfHost,
   installGlab,
   isLocalCandidateForProvider,
+  listGitLabIssues,
   maskToken,
   matchGitLabReposFuzzy,
   normalizeGitLabHost,
@@ -64,6 +65,7 @@ import {
   fetchGitHubPull,
   formatIssueLabel,
   formatTrackLabel,
+  listGitHubIssues,
   normalizeGitHubHost,
   parseLinkedIssuesFromText,
   pollGitHubRepo,
@@ -107,6 +109,12 @@ import {
   writeSessionReport,
 } from './reports.ts'
 import type { TrackSubReportInput } from './reports.ts'
+import {
+  buildRequirementSplitPrompt,
+  extractSplitPlanJson,
+  normalizeRequirementSplitPlan,
+} from './router-split.ts'
+import type { ExistingIssueContext, RequirementSplitPlan } from './router-split.ts'
 import { isQuestionOpen, sortQuestions, SuperAgentStore } from './store.ts'
 import { redactText, TelemetryCollector } from './telemetry.ts'
 import {
@@ -1039,7 +1047,7 @@ export class SuperAgentRuntime {
 
     jsonTool(
       'superagent_attach_session',
-      'Attach a follow-up, update, nudge, or clarification to an existing Worker session instead of creating a duplicate session. Steers running sessions or resumes idle ones in place.',
+      'Attach a follow-up, update, nudge, or clarification to an existing Worker session instead of creating a duplicate session. Also use this when a new request supplements/modifies an existing Issue/Track (check Active Tracks linked Issues) — never create a duplicate Issue/Track for the same matter. Steers running sessions or resumes idle ones in place.',
       {
         requestId: { type: 'string' },
         sessionId: { type: 'string' },
@@ -1102,7 +1110,7 @@ export class SuperAgentRuntime {
 
     jsonTool(
       'superagent_dispatch_task',
-      'Dispatch a genuinely new structured Mandate to a target workspace Worker session (Orchestrator enabled by default). For follow-ups/updates to an existing task, use superagent_attach_session instead.',
+      'Dispatch a genuinely new structured Mandate to a target workspace Worker session (Orchestrator enabled by default). For follow-ups/updates to an existing task/Issue, use superagent_attach_session instead. When the input contains multiple independent, weakly coupled sub-requirements with disjoint files/modules, call this tool once per unit with mode="new" to run them in parallel; do not hard-split strongly dependent or file-overlapping work.',
       {
         requestId: { type: 'string' },
         workspaceId: { type: 'string' },
@@ -1660,6 +1668,15 @@ export class SuperAgentRuntime {
     const wantsIssue = card.issuePolicy === 'force_new' || card.issuePolicy === 'issue_only'
     card.targetRepos = [repoName]
 
+    if (wantsIssue) {
+      const existing = await this.collectExistingIssuesForRepo('gitlab', repoName)
+      const plan = await this.planRequirementSplitWithLlm(card, 'gitlab', repoName, existing)
+      if (plan) {
+        await this.applyRequirementSplitPlan(card, 'gitlab', repoName, plan, monitor?.localPath)
+        return
+      }
+    }
+
     if (!wantsIssue) {
       const refs = extractRemoteIssuePrRefs(card.text)
       const existingTrack = this.store.findTrackByRemoteRef({
@@ -1712,6 +1729,14 @@ export class SuperAgentRuntime {
       const triggerIssueLink: GitLabIssueLink | undefined = trigger && !trigger.isPr
         ? { repo: repoName, iid: trigger.number, title: trigger.title, url: trigger.url, provider: 'gitlab', kind: 'issue', author: trigger.author, authorRole: trigger.authorRole }
         : undefined
+      if (!card.sourceTrigger && card.issuePolicy !== 'force_new') {
+        const existing = await this.collectExistingIssuesForRepo('gitlab', repoName)
+        const plan = await this.planRequirementSplitWithLlm(card, 'gitlab', repoName, existing)
+        if (plan && (plan.subRequirements.length >= 2 || plan.subRequirements[0]?.action === 'update')) {
+          await this.applyRequirementSplitPlan(card, 'gitlab', repoName, plan, monitor?.localPath)
+          return
+        }
+      }
       await this.routeRequestCard(card, false, triggerIssueLink)
       return
     }
@@ -1789,6 +1814,15 @@ export class SuperAgentRuntime {
     const wantsIssue = card.issuePolicy === 'force_new' || card.issuePolicy === 'issue_only'
     card.targetRepos = [repoName]
 
+    if (wantsIssue) {
+      const existing = await this.collectExistingIssuesForRepo('github', repoName)
+      const plan = await this.planRequirementSplitWithLlm(card, 'github', repoName, existing)
+      if (plan) {
+        await this.applyRequirementSplitPlan(card, 'github', repoName, plan, monitor?.localPath)
+        return
+      }
+    }
+
     if (!wantsIssue) {
       const refs = extractRemoteIssuePrRefs(card.text)
       const existingTrack = this.store.findTrackByRemoteRef({
@@ -1856,6 +1890,14 @@ export class SuperAgentRuntime {
           authorRole: trigger.authorRole,
         }
         : undefined
+      if (!card.sourceTrigger && card.issuePolicy !== 'force_new') {
+        const existing = await this.collectExistingIssuesForRepo('github', repoName)
+        const plan = await this.planRequirementSplitWithLlm(card, 'github', repoName, existing)
+        if (plan && (plan.subRequirements.length >= 2 || plan.subRequirements[0]?.action === 'update')) {
+          await this.applyRequirementSplitPlan(card, 'github', repoName, plan, monitor?.localPath)
+          return
+        }
+      }
       await this.routeRequestCard(card, false, triggerIssueLink)
       return
     }
@@ -1988,6 +2030,456 @@ export class SuperAgentRuntime {
       await this.handleSingleGitLabRepoRequest(req, repos[0])
     }
     return { ok: true, trackId: req.trackId, repo: repos[0] }
+  }
+
+  /** Collect open + recent existing issues for a repo (remote when configured, local Tracks as fallback/context). */
+  private async collectExistingIssuesForRepo(provider: SourceProvider, repoName: string): Promise<ExistingIssueContext[]> {
+    const repoLower = repoName.toLowerCase()
+    const byKey = new Map<string, ExistingIssueContext>()
+    for (const tr of this.store.data.tracks) {
+      for (const iss of tr.issues ?? []) {
+        if ((iss.provider ?? provider) !== provider) continue
+        if (String(iss.repo ?? '').toLowerCase() !== repoLower) continue
+        if ((iss.kind ?? 'issue') === 'pr') continue
+        const key = String(iss.iid)
+        if (byKey.has(key)) continue
+        byKey.set(key, {
+          repo: repoName,
+          iid: iss.iid,
+          title: iss.title,
+          url: iss.url,
+          provider,
+          kind: 'issue',
+          state: 'open',
+          trackId: tr.id,
+        })
+      }
+    }
+
+    let remote: Array<{
+      iid: number
+      title: string
+      body: string
+      state: string
+      url: string
+      labels: string[]
+      updatedAt?: string
+    }> = []
+    try {
+      if (provider === 'github' && this.isGitHubConfigured()) {
+        const list = await listGitHubIssues(
+          { ...this.getGitHubClientOptions(), timeoutMs: 10_000 },
+          repoName,
+          { state: 'all', perPage: 30 },
+        )
+        remote = list.map(iss => ({
+          iid: iss.number,
+          title: iss.title,
+          body: iss.body,
+          state: iss.state,
+          url: iss.htmlUrl,
+          labels: iss.labels,
+          ...(iss.updatedAt ? { updatedAt: iss.updatedAt } : {}),
+        }))
+      } else if (provider === 'gitlab' && this.isGitLabConfigured()) {
+        const list = await listGitLabIssues(
+          { ...this.getGitLabClientOptions(), timeoutMs: 10_000 },
+          repoName,
+          { state: 'all', perPage: 30 },
+        )
+        remote = list.map(iss => ({
+          iid: iss.iid,
+          title: iss.title,
+          body: iss.description,
+          state: iss.state,
+          url: iss.webUrl,
+          labels: iss.labels,
+          ...(iss.updatedAt ? { updatedAt: iss.updatedAt } : {}),
+        }))
+      }
+    } catch (err) {
+      this.ctx.logger?.warn?.(`dsh-superagent: list existing issues failed for ${repoName}: ${err instanceof Error ? err.message : String(err)}`)
+    }
+
+    for (const r of remote) {
+      const prev = byKey.get(String(r.iid))
+      byKey.set(String(r.iid), {
+        repo: repoName,
+        iid: r.iid,
+        title: r.title || prev?.title || `Issue #${r.iid}`,
+        body: r.body,
+        state: r.state,
+        url: r.url || prev?.url || '',
+        provider,
+        kind: 'issue',
+        labels: r.labels,
+        ...(r.updatedAt ? { updatedAt: r.updatedAt } : {}),
+        ...(prev?.trackId ? { trackId: prev.trackId } : {}),
+      })
+    }
+
+    const isOpen = (state?: string): boolean => {
+      const s = String(state ?? 'open').toLowerCase()
+      return s === '' || s === 'open' || s === 'opened'
+    }
+    const ts = (value?: string | number): number => {
+      if (typeof value === 'number') return Number.isFinite(value) ? value : 0
+      const parsed = Date.parse(String(value ?? ''))
+      return Number.isFinite(parsed) ? parsed : 0
+    }
+    return [...byKey.values()]
+      .sort((a, b) => {
+        const openDelta = Number(isOpen(b.state)) - Number(isOpen(a.state))
+        if (openDelta !== 0) return openDelta
+        return ts(b.updatedAt) - ts(a.updatedAt)
+      })
+      .slice(0, 40)
+  }
+
+  private async planRequirementSplitWithLlm(
+    card: UserRequestCard,
+    provider: SourceProvider,
+    repoName: string,
+    existingIssues: ExistingIssueContext[],
+  ): Promise<RequirementSplitPlan | undefined> {
+    const { systemPrompt, userPrompt } = buildRequirementSplitPrompt({
+      text: card.text,
+      repo: repoName,
+      provider,
+      existingIssues,
+      issuePolicy: card.issuePolicy,
+      requestedSkills: card.requestedSkills,
+    })
+    let res: { text: string; model: string } | undefined
+    try {
+      res = await this.callHostLlm(userPrompt, systemPrompt, { maxTokens: 2048, timeoutMs: 25_000 })
+    } catch (err) {
+      this.ctx.logger?.warn?.(`dsh-superagent: requirement split LLM failed: ${err instanceof Error ? err.message : String(err)}`)
+      return undefined
+    }
+    if (!res?.text) return undefined
+    const parsed = extractSplitPlanJson(res.text)
+    if (!parsed) return undefined
+    const plan = normalizeRequirementSplitPlan(parsed, {
+      text: card.text,
+      repo: repoName,
+      provider,
+      existingIssues,
+      issuePolicy: card.issuePolicy,
+      excludeIssueNumbers: card.sourceTrigger && !card.sourceTrigger.isPr ? [card.sourceTrigger.number] : [],
+    })
+    plan.model = res.model
+    return plan
+  }
+
+  private findTrackForIssue(provider: SourceProvider, repoName: string, iid: number): LocalTrackRecord | undefined {
+    const found = this.store.findTrackByRemoteRef({ provider, repo: repoName, issueNumbers: [iid] })
+    if (found) return found
+    return this.store.data.tracks.find(t =>
+      (t.issues ?? []).some(i =>
+        i.iid === iid
+        && String(i.repo ?? '').toLowerCase() === repoName.toLowerCase()
+        && (i.kind ?? 'issue') !== 'pr',
+      ),
+    )
+  }
+
+  private issueWebUrl(provider: SourceProvider, repoName: string, iid: number): string {
+    return provider === 'github'
+      ? `${normalizeGitHubHost(this.settings.githubHost)}/${repoName}/issues/${iid}`
+      : `${normalizeGitLabHost(this.settings.gitlabHost)}/${repoName}/-/issues/${iid}`
+  }
+
+  private issueUpdateComment(card: UserRequestCard, unit: RequirementSplitPlan['subRequirements'][number]): string {
+    return [
+      '## 需求补充 / 更新（SuperAgent Router）',
+      '',
+      unit.mandate,
+      '',
+      `- Request: \`${card.id}\``,
+      `- Confidence: ${unit.confidence.toFixed(2)}`,
+      `- Reason: ${unit.reason}`,
+    ].join('\n')
+  }
+
+  private async applyRequirementSplitPlan(
+    card: UserRequestCard,
+    provider: SourceProvider,
+    repoName: string,
+    plan: RequirementSplitPlan,
+    monitorLocalPath?: string,
+  ): Promise<boolean> {
+    let ws: WorkspaceConfig | undefined
+    if (monitorLocalPath) {
+      ws = this.ensureWorkspaceForPath(
+        monitorLocalPath,
+        repoName.split('/').pop() ?? repoName,
+        this.settings.defaultWorktreeIsolation,
+      )
+    } else if (card.requestedWorkspaceId) {
+      ws = this.store.getWorkspace(card.requestedWorkspaceId)
+    }
+
+    const createdRefs: string[] = []
+    const updatedRefs: string[] = []
+    let dispatchedCount = 0
+    const firstLine = card.text.split('\n')[0].slice(0, 64)
+    const addIssueRef = (ref: string): void => {
+      const refs = card.issueRefs ?? []
+      if (!refs.includes(ref)) card.issueRefs = [...refs, ref]
+    }
+    const baseLabels = provider === 'github'
+      ? (card.issueLabels ?? this.settings.githubIssueLabels.split(',').map(s => s.trim()).filter(Boolean))
+      : (card.issueLabels ?? this.settings.gitlabIssueLabels.split(',').map(s => s.trim()).filter(Boolean))
+    const multiple = plan.subRequirements.length > 1
+
+    for (let idx = 0; idx < plan.subRequirements.length; idx++) {
+      const unit = plan.subRequirements[idx]
+      if (unit.action === 'update' && unit.targetIssueId !== undefined) {
+        const targetId = unit.targetIssueId
+        const existingTrack = this.findTrackForIssue(provider, repoName, targetId)
+        const known = existingTrack?.issues.find(i => i.iid === targetId && (i.kind ?? 'issue') !== 'pr')
+        const issueLink: GitLabIssueLink = known ?? {
+          repo: repoName,
+          iid: targetId,
+          title: `Issue #${targetId}`,
+          url: this.issueWebUrl(provider, repoName, targetId),
+          provider,
+          kind: 'issue',
+        }
+        let commented = false
+        try {
+          if (provider === 'github') {
+            if (!this.isGitHubConfigured()) throw new Error('GitHub 未配置')
+            await commentGitHubIssue(this.getGitHubClientOptions(), repoName, targetId, this.issueUpdateComment(card, unit))
+          } else {
+            if (!this.isGitLabConfigured()) throw new Error('GitLab 未配置')
+            await commentGitLabIssue(this.getGitLabClientOptions(), repoName, targetId, this.issueUpdateComment(card, unit))
+          }
+          commented = true
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          this.ctx.logger?.warn?.(`dsh-superagent: append update to ${repoName}#${targetId} failed, falling back to create: ${msg}`)
+          this.store.addEval({
+            id: newId('ev'),
+            decision: 'pending',
+            rule: 'router-issue-update-fallback',
+            reason: `向 ${repoName}#${targetId} 追加更新失败，降级新建 Issue：${redactText(msg, 120)}`,
+            requestId: card.id,
+            issueRef: `${repoName}#${targetId}`,
+            createdAt: Date.now(),
+          })
+        }
+        if (commented) {
+          let track = existingTrack
+          if (!track) {
+            track = createLocalTrack(this.settings.tracksDir, {
+              id: this.store.allocateTrackId(),
+              title: unit.title || firstLine,
+              requirement: `[Update to Issue #${targetId}]\n${card.text}\n\n${unit.mandate}`,
+              mode: 'single',
+              repos: [repoName],
+              issues: [issueLink],
+            })
+            this.store.upsertTrack(track)
+          }
+          this.recordTrackFollowUp(track.id, unit.mandate)
+          this.store.addEval({
+            id: newId('ev'),
+            decision: 'attach',
+            rule: 'router-issue-update',
+            reason: `判定为已有 Issue ${repoName}#${targetId} 的更新补充（conf=${unit.confidence.toFixed(2)}）：${unit.reason}`,
+            requestId: card.id,
+            trackId: track.id,
+            issueRef: `${repoName}#${targetId}`,
+            createdAt: Date.now(),
+          })
+          addIssueRef(`${repoName}#${targetId}`)
+          updatedRefs.push(`${repoName}#${targetId}`)
+          if (!card.trackId) card.trackId = track.id
+          this.syncTrackedIssueDisplay(track, issueLink)
+          if (card.issuePolicy !== 'issue_only') {
+            const linked = this.store.data.sessions.filter(
+              s => s.trackId === track!.id || track!.sessionIds.includes(s.id),
+            )
+            const primary = track.primarySessionId ? this.store.getSession(track.primarySessionId) : undefined
+            const targetSession = primary ?? linked[0]
+            if (targetSession) {
+              await this.attachToSession({
+                requestId: card.id,
+                sessionId: targetSession.id,
+                message: unit.mandate,
+              })
+            } else if (ws) {
+              const dispatched = await this.dispatchTask({
+                requestId: card.id,
+                workspaceId: ws.id,
+                title: unit.title || firstLine,
+                goal: unit.title || firstLine,
+                mandate: unit.mandate,
+                mode: 'new',
+                trackId: track.id,
+                issue: issueLink,
+              })
+              if (dispatched.ok) dispatchedCount++
+            } else {
+              card.trackId = track.id
+              await this.routeRequestCard(card, false, issueLink)
+            }
+          }
+          continue
+        }
+      }
+
+      // create path (also used as fallback when an update comment failed)
+      const track = createLocalTrack(this.settings.tracksDir, {
+        id: this.store.allocateTrackId(),
+        title: (unit.title || firstLine).slice(0, 80),
+        requirement: `${card.text}${multiple ? `\n\n[Sub-requirement ${idx + 1}/${plan.subRequirements.length}]\n${unit.mandate}` : ''}`,
+        mode: 'single',
+        repos: [repoName],
+        issues: [],
+      })
+      let issueLink: GitLabIssueLink | undefined
+      if (provider === 'github' && this.isGitHubConfigured()) {
+        try {
+          const labels = [...new Set([...baseLabels, formatTrackLabel(track.id)])]
+          const created = await createGitHubIssue(this.getGitHubClientOptions(), repoName, {
+            title: unit.title || card.issueTitle?.trim() || firstLine,
+            description: `${unit.mandate}\n\nLocal Track: \`${track.id}\`\nSplit-Group: ${card.id}`,
+            labels,
+          })
+          issueLink = {
+            repo: repoName,
+            iid: created.number,
+            title: created.title,
+            url: created.webUrl,
+            provider: 'github',
+            kind: 'issue',
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          this.ctx.logger?.warn?.(`dsh-superagent: createGitHubIssue failed during split: ${msg}`)
+          this.store.addEval({
+            id: newId('ev'),
+            decision: 'pending',
+            rule: 'router-issue-create-fallback',
+            reason: `创建 GitHub Issue 失败，保留本地 Track ${track.id}：${redactText(msg, 120)}`,
+            requestId: card.id,
+            trackId: track.id,
+            createdAt: Date.now(),
+          })
+        }
+      } else if (provider === 'gitlab' && this.isGitLabConfigured()) {
+        try {
+          const labels = [...new Set([...baseLabels, formatTrackLabel(track.id)])]
+          const created = await createGitLabIssue(this.getGitLabClientOptions(), repoName, {
+            title: unit.title || card.issueTitle?.trim() || firstLine,
+            description: `${unit.mandate}\n\nLocal Track: \`${track.id}\`\nSplit-Group: ${card.id}`,
+            labels,
+          })
+          issueLink = {
+            repo: repoName,
+            iid: created.iid,
+            title: created.title,
+            url: created.webUrl,
+            provider: 'gitlab',
+            kind: 'issue',
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          this.ctx.logger?.warn?.(`dsh-superagent: createGitLabIssue failed during split: ${msg}`)
+          this.store.addEval({
+            id: newId('ev'),
+            decision: 'pending',
+            rule: 'router-issue-create-fallback',
+            reason: `创建 GitLab Issue 失败，保留本地 Track ${track.id}：${redactText(msg, 120)}`,
+            requestId: card.id,
+            trackId: track.id,
+            createdAt: Date.now(),
+          })
+        }
+      }
+      if (issueLink) {
+        track.issues.push(issueLink)
+        syncLocalTrackFile(track, this.store.data.sessions)
+        this.store.markNoteSeen(`${provider === 'github' ? 'gh' : 'gl'}:${repoName}#${issueLink.iid}:issue`)
+        addIssueRef(`${repoName}#${issueLink.iid}`)
+        createdRefs.push(`${repoName}#${issueLink.iid}`)
+      }
+      this.store.upsertTrack(track)
+      if (!card.trackId) card.trackId = track.id
+
+      if (card.issuePolicy !== 'issue_only') {
+        if (ws) {
+          const dispatched = await this.dispatchTask({
+            requestId: card.id,
+            workspaceId: ws.id,
+            title: unit.title || firstLine,
+            goal: unit.title || firstLine,
+            mandate: `${unit.mandate}${multiple ? `\n\n[Parallel Split] 这是同批 ${plan.subRequirements.length} 个独立子需求中的第 ${idx + 1} 个，请独立交付，不要改动其他子任务的模块范围。` : ''}`,
+            mode: 'new',
+            trackId: track.id,
+            ...(issueLink ? { issue: issueLink } : {}),
+          })
+          if (dispatched.ok) dispatchedCount++
+        } else {
+          await this.routeRequestCard(card, true, issueLink)
+        }
+      }
+    }
+
+    if (card.issuePolicy === 'issue_only') {
+      card.state = 'done'
+      card.completedAt = Date.now()
+    } else {
+      this.store.recomputeRollups()
+    }
+    const parts: string[] = []
+    if (updatedRefs.length > 0) parts.push(`已将补充要求追加到已有 Issue ${updatedRefs.join(', ')}`)
+    if (createdRefs.length > 0) parts.push(`已创建 ${createdRefs.length} 个独立 Issue ${createdRefs.join(', ')}`)
+    if (dispatchedCount > 0) parts.push(`已并行派发 ${dispatchedCount} 个 Worker`)
+    if (parts.length === 0) parts.push(plan.kind === 'update_existing' ? '已按已有 Issue 更新处理' : '已处理拆分计划')
+    card.routerNote = `${parts.join('；')}${plan.adjustments.length > 0 ? `（确定性校验调整 ${plan.adjustments.length} 处）` : ''}`
+    card.updatedAt = Date.now()
+    this.store.addEval({
+      id: newId('ev'),
+      decision: 'accept',
+      rule: 'router-split-plan',
+      reason: `${plan.kind}：${plan.reason}${plan.adjustments.length > 0 ? `；调整：${plan.adjustments.join(' | ').slice(0, 300)}` : ''}`,
+      requestId: card.id,
+      ...(card.trackId ? { trackId: card.trackId } : {}),
+      createdAt: Date.now(),
+    })
+    this.telemetry.emit({
+      event: 'router.issue_split',
+      requestId: card.id,
+      data: {
+        kind: plan.kind,
+        units: plan.subRequirements.length,
+        adjustments: plan.adjustments,
+        model: plan.model ?? '',
+        createdRefs,
+        updatedRefs,
+      },
+    })
+    this.store.data.runtime.routerState = 'idle'
+    this.store.save()
+    return true
+  }
+
+  private syncTrackedIssueDisplay(track: LocalTrackRecord, issueLink: GitLabIssueLink): void {
+    const existing = track.issues.find(i =>
+      i.repo.toLowerCase() === issueLink.repo.toLowerCase() && i.iid === issueLink.iid && (i.kind ?? 'issue') === 'issue',
+    )
+    if (!existing) {
+      track.issues.push(issueLink)
+    } else if (!existing.title || existing.title === `Issue #${existing.iid}`) {
+      existing.title = issueLink.title
+      existing.url = issueLink.url || existing.url
+    }
+    syncLocalTrackFile(track, this.store.data.sessions, { preserveState: true })
+    this.store.upsertTrack(track)
   }
 
   private async routeRequestCard(card: UserRequestCard, forceNew: boolean, issue?: GitLabIssueLink): Promise<void> {
@@ -2158,6 +2650,8 @@ export class SuperAgentRuntime {
           '3. Status inquiry / casual question ("为啥都不动呢？", "进度怎样？") -> call superagent_resolve_request({ requestId, action: "reply", message }). NEVER spawn a worker.',
           '4. Stop / cancel request -> call superagent_resolve_request({ requestId, action: "stop", sessionId, message }).',
           '5. Genuinely new, unrelated task -> call superagent_dispatch_task({ requestId, workspaceId, title, goal, entities, mandate, mode: "new", ... }) with a concise Mandate and compact entity tags.',
+          '6. Existing-Issue update: if the new request is a supplement, modification, or additional requirement for the SAME matter as an existing Issue (check Active Tracks linked Issues and Source Event context), attach/update that existing Issue’s Track/session — NEVER create a duplicate Issue for the same matter. When the match is uncertain or unrelated, conservatively create a new Issue/task instead of forcing it into an unrelated Issue.',
+          '7. Parallel split: if the input contains 2 or more genuinely independent, weakly coupled sub-requirements with non-overlapping files/modules, split them into multiple superagent_dispatch_task({ mode: "new" }) units (separate title/mandate each) so they run in parallel. Strong dependencies or file/module overlap MUST stay combined (or keep order explicit); do not over-split a single cohesive feature.',
         ].join('\n'),
       ].join('\n\n')
       this.lastRouterReply = ''

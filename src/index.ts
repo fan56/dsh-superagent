@@ -57,6 +57,7 @@ export {
   installGlab,
   testGitLabConnection,
   createGitLabIssue,
+  listGitLabIssues,
   commentGitLabIssue,
   fetchIssueRelatedMrs,
   fetchMergeRequest,
@@ -73,6 +74,7 @@ export {
   testGitHubConnection,
   searchGitHubRepos,
   createGitHubIssue,
+  listGitHubIssues,
   commentGitHubIssue,
   ensureGitHubLabel,
   addGitHubIssueLabels,
@@ -89,7 +91,21 @@ export {
   fetchGitHubPull,
   pollGitHubRepo,
 } from './github.ts'
-export type { GitHubRemoteRepo, GitHubClientOptions, GitHubConnectionResult, GitHubPullSummary, GitHubPolledTrigger } from './github.ts'
+export type { GitHubRemoteRepo, GitHubClientOptions, GitHubConnectionResult, GitHubPullSummary, GitHubPolledTrigger, GitHubIssueSummary } from './github.ts'
+export {
+  MIN_UPDATE_CONFIDENCE,
+  MAX_SPLIT_SUBTASKS,
+  buildRequirementSplitPrompt,
+  extractSplitPlanJson,
+  normalizeRequirementSplitPlan,
+} from './router-split.ts'
+export type {
+  ExistingIssueContext,
+  RouterSubRequirement,
+  RequirementSplitPlan,
+  NormalizeSplitOptions,
+  BuildSplitPromptInput,
+} from './router-split.ts'
 export {
   artifactKeyOf,
   extractArtifactRefsFromText,
