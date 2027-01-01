@@ -1,0 +1,234 @@
+# Release: publish to npm + create the GitHub Release when a version tag is
+# pushed. v-prefixed stable tags publish to latest; bare semver tags publish
+# to next (npm dist-tag policy 2026-12-09).
+#
+# The package is published (@aiwayds/dsh-superagent, scoped, no "private" field),
+# so this workflow runs check+test as a gate, builds lib/, stamps package.json
+# to the tag's version (the tag is the source of truth — small patches skip
+# the version-bump commit entirely), publishes with npm provenance (OIDC),
+# then opens a GitHub Release whose body is the annotated tag message. Two
+# jobs: if the GitHub Release step fails after a successful publish, re-run
+# the `release` job alone — the npm publish is never repeated.
+name: Release
+
+on:
+  push:
+    # v-prefixed (v3.1.0) and bare semver (3.1.0) tags both trigger; the
+    # prefix decides the npm dist-tag, not whether a release happens.
+    tags: ['v*', '[0-9]*.[0-9]*.[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Check, Test & Publish
+    # Only the upstream repo publishes; forks skip this job (and the release
+    # job below is skipped with it via needs).
+    if: github.repository == 'fan56/dsh-superagent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # npm provenance (OIDC)
+    steps:
+      - uses: actions/checkout@v7
+
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          # engines: node >=22.19.0
+          node-version: 24.22.3
+          cache: npm
+          cache-dependency-path: package-lock.json
+          registry-url: https://registry.npmjs.org
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install dsh CLI (pinned to the supported 0.4.0-rc.1 line; wave-pinned closure)
+        # The plugin targets the dsh 0.4.0-rc.1 line; the release gate
+        # compiles, tests and publishes against exactly that closure — the
+        # host line a fresh install of this plugin line will run on. See
+        # ci.yml for the pinning policy, the incident history and the bump
+        # rule (SUPPORTED moves only in the same PR as the host adaptation).
+        run: |
+          # The supported dsh host is an explicit constant, NOT derived from
+          # package.json: devDependencies pin 0.4.0-rc.1 and the peer floors
+          # sit at >=0.4.0-rc.1 — the range still admits older rc hosts, so
+          # any derivation would not pin the exact line.
+          # BUMP RULE: raising SUPPORTED must land in the SAME PR that adapts
+          # src/ to the new host closure (this workflow compiles, tests and
+          # publishes against it).
+          SUPPORTED='0.4.0-rc.1'
+          # Policy (2026-12-12, incident): the closure is PINNED to the
+          # supported rc — floating is retired. On 2026-12-12 upstream put
+          # 0.3.0-rc.1 on `next`; newest-of(latest,next) picked it and broke
+          # compile (run 48989274885: src/session.ts "Property 'data' does
+          # not exist on type 'never'", subagent/descriptor event type
+          # errors, startup-info Context.root) — tui-pi targets the
+          # 0.3.0 line only (CHANGELOG: a dsh host at rc.5+ is
+          # required; v3.1.0 was verified end-to-end on rc.5). History: the
+          # `alpha` tag was filtered out on 2026-09-03; with the rc pinned
+          # too, no prerelease floats into this gate any more.
+          DSH_VERSION="$SUPPORTED"
+          # The install goes into a scratch prefix as the publish wave's OWN
+          # closure: every @deepseek-ai/* range the resolved version declares
+          # is pinned to its base version via npm overrides. A plain
+          # `npm install -g dsh@$VER` is not resilient enough:
+          # 1. a caret range like ^0.1.5-rc.2 FLOATS to a newer prerelease in
+          #    the same tower, so one incomplete upstream wave (next=0.1.5-rc.3
+          #    shipped without dsh-client-ui-sidebar-documentpreview@rc.3)
+          #    poisons fresh installs of the OLDER, complete version too;
+          # 2. a wave with missing base versions fails HERE — redding CI is
+          #    the real signal; installing an unsupported version is not a
+          #    fallback.
+          DSH_DIR="${RUNNER_TEMP:-/tmp}/dsh-cli-install"
+          install_dsh() {
+            local ver="$1" dir="$2"
+            node -e '
+              const { execFileSync } = require("node:child_process")
+              const { writeFileSync, mkdirSync } = require("node:fs")
+              const [ver, dir] = process.argv.slice(1)
+              const deps = JSON.parse(execFileSync("npm", ["view", `@deepseek-ai/dsh@${ver}`, "dependencies", "--json"], { encoding: "utf8" }))
+              const overrides = {}
+              for (const [name, range] of Object.entries(deps ?? {})) {
+                if (name.startsWith("@deepseek-ai/") && /^[~^]/.test(range)) overrides[name] = range.replace(/^[~^]/, "")
+              }
+              mkdirSync(dir, { recursive: true })
+              writeFileSync(`${dir}/package.json`, JSON.stringify({
+                name: "dsh-ci-install",
+                private: true,
+                dependencies: { "@deepseek-ai/dsh": ver },
+                overrides,
+              }, null, 2))
+            ' "$ver" "$dir"
+            (cd "$dir" && npm install --no-audit --no-fund >/dev/null)
+          }
+          echo "dsh closure: ${DSH_VERSION} (pinned to the supported 0.4.0-rc.1 line)"
+          install_dsh "$DSH_VERSION" "$DSH_DIR" || { echo "::error:: dsh@${DSH_VERSION} won't install — fix the upstream publish wave or bump SUPPORTED in the same PR as the host adaptation"; exit 1; }
+          # Later steps (link-dsh-closure, boot smoke) use the scratch CLI.
+          echo "${DSH_DIR}/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "DSH_CLOSURE_DIR=${DSH_DIR}/node_modules/@deepseek-ai" >> "$GITHUB_ENV"
+
+      # Gate: never publish from a tree that does not typecheck or pass tests.
+      # `npm run check`'s precheck hook re-runs scripts/link-dsh-closure.mjs,
+      # which resolves the global dsh closure (nested or npm's flat layout) —
+      # no manual symlink step needed.
+      - name: Check & Test (pretest builds lib/)
+        run: npm run check && npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Stamp package.json to the tag version
+        # The tag is the single source of truth for what gets published. Small
+        # patches skip the version-bump commit — push the fix, tag it, and the
+        # workflow rewrites package.json here (--allow-same-version makes a
+        # matching version a no-op). main's package.json may lag behind npm;
+        # the next deliberate bump (`npm version minor|major`) starts from
+        # whatever main carries, and the stamp keeps publishes tag-accurate.
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          npm version "${TAG_VERSION}" --no-git-tag-version --allow-same-version
+          echo "publishing @aiwayds/dsh-superagent@${TAG_VERSION} (tag ${GITHUB_REF_NAME})"
+
+      - name: Publish to npm
+        # Idempotent: if the version is already on the registry, warn and
+        # skip instead of failing. Two shapes of "already published":
+        # 1. Visible to `npm view` up front (re-run, or a concurrent publish
+        #    that predates this step) — pre-check no-ops so the downstream
+        #    release job can still complete.
+        # 2. Landing WHILE this very `npm publish --provenance` runs: its
+        #    known follow-up PUT 403s with "cannot publish over previously
+        #    published versions" after the first PUT actually succeeded
+        #    (package + provenance did land — observed on v0.15.1, v0.16.0,
+        #    and v0.27.0 where a parallel session published manually).
+        #    npm view cannot see that in advance; match the registry error
+        #    text instead. npm versions are immutable (--force will not
+        #    overwrite), so degrade-to-warning is the only correct outcome.
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          # Dist-tag policy (2026-12-09): the v prefix on a tag is the
+          # promote switch. A v-prefixed STABLE tag → latest; a bare semver
+          # tag → next (test channel: promote later by re-tagging the same
+          # version with the v prefix). Prereleases (rc/alpha) never move
+          # `latest` — they go to next regardless of prefix (promote an rc
+          # by hand via `npm dist-tag add` if ever needed).
+          # v3.1.0 → latest · 3.1.0 → next ·
+          # v3.1.0-rc.1 → next · 3.1.0-rc.1 → next.
+          # Release policy: main carries no tag by default; a deliberate
+          # version tag is the only path to npm.
+          case "$GITHUB_REF_NAME" in
+            v[0-9]*-*) NPM_TAG="next" ;;
+            v[0-9]*) NPM_TAG="latest" ;;
+            *) NPM_TAG="next" ;;
+          esac
+          echo "npm dist-tag: ${NPM_TAG}"
+          if npm view "@aiwayds/dsh-superagent@${TAG_VERSION}" version >/dev/null 2>&1; then
+            echo "::warning::@aiwayds/dsh-superagent@${TAG_VERSION} is already on npm — skipping publish"
+            exit 0
+          fi
+          set +e
+          PUB_OUT="$(npm publish --access public --provenance --tag "$NPM_TAG" 2>&1)"
+          PUB_RC=$?
+          set -e
+          printf '%s\n' "$PUB_OUT"
+          if [ "${PUB_RC}" -ne 0 ] && printf '%s' "$PUB_OUT" | grep -q "cannot publish over the previously published versions"; then
+            echo "::warning::@aiwayds/dsh-superagent@${TAG_VERSION} was published concurrently (or landed mid-publish) — treating as success"
+            exit 0
+          fi
+          exit "${PUB_RC}"
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  release:
+    name: Create GitHub Release
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the GitHub Release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full fetch so the annotated tag object is available for the
+          # tag-message extraction step below.
+          fetch-depth: 0
+
+      - name: Read tag message
+        id: tag_message
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            echo 'BODY<<EOF_TAG_MESSAGE'
+            # Annotated tag → its message; lightweight tag → falls back to the
+            # commit message. %(contents:subject) + blank line + %(contents:body).
+            git tag -l --format='%(contents:subject)%0a%0a%(contents:body)' "$TAG"
+            echo 'EOF_TAG_MESSAGE'
+          } >> "$GITHUB_OUTPUT"
+
+      # Skip if the release was already published (e.g. via `gh release create`
+      # locally with a hand-crafted body — softprops/action-gh-release@v3
+      # would otherwise overwrite that body with the tag message).
+      - name: Check if GitHub Release already exists
+        id: check_release
+        env:
+          TAG: ${{ github.ref_name }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::GitHub Release $TAG already exists — skipping (preserving existing body)"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub Release
+        if: steps.check_release.outputs.exists != 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          body: ${{ steps.tag_message.outputs.BODY }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
