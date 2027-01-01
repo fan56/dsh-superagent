@@ -263,6 +263,9 @@ void (function dshSuperAgentClient() {
       border-radius: 999px; line-height: 1.5; background: var(--sa-warn-bg); color: var(--sa-warn-fg);
     }
     .sa-topbar-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .sa-version-check-btn { display: inline-flex; align-items: center; }
+    .sa-version-check-btn[data-check-status='update-available'] { border-color: var(--sa-accent); color: var(--sa-accent); background: var(--sa-accent-soft); }
+    .sa-version-check-btn .sa-version-new-badge { margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; line-height: 16px; background: var(--sa-accent); color: var(--sa-accent-fg); font-family: var(--sa-mono); }
 
     /* Search */
     .sa-search-wrap { position: relative; width: 210px; }
@@ -1515,6 +1518,73 @@ void (function dshSuperAgentClient() {
     return json.result.value
   }
 
+  function pickPluginUpdateCandidate(list: any): { version: string } | undefined {
+    if (!list || list.status !== 'listed' || !Array.isArray(list.versions)) return undefined
+    return list.versions.find((v: any) => v && typeof v.version === 'string' && v.bundle === true && v.incompatible === undefined && v.deprecated === undefined && !v.prerelease)
+  }
+
+  function unwrapPluginVersionList(res: any): { list?: any; error?: string } {
+    if (res && res.ok === false) {
+      const err = res.error
+      return { error: String((err && err.message) || err || '宿主插件版本查询失败') }
+    }
+    const list = res && res.ok === true ? res.value : res
+    if (list && typeof list.status === 'string') return { list }
+    return { error: '宿主插件版本查询返回了无法识别的结果' }
+  }
+
+  async function alignOpenedPluginDetailVersion(pkgName: string, targetVersion: string): Promise<boolean> {
+    if (!targetVersion || !/^[0-9A-Za-z.+-]+$/.test(targetVersion)) return false
+    const doc = (globalThis as any).document
+    if (!doc || typeof doc.querySelector !== 'function') return false
+    let forcedRecheck = false
+    let expandedOnce = false
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const detail = doc.querySelector('[data-plugin-detail]')
+      const detailName = detail && typeof detail.getAttribute === 'function' ? detail.getAttribute('data-plugin-detail') : ''
+      const codeEl = detail && typeof detail.querySelector === 'function' ? detail.querySelector('code[data-plugin-name]') : null
+      const codeText = codeEl && typeof codeEl.textContent === 'string' ? codeEl.textContent.trim() : ''
+      if (detailName === pkgName && codeText === pkgName) {
+        const section = detail.querySelector('section[data-plugin-versions]') || detail.querySelector('[data-plugin-versions]')
+        const sectionText = section && typeof section.textContent === 'string' ? section.textContent : ''
+        const versionRow = detail.querySelector('[data-plugin-version="' + targetVersion + '"]')
+        const updateBtn = detail.querySelector('button[aria-label*="' + targetVersion + '"]')
+        const versionOffered = Boolean(versionRow) || sectionText.includes(targetVersion) || Boolean(updateBtn)
+        if (!versionOffered && !forcedRecheck) {
+          let recheckBtn: any = null
+          const firstDiv = section && typeof section.querySelector === 'function' ? section.querySelector('div') : null
+          const buttons = firstDiv && typeof firstDiv.querySelectorAll === 'function' ? Array.from(firstDiv.querySelectorAll('button')) as any[] : []
+          for (const btn of buttons) {
+            if (!btn || btn.disabled) continue
+            if (typeof btn.getAttribute === 'function' && btn.getAttribute('aria-expanded') !== null) continue
+            const label = String((btn.textContent || '') + ' ' + ((typeof btn.getAttribute === 'function' && btn.getAttribute('aria-label')) || ''))
+            if (/更新到|Update to|卸载/.test(label)) continue
+            recheckBtn = btn
+            break
+          }
+          if (recheckBtn && typeof recheckBtn.click === 'function') {
+            forcedRecheck = true
+            recheckBtn.click()
+            await new Promise((r) => setTimeout(r, 200))
+            continue
+          }
+        }
+        if (versionOffered) {
+          if (!expandedOnce && section && typeof section.querySelector === 'function') {
+            const toggle = section.querySelector('button[aria-expanded="false"]')
+            if (toggle && typeof toggle.click === 'function') {
+              expandedOnce = true
+              toggle.click()
+            }
+          }
+          return true
+        }
+      }
+      await new Promise((r) => setTimeout(r, 200))
+    }
+    return false
+  }
+
   function fmtTime(ts?: number): string {
     if (!ts) return '—'
     const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000))
@@ -2750,8 +2820,8 @@ void (function dshSuperAgentClient() {
         )
       }
 
-      function SuperAgentDashboard(props: { uiWorkspace: any; getUiWorkspace?: () => any; connection: any }) {
-        const { uiWorkspace, getUiWorkspace, connection } = props
+      function SuperAgentDashboard(props: { uiWorkspace: any; getUiWorkspace?: () => any; getService?: (name: string) => any; connection: any }) {
+        const { uiWorkspace, getUiWorkspace, getService, connection } = props
         const [snap, setSnap] = useState(null as any)
         const [tab, setTab] = useState('overview')
         const [settingsSub, setSettingsSub] = useState('source')
@@ -2767,6 +2837,9 @@ void (function dshSuperAgentClient() {
         const [error, setError] = useState('')
         const [busy, setBusy] = useState(false)
         const [metrics, setMetrics] = useState(null as any)
+        const [versionChecking, setVersionChecking] = useState(false)
+        const [versionCheck, setVersionCheck] = useState(null as any)
+        const versionCheckingRef = useRef(false)
 
         // Composer state
         const [composerText, setComposerText] = useState('')
@@ -2964,6 +3037,60 @@ void (function dshSuperAgentClient() {
           if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
           toastTimerRef.current = setTimeout(() => setToast(''), 2600)
         }, [])
+
+        const handleVersionCheckUpdate = useCallback(async () => {
+          if (versionCheckingRef.current) return
+          versionCheckingRef.current = true
+          setVersionChecking(true)
+          let timer: any = null
+          try {
+            const remotePm = getService?.('remote.pluginManager') ?? getService?.('remote')?.pluginManager
+            if (!remotePm || typeof remotePm.listVersions !== 'function') {
+              throw new Error('宿主插件管理服务不可用')
+            }
+            let res: any
+            try {
+              res = await Promise.race([
+                Promise.resolve(remotePm.listVersions(PACKAGE, {})),
+                new Promise((_resolve, reject) => {
+                  timer = setTimeout(() => reject(new Error('版本检查超时，请稍后重试')), 30000)
+                }),
+              ])
+            } finally {
+              if (timer) clearTimeout(timer)
+            }
+            const unwrapped = unwrapPluginVersionList(res)
+            if (unwrapped.error || !unwrapped.list) throw new Error(unwrapped.error || '版本查询失败')
+            const list = unwrapped.list
+            if (list.status !== 'listed') {
+              throw new Error(list.reason && String(list.reason).trim() ? String(list.reason).trim() : '当前安装来源不支持在线版本检查')
+            }
+            const installed = typeof list.installed === 'string' ? list.installed : ''
+            const candidate = pickPluginUpdateCandidate(list)
+            const target = candidate?.version
+            if (candidate && target && target !== installed) {
+              const nav = getService?.('pluginNavigation')
+              if (!nav || typeof nav.openBundle !== 'function') {
+                throw new Error('宿主未提供插件详情页导航服务')
+              }
+              setVersionCheck({ status: 'update-available', installed, targetVersion: target, checkedAt: Date.now() })
+              nav.openBundle(PACKAGE)
+              void alignOpenedPluginDetailVersion(PACKAGE, target).then((verified: boolean) => {
+                setVersionCheck((prev: any) => prev && prev.targetVersion === target ? { ...prev, pageVerified: verified } : prev)
+              })
+            } else {
+              setVersionCheck({ status: 'up-to-date', installed, checkedAt: Date.now() })
+              showToast(`当前已是最新版本（v${installed || '未知'}）`)
+            }
+          } catch (err: any) {
+            const msg = err instanceof Error ? err.message : String(err)
+            setVersionCheck({ status: 'error', message: msg, checkedAt: Date.now() })
+            showToast('版本检查失败：' + msg)
+          } finally {
+            versionCheckingRef.current = false
+            setVersionChecking(false)
+          }
+        }, [getService, showToast])
 
         const applySnapshot = useCallback((next: any) => {
           if (!next) return
@@ -7172,6 +7299,14 @@ void (function dshSuperAgentClient() {
         ] : []
 
         const loadPct = Math.min(100, Math.round((activeSlots / Math.max(1, maxSlots)) * 100))
+        const versionBtnStatus = versionChecking ? 'checking' : (versionCheck?.status || 'idle')
+        const versionBtnTitle = versionBtnStatus === 'update-available' && versionCheck?.targetVersion
+          ? `发现新版本 v${versionCheck.targetVersion}（当前 v${versionCheck.installed || '未知'}），点击跳转到插件详情页更新`
+          : versionBtnStatus === 'up-to-date'
+            ? `当前已是最新版本（v${versionCheck?.installed || '未知'}）`
+            : versionBtnStatus === 'error'
+              ? `上次检查失败：${versionCheck?.message || ''}，点击重试`
+              : '手动检查 @aiwayds/dsh-superagent 是否有新版本'
 
         return h('div', {
           ref: rootRef,
@@ -7198,6 +7333,24 @@ void (function dshSuperAgentClient() {
                     ) : null,
                   ),
                   h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => setGlossaryOpen(true) }, '术语表'),
+                  h('button', {
+                    type: 'button',
+                    className: 'sa-btn sa-btn-sm sa-version-check-btn',
+                    'data-testid': 'version-check-update',
+                    'data-check-status': versionBtnStatus,
+                    ...(versionCheck?.installed ? { 'data-current-version': versionCheck.installed } : {}),
+                    ...(versionCheck?.targetVersion ? { 'data-target-version': versionCheck.targetVersion } : {}),
+                    ...(versionCheck?.message ? { 'data-check-error': versionCheck.message } : {}),
+                    ...(typeof versionCheck?.pageVerified === 'boolean' ? { 'data-page-verified': String(versionCheck.pageVerified) } : {}),
+                    disabled: versionChecking,
+                    title: versionBtnTitle,
+                    onClick: () => { void handleVersionCheckUpdate() },
+                  },
+                    versionChecking ? '检查更新中…' : '新版本检查和更新',
+                    versionBtnStatus === 'update-available' && versionCheck?.targetVersion
+                      ? h('span', { className: 'sa-version-new-badge' }, `v${versionCheck.targetVersion}`)
+                      : null,
+                  ),
                 ),
               ),
               h('nav', { className: 'sa-tab-tags', role: 'tablist', 'aria-label': 'SuperAgent 分页' },
@@ -7355,7 +7508,7 @@ void (function dshSuperAgentClient() {
           const getUiWorkspace = () => ctx.get?.('uiWorkspace')
           ctx.slots.inject('main', () =>
             ctx.slots.register({ name: 'main', key: PANEL_ID }, () =>
-              h(SuperAgentDashboard, { uiWorkspace: getUiWorkspace(), getUiWorkspace, connection: ctx.connection }),
+              h(SuperAgentDashboard, { uiWorkspace: getUiWorkspace(), getUiWorkspace, getService: (name: string) => ctx.get?.(name), connection: ctx.connection }),
             ),
           )
           ctx.slots.inject('sidebar.panellist', () =>
