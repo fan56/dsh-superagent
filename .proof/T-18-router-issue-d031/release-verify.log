@@ -1,0 +1,26 @@
+=== FINAL VERIFICATION 2027-01-01T07:40:46Z ===
+$ npm view @aiwayds/dsh-superagent version --registry=https://registry.npmjs.org
+0.3.22
+$ npm view @aiwayds/dsh-superagent dist-tags.latest --registry=https://registry.npmjs.org
+0.3.22
+$ npm view @aiwayds/dsh-superagent@0.3.22 dist.tarball --registry=https://registry.npmjs.org
+https://registry.npmjs.org/@aiwayds/dsh-superagent/-/dsh-superagent-0.3.22.tgz
+$ node (tarball HEAD + registry metadata)
+tarball status=200 content-type=application/octet-stream
+metadata status=200 latest=0.3.22 has0.3.22=true
+$ node (npm pack --dry-run manifest check)
+pack files=62 bad=[] has router-split=true has runtime=true
+$ gh pr view 10 --repo fan56/dsh-superagent --json number,state,mergedAt,mergeCommit,url,labels
+{"labels":[{"id":"LA_kwDOWl8AZM8AAAADMY1erw","name":"superagent","description":"","color":"0E8A16"},{"id":"LA_kwDOWl8AZM8AAAADMY2lqw","name":"track:TRK-25","description":"","color":"1D76DB"}],"mergeCommit":{"oid":"021e128222d326e72b14ac9fbdc86b21b163e95b"},"mergedAt":"2027-01-01T07:36:10Z","number":10,"state":"MERGED","url":"https://github.com/fan56/dsh-superagent/pull/10"}
+$ gh release view v0.3.22 --repo fan56/dsh-superagent --json tagName,url,isDraft,isPrerelease,createdAt
+{"createdAt":"2027-01-01T07:37:27Z","isDraft":false,"isPrerelease":false,"tagName":"v0.3.22","url":"https://github.com/fan56/dsh-superagent/releases/tag/v0.3.22"}
+$ gh api repos/fan56/dsh-superagent/actions/workflows
+{"total_count":0,"workflows":[]}$ gh run list --repo fan56/dsh-superagent --limit 5
+$ git ls-remote origin refs/heads/main refs/tags/v0.3.22
+06569e40e4da5cf37735d4c7799cdaeb6c50544a	refs/heads/main
+231d45a5a73b548d65b4db66a4d515a5cf49e40d	refs/tags/v0.3.22
+$ git log --oneline -4 origin/main
+06569e4 chore(release): v0.3.22 — router existing-issue update detection and parallel split
+021e128 Merge pull request #10 from fan56/sa/t-18-router-issue-d031
+a5770a0 feat: router existing-issue update detection and parallel requirement split
+faf7ff0 chore(release): v0.3.21 — two-track GitHub issue/PR triage, tracking labels, and Router deduplication

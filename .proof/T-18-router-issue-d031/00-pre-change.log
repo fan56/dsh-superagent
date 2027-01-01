@@ -1,0 +1,19 @@
+{
+  "lib": "/tmp/sa-t18-baseline/lib/index.js",
+  "updateScenario": {
+    "cardState": "done",
+    "createdIssues": 1,
+    "comments": 0,
+    "workers": 0,
+    "routerSessions": 0,
+    "planLlmCalls": 0
+  },
+  "splitScenario": {
+    "cardState": "routing",
+    "createdIssues": 0,
+    "comments": 0,
+    "workers": 0,
+    "routerSessions": 1,
+    "planLlmCalls": 0
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "total": 14,
+  "passed": 14,
+  "results": [
+    {
+      "id": "A-prompt",
+      "pass": true,
+      "detail": "prompt contains schema fields + issue #10 title/body context"
+    },
+    {
+      "id": "A-json",
+      "pass": true,
+      "detail": "only subRequirements JSON accepted; unrelated JSON rejected"
+    },
+    {
+      "id": "A-invalid-id",
+      "pass": true,
+      "detail": "nonexistent targetIssueId downgraded to create"
+    },
+    {
+      "id": "A-low-conf",
+      "pass": true,
+      "detail": "low confidence update downgraded to create"
+    },
+    {
+      "id": "A-update",
+      "pass": true,
+      "detail": "state=done createdIssues=0 comments=1 llmCalls=1 refs=[\"fan56/demo#10\"]"
+    },
+    {
+      "id": "A-auto-update-reuse",
+      "pass": true,
+      "detail": "createdIssues=0 comments=2 workers=1 state=in_progress"
+    },
+    {
+      "id": "B-parallel-split",
+      "pass": true,
+      "detail": "createdIssues=3 tracks=3 dispatches=3 workers=3 state=in_progress refs=[\"fan56/demo#101\",\"fan56/demo#102\",\"fan56/demo#103\"]"
+    },
+    {
+      "id": "B-worker-mandates",
+      "pass": true,
+      "detail": "worker followups=3; each carries one distinct mandate"
+    },
+    {
+      "id": "B-issue-only",
+      "pass": true,
+      "detail": "issue_only createdIssues=5 refs=[\"fan56/demo#104\",\"fan56/demo#105\"] workers=3"
+    },
+    {
+      "id": "C-coupled-merge",
+      "pass": true,
+      "detail": "createdIssues=1 tracks=1 workers=1 note=已创建 1 个独立 Issue fan56/demo#101；已并行派发 1 个 Worker（确定性校验调整 1 处）"
+    },
+    {
+      "id": "D-bad-id-fallback",
+      "pass": true,
+      "detail": "comments=0 createdIssues=1 note=已创建 1 个独立 Issue fan56/demo#101（确定性校验调整 1 处）"
+    },
+    {
+      "id": "D-low-conf-fallback",
+      "pass": true,
+      "detail": "comments=0 createdIssues=2"
+    },
+    {
+      "id": "D-invalid-json-router-fallback",
+      "pass": true,
+      "detail": "createdIssues=2 routerSessions=1 state=routing"
+    },
+    {
+      "id": "D-router-tool-count",
+      "pass": true,
+      "detail": "router scoped tools=9"
+    }
+  ]
+}

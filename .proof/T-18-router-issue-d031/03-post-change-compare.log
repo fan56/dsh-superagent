@@ -1,0 +1,19 @@
+{
+  "lib": "/Users/qingguee/repo/worktree/dsh-superagent--t-18-router-issue-d031/lib/index.js",
+  "updateScenario": {
+    "cardState": "done",
+    "createdIssues": 0,
+    "comments": 1,
+    "workers": 0,
+    "routerSessions": 0,
+    "planLlmCalls": 1
+  },
+  "splitScenario": {
+    "cardState": "in_progress",
+    "createdIssues": 2,
+    "comments": 0,
+    "workers": 2,
+    "routerSessions": 0,
+    "planLlmCalls": 1
+  }
+}

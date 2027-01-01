@@ -1,0 +1,15 @@
+PASS A-prompt — prompt contains schema fields + issue #10 title/body context
+PASS A-json — only subRequirements JSON accepted; unrelated JSON rejected
+PASS A-invalid-id — nonexistent targetIssueId downgraded to create
+PASS A-low-conf — low confidence update downgraded to create
+PASS A-update — state=done createdIssues=0 comments=1 llmCalls=1 refs=["fan56/demo#10"]
+PASS A-auto-update-reuse — createdIssues=0 comments=2 workers=1 state=in_progress
+PASS B-parallel-split — createdIssues=3 tracks=3 dispatches=3 workers=3 state=in_progress refs=["fan56/demo#101","fan56/demo#102","fan56/demo#103"]
+PASS B-worker-mandates — worker followups=3; each carries one distinct mandate
+PASS B-issue-only — issue_only createdIssues=5 refs=["fan56/demo#104","fan56/demo#105"] workers=3
+PASS C-coupled-merge — createdIssues=1 tracks=1 workers=1 note=已创建 1 个独立 Issue fan56/demo#101；已并行派发 1 个 Worker（确定性校验调整 1 处）
+PASS D-bad-id-fallback — comments=0 createdIssues=1 note=已创建 1 个独立 Issue fan56/demo#101（确定性校验调整 1 处）
+PASS D-low-conf-fallback — comments=0 createdIssues=2
+PASS D-invalid-json-router-fallback — createdIssues=2 routerSessions=1 state=routing
+PASS D-router-tool-count — router scoped tools=9
+SUMMARY 14/14 PASS
