@@ -7,7 +7,7 @@
  * - Request state: terminal > attention > in_progress > dispatched > clarifying/routing/queued
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type {
   CompletionNotice,
@@ -20,6 +20,7 @@ import type {
   LinkedPrRecord,
   LocalTrackRecord,
   ManagedSession,
+  OutboundMessage,
   QuestionCategory,
   QuestionItemSnapshot,
   QuestionPriority,
@@ -29,6 +30,9 @@ import type {
   RouterInboxItem,
   SourceProvider,
   SuperAgentStateData,
+  TicketRecord,
+  TicketRelatedRef,
+  RemoteThreadRef,
   TrackedWorktreeRecord,
   UserRequestCard,
   WorkerSnapshot,
@@ -36,6 +40,8 @@ import type {
   WorkspaceConfig,
 } from './types.ts'
 import { completionDedupeKey } from './recent.ts'
+import { migrateStateToTicketModel } from './migration.ts'
+import { isLoopbackOrTestHost, normalizeHostKey, normalizeTicketId, threadKey } from './tickets.ts'
 
 const MAX_REQUESTS = 200
 const MAX_DISPATCHES = 400
@@ -48,6 +54,8 @@ const MAX_EVALS = 300
 const MAX_COMPLETIONS = 100
 const MAX_TRACKS = 200
 const MAX_WORKTREES = 2500
+const MAX_TICKETS = 500
+const MAX_OUTBOX = 1000
 
 export function createEmptyState(): SuperAgentStateData {
   return {
@@ -69,6 +77,10 @@ export function createEmptyState(): SuperAgentStateData {
     worktrees: [],
     evals: [],
     completions: [],
+    tickets: [],
+    outbox: [],
+    remoteQueue: { queue: [], running: [], starts: [] },
+    schemaVersion: 2,
     runtime: {
       routerState: 'idle',
       paused: false,
@@ -147,11 +159,18 @@ export function isSessionAwaitingReview(s: Pick<ManagedSession, 'state' | 'await
   return s.awaitingReview === true || (s.state === 'idle' && s.awaitingReview !== false)
 }
 
+export interface StoreOptions {
+  githubHost?: string
+  gitlabHost?: string
+}
+
 export class SuperAgentStore {
   readonly filePath: string
   data: SuperAgentStateData
+  private readonly options: StoreOptions
 
-  constructor(stateDir: string) {
+  constructor(stateDir: string, options: StoreOptions = {}) {
+    this.options = options
     this.filePath = path.join(stateDir, 'state.json')
     mkdirSync(stateDir, { recursive: true })
     this.data = this.load()
@@ -159,8 +178,72 @@ export class SuperAgentStore {
 
   private load(): SuperAgentStateData {
     if (!existsSync(this.filePath)) return createEmptyState()
+    let raw: Partial<SuperAgentStateData> & Record<string, unknown>
     try {
-      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<SuperAgentStateData>
+      const parsed: unknown = JSON.parse(readFileSync(this.filePath, 'utf8'))
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('state root is not a JSON object')
+      }
+      raw = parsed as Partial<SuperAgentStateData> & Record<string, unknown>
+    } catch (error) {
+      // Never fall back to an empty state here: the next save() would overwrite
+      // the only copy of the user's real state.
+      throw new Error(`SuperAgent state file ${this.filePath} is unreadable or invalid JSON; refusing to replace it with an empty state: ${errorMessage(error)}`, { cause: error })
+    }
+    let migration: ReturnType<typeof migrateStateToTicketModel>
+    try {
+      migration = migrateStateToTicketModel(raw, {
+        ...(this.options.githubHost ? { githubHost: this.options.githubHost } : {}),
+        ...(this.options.gitlabHost ? { gitlabHost: this.options.gitlabHost } : {}),
+      })
+    } catch (error) {
+      throw new Error(`Ticket migration failed for ${this.filePath}; the original state was left untouched: ${errorMessage(error)}`, { cause: error })
+    }
+    const migrated = migration.data as Partial<SuperAgentStateData> & Record<string, unknown>
+    if (migration.changed) {
+      const timestamp = Date.now()
+      // Back up everything that this migration may rewrite before touching state.
+      copyFileSync(this.filePath, `${this.filePath}.bak-ticket-migration-${timestamp}`)
+      this.backupLegacyTrackFiles(raw, timestamp)
+      this.data = this.normalizeLoaded(migrated)
+      this.writeRaw()
+      return this.data
+    }
+    this.data = this.normalizeLoaded(migrated)
+    return this.data
+  }
+
+  /** Copy every existing legacy TRACK.md so a migration can always be rolled back. */
+  private backupLegacyTrackFiles(raw: Partial<SuperAgentStateData> & Record<string, unknown>, timestamp: number): void {
+    const tracks = Array.isArray(raw.tracks) ? raw.tracks : []
+    const tracksRoot = path.join(path.dirname(this.filePath), 'tracks')
+    let backupDir: string | undefined
+    for (const track of tracks) {
+      if (!track || typeof track !== 'object') continue
+      const rec = track as { id?: unknown; trackFile?: unknown; trackDir?: unknown }
+      const rawId = typeof rec.id === 'string' && rec.id ? rec.id : 'track'
+      const safeId = rawId.replace(/[^A-Za-z0-9_.-]/g, '_') || 'track'
+      const candidates = [
+        typeof rec.trackFile === 'string' && rec.trackFile ? rec.trackFile : undefined,
+        typeof rec.trackDir === 'string' && rec.trackDir ? path.join(rec.trackDir, 'TRACK.md') : undefined,
+        path.join(tracksRoot, safeId, 'TRACK.md'),
+      ].filter((candidate): candidate is string => Boolean(candidate))
+      const source = candidates.find(candidate => existsSync(candidate))
+      if (!source) continue
+      backupDir ??= path.join(tracksRoot, `.bak-ticket-migration-${timestamp}`)
+      mkdirSync(backupDir, { recursive: true })
+      copyFileSync(source, path.join(backupDir, `${safeId}-TRACK.md`))
+    }
+  }
+
+  private writeRaw(): void {
+    mkdirSync(path.dirname(this.filePath), { recursive: true })
+    const tmp = `${this.filePath}.tmp.${process.pid}`
+    writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8')
+    renameSync(tmp, this.filePath)
+  }
+
+  private normalizeLoaded(raw: Partial<SuperAgentStateData> & Record<string, unknown>): SuperAgentStateData {
       const rawSessions = Array.isArray(raw.sessions) ? raw.sessions : []
       let maxSeq = 0
       const sessions: ManagedSession[] = rawSessions.map((s, idx) => {
@@ -172,9 +255,6 @@ export class SuperAgentStore {
         if (Number.isFinite(num) && num > maxSeq) maxSeq = num
         return { ...s, ticketKey }
       })
-      const nextTicketSeq = typeof raw.nextTicketSeq === 'number' && raw.nextTicketSeq > maxSeq
-        ? Math.floor(raw.nextTicketSeq)
-        : Math.max(1, maxSeq + 1)
       const tracks = Array.isArray(raw.tracks) ? raw.tracks : []
       const rawWorktrees: TrackedWorktreeRecord[] = Array.isArray(raw.worktrees) ? raw.worktrees : []
       const wtByPath = new Set(rawWorktrees.filter(w => w && w.path).map(w => path.resolve(w.path)))
@@ -211,6 +291,17 @@ export class SuperAgentStore {
       const nextTrackSeq = typeof raw.nextTrackSeq === 'number' && raw.nextTrackSeq > maxTrackSeq
         ? Math.floor(raw.nextTrackSeq)
         : Math.max(1, maxTrackSeq + 1)
+      const tickets = Array.isArray(raw.tickets) ? raw.tickets as TicketRecord[] : []
+      for (const t of tickets) {
+        const n = Number.parseInt(String(t.id).replace(/^T-/i, ''), 10)
+        if (Number.isFinite(n) && n > maxSeq) maxSeq = n
+      }
+      const nextTicketSeq = typeof raw.nextTicketSeq === 'number' && raw.nextTicketSeq > maxSeq
+        ? Math.floor(raw.nextTicketSeq)
+        : Math.max(1, maxSeq + 1)
+      const remoteQueueRaw = raw.remoteQueue && typeof raw.remoteQueue === 'object'
+        ? raw.remoteQueue as Partial<SuperAgentStateData['remoteQueue']>
+        : {}
       return {
         version: 1,
         nextTicketSeq,
@@ -240,6 +331,17 @@ export class SuperAgentStore {
         worktrees,
         evals: Array.isArray(raw.evals) ? raw.evals : [],
         completions: Array.isArray(raw.completions) ? raw.completions : [],
+        tickets,
+        outbox: Array.isArray(raw.outbox) ? raw.outbox as OutboundMessage[] : [],
+        remoteQueue: {
+          queue: Array.isArray(remoteQueueRaw.queue) ? remoteQueueRaw.queue.filter((v): v is string => typeof v === 'string') : [],
+          running: Array.isArray(remoteQueueRaw.running) ? remoteQueueRaw.running.filter((v): v is string => typeof v === 'string') : [],
+          starts: Array.isArray(remoteQueueRaw.starts) ? remoteQueueRaw.starts.filter((v): v is number => typeof v === 'number') : [],
+          ...(typeof remoteQueueRaw.drainedAt === 'number' ? { drainedAt: remoteQueueRaw.drainedAt } : {}),
+          ...(typeof remoteQueueRaw.rateLimitNotifiedAt === 'number' ? { rateLimitNotifiedAt: remoteQueueRaw.rateLimitNotifiedAt } : {}),
+        },
+        schemaVersion: 2,
+        ...(typeof raw.ticketModelMigratedAt === 'number' ? { ticketModelMigratedAt: raw.ticketModelMigratedAt } : {}),
         runtime: {
           routerState: raw.runtime?.routerState ?? 'idle',
           paused: raw.runtime?.paused ?? false,
@@ -252,17 +354,11 @@ export class SuperAgentStore {
           ...(raw.runtime?.lastTickAt ? { lastTickAt: raw.runtime.lastTickAt } : {}),
         },
       }
-    } catch {
-      return createEmptyState()
-    }
   }
 
   save(): void {
     this.prune()
-    mkdirSync(path.dirname(this.filePath), { recursive: true })
-    const tmp = `${this.filePath}.tmp.${process.pid}`
-    writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8')
-    renameSync(tmp, this.filePath)
+    this.writeRaw()
   }
 
   private prune(): void {
@@ -312,6 +408,16 @@ export class SuperAgentStore {
         .sort((a, b) => (a.cleanedAt || a.lastUsedAt || a.createdAt) - (b.cleanedAt || b.lastUsedAt || b.createdAt))
         .slice(-Math.max(0, MAX_WORKTREES - keepLive.length))
       this.data.worktrees = [...rest, ...keepLive]
+    }
+    if (this.data.tickets.length > MAX_TICKETS) {
+      const keepOpen = this.data.tickets.filter(t => t.status === 'open')
+      const rest = this.data.tickets.filter(t => t.status !== 'open').slice(-(Math.max(0, MAX_TICKETS - keepOpen.length)))
+      this.data.tickets = [...rest, ...keepOpen]
+    }
+    if (this.data.outbox.length > MAX_OUTBOX) {
+      const pending = this.data.outbox.filter(m => m.state === 'pending')
+      const rest = this.data.outbox.filter(m => m.state !== 'pending').slice(-(Math.max(0, MAX_OUTBOX - pending.length)))
+      this.data.outbox = [...rest, ...pending]
     }
   }
 
@@ -481,6 +587,184 @@ export class SuperAgentStore {
     return this.data.tracks.find(t => t.id === trackId)
   }
 
+  allocateTicketId(): string {
+    const used = new Set<string>([
+      ...this.data.sessions.map(s => s.ticketKey.toUpperCase()),
+      ...this.data.tickets.map(t => t.id.toUpperCase()),
+      ...this.data.tracks.map(t => t.ticketId?.toUpperCase() ?? ''),
+    ].filter(Boolean))
+    let seq = Math.max(1, Math.floor(this.data.nextTicketSeq ?? 1))
+    while (used.has(`T-${seq}`)) seq += 1
+    this.data.nextTicketSeq = seq + 1
+    return `T-${seq}`
+  }
+
+  createTicketForRequest(input: {
+    requestId: string
+    title: string
+    requirement: string
+    repos?: string[]
+    kindHint?: TicketRecord['kindHint']
+    writeAccess?: boolean
+    originProvider?: TicketRecord['origin']['provider']
+    originThread?: RemoteThreadRef
+    originAuthor?: string
+    originAuthorRole?: TicketRecord['origin']['authorRole']
+    trustedHumanInstruction?: boolean
+    repoScopes?: TicketRecord['repoScopes']
+    remoteSource?: boolean
+    legacyTrackIds?: string[]
+    now?: number
+  }): { ok: true; ticket: TicketRecord; created: boolean } {
+    const existing = this.data.tickets.find(t => t.origin.requestId === input.requestId)
+      ?? (() => {
+        const req = this.data.requests.find(r => r.id === input.requestId)
+        return req?.ticketId ? this.getTicket(req.ticketId) : undefined
+      })()
+    if (existing) return { ok: true, ticket: existing, created: false }
+    const now = input.now ?? Date.now()
+    const id = this.allocateTicketId()
+    const ticket: TicketRecord = {
+      id,
+      title: input.title.trim().slice(0, 120) || id,
+      requirement: input.requirement,
+      kindHint: input.kindHint ?? 'execution',
+      repos: [...new Set((input.repos ?? []).map(r => r.trim()).filter(Boolean))],
+      ...(input.repoScopes?.length ? { repoScopes: input.repoScopes } : {}),
+      writeAccess: input.writeAccess === true,
+      origin: {
+        requestId: input.requestId,
+        provider: input.originProvider ?? (input.originThread?.provider ?? 'chat'),
+        ...(input.originThread ? { thread: input.originThread, channel: input.originThread } : {}),
+        ...(input.originAuthor ? { author: input.originAuthor } : {}),
+        ...(input.originAuthorRole ? { authorRole: input.originAuthorRole } : {}),
+        ...(input.trustedHumanInstruction !== undefined ? { trustedHumanInstruction: input.trustedHumanInstruction } : {}),
+      },
+      threads: input.originThread
+        ? [{ ref: input.originThread, mode: input.originThread.kind === 'pr' ? 'incoming' : 'own', addedAt: now, addedBy: 'origin' }]
+        : [],
+      ownPrs: [],
+      relatedRefs: [],
+      assignments: [],
+      status: 'open',
+      ...(input.remoteSource ? { remoteSource: true } : {}),
+      ...(input.legacyTrackIds?.length ? { legacyTrackIds: input.legacyTrackIds } : {}),
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.data.tickets.push(ticket)
+    const req = this.data.requests.find(r => r.id === input.requestId)
+    if (req) {
+      req.ticketId = id
+      req.updatedAt = now
+    }
+    this.save()
+    return { ok: true, ticket, created: true }
+  }
+
+  upsertTicket(ticket: TicketRecord): TicketRecord {
+    const idx = this.data.tickets.findIndex(t => t.id === ticket.id)
+    ticket.updatedAt = Date.now()
+    if (idx >= 0) this.data.tickets[idx] = ticket
+    else this.data.tickets.push(ticket)
+    this.save()
+    return ticket
+  }
+
+  getTicket(ticketId: string | undefined | null): TicketRecord | undefined {
+    const raw = String(ticketId ?? '').trim()
+    if (!raw) return undefined
+    const normalized = normalizeTicketId(raw)
+    if (normalized) {
+      const exact = this.data.tickets.find(t => t.id.toUpperCase() === normalized)
+      if (exact) return exact
+    }
+    const legacy = raw.replace(/^#/, '').toUpperCase()
+    return this.data.tickets.find(t => (t.legacyTrackIds ?? []).some(id => id.toUpperCase() === legacy))
+  }
+
+  /** All formal subscribers (own/incoming) of a remote Thread. Context-only subscriptions are not owners. */
+  findTicketsByThread(ref: RemoteThreadRef): TicketRecord[] {
+    const key = threadKey(ref)
+    if (!key) return []
+    return this.data.tickets.filter(t => t.threads.some(th =>
+      threadKey(th.ref) === key && (th.mode === 'own' || th.mode === 'incoming')))
+  }
+
+  /** Context-only subscribers of a remote Thread: receive input for context, never ownership/reply rights. */
+  findContextTicketsByThread(ref: RemoteThreadRef): TicketRecord[] {
+    const key = threadKey(ref)
+    if (!key) return []
+    return this.data.tickets.filter(t => t.threads.some(th =>
+      threadKey(th.ref) === key && th.mode === 'context'))
+  }
+
+  findTicketByThread(ref: RemoteThreadRef): TicketRecord | undefined {
+    return this.findTicketsByThread(ref)[0]
+  }
+
+  findTicketByRef(params: {
+    ticketId?: string
+    legacyTrackId?: string
+    ticketKey?: string
+    provider?: SourceProvider
+    host?: string
+    repo?: string
+    issueNumbers?: readonly number[]
+    prNumber?: number
+    url?: string
+    thread?: RemoteThreadRef
+  }): TicketRecord | undefined {
+    const id = params.ticketId?.trim() || params.ticketKey?.trim()
+    if (id) {
+      const byId = this.getTicket(id)
+      if (byId) return byId
+    }
+    if (params.legacyTrackId) {
+      const legacy = params.legacyTrackId.trim().toUpperCase()
+      const byLegacy = this.data.tickets.find(t => (t.legacyTrackIds ?? []).some(x => x.toUpperCase() === legacy))
+      if (byLegacy) return byLegacy
+    }
+    if (params.thread) {
+      const byThread = this.findTicketByThread(params.thread)
+      if (byThread) return byThread
+      if (!params.repo) return byThread
+    }
+    const repoLower = params.repo?.trim().toLowerCase() ?? ''
+    let hostKey = normalizeHostKey(params.host)
+    if (!hostKey && params.url) hostKey = normalizeHostKey(params.url)
+    const matches = (candidate: { provider?: SourceProvider; host?: string; repo?: string }): boolean => {
+      if (params.provider && candidate.provider && candidate.provider !== params.provider) return false
+      if (repoLower && String(candidate.repo ?? '').toLowerCase() !== repoLower) return false
+      // When a host is supplied, a candidate without a host cannot be proven equal; never match across hosts.
+      if (hostKey && normalizeHostKey(candidate.host) !== hostKey) return false
+      return true
+    }
+    const issueNums = new Set((params.issueNumbers ?? []).filter(n => Number.isFinite(n) && n > 0))
+    const prNum = params.prNumber && params.prNumber > 0 ? params.prNumber : undefined
+    const urlNorm = params.url ? String(params.url).trim().replace(/\/+$/, '').toLowerCase() : ''
+    for (const t of this.data.tickets) {
+      if (issueNums.size > 0) {
+        if (t.remoteIssue && issueNums.has(t.remoteIssue.number) && matches(t.remoteIssue)) return t
+        if (t.origin?.thread?.kind === 'issue' && issueNums.has(t.origin.thread.number) && matches(t.origin.thread)) return t
+        for (const th of t.threads) {
+          if (th.mode !== 'context' && th.ref.kind === 'issue' && issueNums.has(th.ref.number) && matches(th.ref)) return t
+        }
+      }
+      if (prNum !== undefined || urlNorm) {
+        for (const p of t.ownPrs) {
+          if (prNum !== undefined && p.number === prNum && matches(p)) return t
+          if (urlNorm && p.url.trim().replace(/\/+$/, '').toLowerCase() === urlNorm) return t
+        }
+        if (t.origin?.thread?.kind === 'pr' && prNum !== undefined && t.origin.thread.number === prNum && matches(t.origin.thread)) return t
+        for (const th of t.threads) {
+          if (th.mode !== 'context' && th.ref.kind === 'pr' && prNum !== undefined && th.ref.number === prNum && matches(th.ref)) return t
+        }
+      }
+    }
+    return undefined
+  }
+
   findTrackByRemoteRef(params: {
     provider?: SourceProvider
     repo?: string
@@ -490,113 +774,29 @@ export class SuperAgentStore {
     ticketKey?: string
     url?: string
   }): LocalTrackRecord | undefined {
-    const repoLower = params.repo ? params.repo.trim().toLowerCase() : ''
-    const urlNorm = params.url ? params.url.trim().replace(/\/+$/, '').toLowerCase() : ''
-    const matchesRepo = (candidateRepo?: string): boolean => {
-      if (!repoLower) return true
-      if (!candidateRepo) return false
-      return candidateRepo.trim().toLowerCase() === repoLower
+    // Legacy compatibility accessor: ownership is resolved from the Ticket model
+    // (legacyTrackIds / T-n / remote coordinates), never from labels or artifact URLs.
+    const ticket = this.findTicketByRef({
+      ...(params.trackId ? { legacyTrackId: params.trackId } : {}),
+      ...(params.ticketKey ? { ticketId: params.ticketKey } : {}),
+      ...(params.provider ? { provider: params.provider } : {}),
+      ...(params.repo ? { repo: params.repo } : {}),
+      ...(params.issueNumbers ? { issueNumbers: params.issueNumbers } : {}),
+      ...(params.prNumber ? { prNumber: params.prNumber } : {}),
+      ...(params.url ? { url: params.url } : {}),
+    })
+    if (ticket) {
+      const byLegacy = modelTrackId(this.data.tracks, ticket)
+      if (byLegacy) return byLegacy
     }
-
-    // 1. Exact trackId (TRK-n)
     if (params.trackId) {
       const tr = this.data.tracks.find(t => t.id.toUpperCase() === params.trackId!.trim().toUpperCase())
       if (tr) return tr
     }
-
-    // 2. Exact ticketKey (T-n) -> session.trackId
     if (params.ticketKey) {
       const sess = this.getSessionByTicketKey(params.ticketKey)
-      if (sess?.trackId) {
-        const tr = this.getTrack(sess.trackId)
-        if (tr) return tr
-      }
-      if (sess) {
-        const tr = this.data.tracks.find(t => t.sessionIds.includes(sess.id))
-        if (tr) return tr
-      }
+      if (sess?.trackId) return this.getTrack(sess.trackId)
     }
-
-    // 3. Exact PR match across linkedPrs, issues(kind==='pr'), url, and session.artifactUrls
-    if ((params.prNumber && params.prNumber > 0) || urlNorm) {
-      const prNum = params.prNumber && params.prNumber > 0 ? params.prNumber : undefined
-      const prPathSuffix = prNum ? `/pull/${prNum}` : ''
-      const mrPathSuffix = prNum ? `/-/merge_requests/${prNum}` : ''
-      const urlMatchesPr = (rawUrl?: string): boolean => {
-        if (!rawUrl) return false
-        const norm = rawUrl.trim().replace(/\/+$/, '').toLowerCase()
-        if (urlNorm && norm === urlNorm) return true
-        if (!prNum) return false
-        const hasPath = norm.endsWith(prPathSuffix) || norm.includes(`${prPathSuffix}/`)
-          || norm.endsWith(mrPathSuffix) || norm.includes(`${mrPathSuffix}/`)
-        if (!hasPath) return false
-        if (!repoLower) return true
-        return norm.includes(`/${repoLower}${prPathSuffix}`) || norm.includes(`/${repoLower}${mrPathSuffix}`)
-      }
-      for (const tr of this.data.tracks) {
-        if (params.provider && tr.linkedPrs?.some(p =>
-          p.provider === params.provider
-          && matchesRepo(p.repo)
-          && ((prNum && p.number === prNum) || (urlNorm && p.url.trim().replace(/\/+$/, '').toLowerCase() === urlNorm))
-        )) return tr
-        if (!params.provider && tr.linkedPrs?.some(p =>
-          matchesRepo(p.repo)
-          && ((prNum && p.number === prNum) || (urlNorm && p.url.trim().replace(/\/+$/, '').toLowerCase() === urlNorm))
-        )) return tr
-        if (tr.issues.some(iss =>
-          iss.kind === 'pr'
-          && matchesRepo(iss.repo)
-          && ((prNum && iss.iid === prNum) || (urlNorm && iss.url.trim().replace(/\/+$/, '').toLowerCase() === urlNorm))
-        )) return tr
-        if (urlNorm && tr.issues.some(iss => iss.url.trim().replace(/\/+$/, '').toLowerCase() === urlNorm)) {
-          return tr
-        }
-      }
-      for (const sess of this.data.sessions) {
-        if (!sess.artifactUrls?.length) continue
-        if (sess.artifactUrls.some(u => urlMatchesPr(u))) {
-          const tr = sess.trackId
-            ? this.getTrack(sess.trackId)
-            : this.data.tracks.find(t => t.sessionIds.includes(sess.id))
-          if (tr) return tr
-        }
-      }
-    }
-
-    // 4. Exact Issue match across track.issues, session.issue, and legacy requirement prefix
-    const issueNums = (params.issueNumbers ?? []).filter(n => Number.isFinite(n) && n > 0)
-    if (issueNums.length > 0) {
-      const numSet = new Set(issueNums)
-      for (const tr of this.data.tracks) {
-        if (tr.issues.some(iss =>
-          iss.kind !== 'pr'
-          && (!params.provider || !iss.provider || iss.provider === params.provider)
-          && matchesRepo(iss.repo)
-          && numSet.has(iss.iid)
-        )) return tr
-      }
-      for (const sess of this.data.sessions) {
-        const iss = sess.issue
-        if (!iss || iss.kind === 'pr') continue
-        if (params.provider && iss.provider && iss.provider !== params.provider) continue
-        if (!matchesRepo(iss.repo) || !numSet.has(iss.iid)) continue
-        const tr = sess.trackId
-          ? this.getTrack(sess.trackId)
-          : this.data.tracks.find(t => t.sessionIds.includes(sess.id))
-        if (tr) return tr
-      }
-      for (const tr of this.data.tracks) {
-        const reqText = tr.requirement ?? ''
-        const legacyMatch = /^\[(GitHub|GitLab)\s+([^\s#\]]+)#(\d+)\]/i.exec(reqText.trim())
-        if (!legacyMatch) continue
-        const legProvider: SourceProvider = legacyMatch[1].toLowerCase() === 'github' ? 'github' : 'gitlab'
-        const legRepo = legacyMatch[2]
-        const legNum = Number.parseInt(legacyMatch[3], 10)
-        if (params.provider && legProvider !== params.provider) continue
-        if (matchesRepo(legRepo) && numSet.has(legNum)) return tr
-      }
-    }
-
     return undefined
   }
 
@@ -752,4 +952,16 @@ export class SuperAgentStore {
       }
     })
   }
+}
+
+function modelTrackId(tracks: readonly LocalTrackRecord[], ticket: TicketRecord): LocalTrackRecord | undefined {
+  for (const legacyId of ticket.legacyTrackIds ?? []) {
+    const found = tracks.find(t => t.id.toUpperCase() === legacyId.toUpperCase())
+    if (found) return found
+  }
+  return tracks.find(t => t.ticketId === ticket.id)
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }

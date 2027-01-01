@@ -180,11 +180,13 @@ test('pure label/linkage parsers and SuperAgent PR detector', () => {
   assert.equal(parseTicketKeyFromText('Working on T-14'), 'T-14')
 
   assert.equal(isSuperAgentManagedPr({ body: `Fix\n${BOT_MARKER}` }), true)
-  assert.equal(isSuperAgentManagedPr({ body: 'SuperAgent-Track: TRK-3' }), true)
-  assert.equal(isSuperAgentManagedPr({ labels: ['superagent'] }), true)
-  assert.equal(isSuperAgentManagedPr({ labels: ['track:TRK-8'] }), true)
+  assert.equal(isSuperAgentManagedPr({ body: '<!-- dsh-superagent:ticket=T-20 -->' }), true)
+  // Legacy plain-text track lines and labels are NOT ownership proof anymore.
+  assert.equal(isSuperAgentManagedPr({ body: 'SuperAgent-Track: TRK-3' }), false)
+  assert.equal(isSuperAgentManagedPr({ labels: ['superagent'] }), false)
+  assert.equal(isSuperAgentManagedPr({ labels: ['track:TRK-8'] }), false)
   assert.equal(isSuperAgentManagedPr({ headBranch: 'sa/t-12-something-1a2b' }), true)
-  assert.equal(isSuperAgentManagedPr({ labels: ['bug', 'custom-sa'], prLabel: 'custom-sa' }), true)
+  assert.equal(isSuperAgentManagedPr({ labels: ['bug', 'custom-sa'], prLabel: 'custom-sa' }), false)
   assert.equal(isSuperAgentManagedPr({ body: 'Manual PR', labels: ['bug'], headBranch: 'feat/human' }), false)
 
   const refs = extractRemoteIssuePrRefs('Check PR #12 and https://github.com/fan56/demo/issues/34 color: #123456 T-9 TRK-4')
@@ -255,7 +257,8 @@ test('pollGitHubRepo classifies external/self issues, PRs, SuperAgent-managed PR
     )
     assert.equal(res.linkedPrs.length, 1)
     assert.equal(res.linkedPrs[0].issueIid, 4)
-    assert.equal(res.linkedPrs[0].trackIdHint, 'TRK-9')
+    // track:* labels never populate routing hints anymore (branch anchor still gives T-9).
+    assert.equal(res.linkedPrs[0].trackIdHint, undefined)
     assert.equal(res.linkedPrs[0].ticketKeyHint, 'T-9')
     assert.deepEqual(res.linkedPrs[0].linkedIssueNumbers, [2])
 
@@ -267,6 +270,7 @@ test('pollGitHubRepo classifies external/self issues, PRs, SuperAgent-managed PR
     assert.deepEqual(res.accepted.find(t => t.issueIid === 3)?.linkedIssueNumbers, [2])
     assert.equal(res.accepted.filter(t => t.kind === 'issue_comment').length, 1)
     assert.equal(res.accepted.find(t => t.kind === 'issue_comment')?.noteId, 102)
+    // Bot-authored new PRs and unmentioned comments are filtered; unmentioned mention filters stay.
     assert.ok(res.filtered.some(f => f.title.includes('#5')))
     assert.ok(res.filtered.some(f => f.title.includes('#101')))
   } finally {
@@ -274,7 +278,7 @@ test('pollGitHubRepo classifies external/self issues, PRs, SuperAgent-managed PR
   }
 })
 
-test('runtime two-track triage, lazy Track creation, PR labeling, self-linkage, and dedup', async () => {
+test('runtime remote intake deterministically creates Tickets, applies trust writes, no labels, and is idempotent', async () => {
   const mock = makeGitHubMock({
     issues: [
       { number: 10, title: 'External crash report', body: 'App crashes on startup', state: 'open', labels: [], user: { login: 'alice', type: 'User' }, html_url: 'http://local/issues/10' },
@@ -301,133 +305,50 @@ test('runtime two-track triage, lazy Track creation, PR labeling, self-linkage, 
       githubWatchIssueCreate: true,
       githubWatchPrCreate: true,
       githubWatchIssueComment: true,
-      githubRequireLabelOrMention: true,
+      githubRequireLabelOrMention: false,
       notifyGitHubComment: true,
     })
     await dispatchRpc(runtime, 'github/repo/upsert', { repo: 'fan56/demo', localPath: dir, branch: 'main' })
-    const ws = runtime.store.upsertWorkspace({
-      id: 'ws_demo', name: 'demo', cwd: dir, description: '', tags: [],
-      defaultOrchestrator: false, maxConcurrency: 4, worktreeIsolation: false,
-      createdAt: Date.now(), updatedAt: Date.now(),
-    })
 
-    // 1. Poll ingests 3 items; NO Track is eagerly created before Router dispatches!
-    const poll1 = await dispatchRpc(runtime, 'github/poll', { repo: 'fan56/demo' })
-    assert.equal(poll1.result.pulled, 3)
-    assert.equal(runtime.store.data.tracks.length, 0)
-
-    const extReq = runtime.store.data.requests.find(r => r.sourceTrigger?.number === 10)
-    const selfIssueReq = runtime.store.data.requests.find(r => r.sourceTrigger?.number === 20)
-    const selfPrReq = runtime.store.data.requests.find(r => r.sourceTrigger?.number === 30)
-    assert.equal(extReq.sourceTrigger.intakePolicy, 'external_triage')
-    assert.equal(selfIssueReq.sourceTrigger.intakePolicy, 'self_fix')
-    assert.equal(selfPrReq.sourceTrigger.intakePolicy, 'self_pr_review')
-
-    // 2. Dispatch external issue -> read-only mandate, track:TRK-1 label, NO superagent label, NO GitHub auto-comment.
-    const extDisp = await runtime.dispatchTask({
-      requestId: extReq.id, workspaceId: ws.id, title: 'Analyze #10', mandate: 'Analyze crash', mode: 'new',
-    })
-    assert.equal(extDisp.ok, true)
-    const extTrack = runtime.store.getTrack(runtime.store.getSession(extDisp.sessionId).trackId)
-    assert.equal(extTrack.intakePolicy, 'external_triage')
-    const extPrompt = host.prompts.get(extDisp.sessionId).map(p => p.text).join('\n')
-    assert.match(extPrompt, /external_triage/)
-    assert.match(extPrompt, /STRICTLY FORBIDDEN/)
-    await new Promise(r => setTimeout(r, 30))
-    const labelsOn10 = mock.state.addedLabels.filter(a => a.number === 10).flatMap(a => a.labels)
-    assert.ok(labelsOn10.includes(formatTrackLabel(extTrack.id)))
-    assert.equal(labelsOn10.includes('superagent'), false)
-    const extSess = runtime.store.getSession(extDisp.sessionId)
-    extSess.state = 'idle'
-    extSess.lastSummary = 'Read-only report complete'
-    await runtime.syncSessionTrackAndNotify(extSess)
-    assert.equal(mock.state.postedComments.filter(c => c.number === 10).length, 0)
-
-    // 3. Dispatch self issue -> self_fix mandate, detects SA PR #25 -> auto-labels superagent + track + issue:#20.
-    const fixDisp = await runtime.dispatchTask({
-      requestId: selfIssueReq.id, workspaceId: ws.id, title: 'Fix #20', mandate: 'Fix timeout', mode: 'new',
-    })
-    const fixSess = runtime.store.getSession(fixDisp.sessionId)
-    const fixTrack = runtime.store.getTrack(fixSess.trackId)
-    assert.equal(fixTrack.intakePolicy, 'self_fix')
-    const fixPrompt = host.prompts.get(fixDisp.sessionId).map(p => p.text).join('\n')
-    assert.match(fixPrompt, /self_fix/)
-    assert.match(fixPrompt, /Closes #20/)
-    assert.match(fixPrompt, /superagent/)
-    host.emit('session/event', { id: fixDisp.sessionId }, {
-      type: 'tool/result',
-      data: { message: { content: [{ type: 'text', text: 'Opened http://local/pull/25' }] } },
-    })
-    // Also trigger sync via artifact ref with github.com host to exercise full PR detection.
-    fixSess.artifactUrls = ['https://github.com/fan56/demo/pull/25']
-    await runtime.syncSessionTrackAndNotify(fixSess)
-    const labelsOn25 = mock.state.addedLabels.filter(a => a.number === 25).flatMap(a => a.labels)
-    assert.ok(labelsOn25.includes('superagent'))
-    assert.ok(labelsOn25.includes(formatTrackLabel(fixTrack.id)))
-    assert.ok(labelsOn25.includes(formatIssueLabel(20)))
-    assert.ok(runtime.store.hasSeenNote('gh:fan56/demo#25:pr'))
-
-    // 4. Subsequent poll sees SA PR #26 referencing fixTrack -> linkedPrs reconciles onto fixTrack, ZERO new request/Track!
-    mock.state.issues.push({
-      number: 26, title: 'Follow-up SA PR', body: `Refs #20\nSuperAgent-Track: ${fixTrack.id}\n${BOT_MARKER}`,
-      state: 'open', labels: [{ name: 'superagent' }], user: { login: 'fan56', type: 'User' },
-      html_url: 'http://local/pull/26', pull_request: {},
-    })
-    mock.state.pulls[26] = { headBranch: `sa/${fixSess.ticketKey.toLowerCase()}-fix-20`, body: `Refs #20\nSuperAgent-Track: ${fixTrack.id}\n${BOT_MARKER}`, labels: ['superagent'] }
-    const reqCountBefore = runtime.store.data.requests.length
-    const trackCountBefore = runtime.store.data.tracks.length
+    const poll = await dispatchRpc(runtime, 'github/poll', { repo: 'fan56/demo' })
+    assert.equal(poll.result.pulled, 3)
+    assert.equal(runtime.store.data.tickets.length, 3)
+    const extTicket = runtime.store.data.tickets.find(t => t.origin.thread?.number === 10)
+    const selfTicket = runtime.store.data.tickets.find(t => t.origin.thread?.number === 20)
+    const prTicket = runtime.store.data.tickets.find(t => t.origin.thread?.number === 30)
+    assert.ok(extTicket && selfTicket && prTicket)
+    // Trust matrix: stranger is read-only; owner is trusted; the PR origin is tracked as kind=pr.
+    assert.equal(extTicket.writeAccess, false)
+    assert.equal(selfTicket.writeAccess, true)
+    assert.equal(prTicket.writeAccess, true)
+    assert.equal(extTicket.origin.thread.kind, 'issue')
+    assert.equal(prTicket.origin.thread.kind, 'pr')
+    assert.equal(extTicket.kindHint, 'inquiry')
+    assert.equal(selfTicket.kindHint, 'execution')
+    assert.ok(extTicket.threads.some(th => th.ref.number === 10 && th.mode === 'own'))
+    // Requests are deterministic and idempotent; no legacy relationship labels or public comments are written.
+    assert.equal(runtime.store.data.requests.filter(r => r.sourceTrigger?.number === 10).length, 1)
+    assert.equal(runtime.store.data.requests.filter(r => r.sourceTrigger?.number === 20).length, 1)
+    assert.equal(runtime.store.data.requests.filter(r => r.sourceTrigger?.number === 30).length, 1)
+    // Wait for the 3 dispatched Workers to be created (dispatch is async, never inside intake).
+    const waitDeadline = Date.now() + 2000
+    while (runtime.store.data.tickets.some(t => t.assignments.length === 0) && Date.now() < waitDeadline) {
+      await new Promise(r => setTimeout(r, 10))
+    }
+    assert.equal(mock.state.addedLabels.length, 0, 'never writes track:* / issue:#* labels')
+    assert.equal(mock.state.postedComments.length, 0, 'strangers get no public comments')
+    // Remote queue: three started (max 5 default), each linked to a Worker session assignment.
+    assert.equal(runtime.store.data.remoteQueue.running.length, 3)
+    const workerSessions = runtime.store.data.sessions.filter(s => s.ticketId)
+    assert.equal(workerSessions.length, 3)
+    for (const ticket of runtime.store.data.tickets) {
+      assert.equal(ticket.assignments.length, 1)
+    }
+    // Re-polling the same events produces no duplicate ticket/request.
     const poll2 = await dispatchRpc(runtime, 'github/poll', { repo: 'fan56/demo' })
     assert.equal(poll2.result.pulled, 0)
-    assert.equal(runtime.store.data.requests.length, reqCountBefore)
-    assert.equal(runtime.store.data.tracks.length, trackCountBefore)
-    assert.ok(runtime.store.getTrack(fixTrack.id).linkedPrs.some(p => p.number === 26 && p.managedBySuperAgent))
-
-    // 5. Dispatch self manual PR #30 -> report identifies `Linked GitHub Issue: #35` -> links issue + labels PR & issue.
-    const prDisp = await runtime.dispatchTask({
-      requestId: selfPrReq.id, workspaceId: ws.id, title: 'Review PR #30', mandate: 'Review PR #30', mode: 'new',
-    })
-    const prSess = runtime.store.getSession(prDisp.sessionId)
-    const prTrack = runtime.store.getTrack(prSess.trackId)
-    const reportPath = path.join(dir, 'pr30-report.md')
-    writeFileSync(reportPath, '# Review\n\nLinked GitHub Issue: #35\n\nLooks safe.\n', 'utf8')
-    prSess.reportFile = reportPath
-    prSess.state = 'idle'
-    await runtime.syncSessionTrackAndNotify(prSess)
-    assert.ok(runtime.store.getTrack(prTrack.id).issues.some(i => i.iid === 35))
-    const labelsOn30 = mock.state.addedLabels.filter(a => a.number === 30).flatMap(a => a.labels)
-    assert.ok(labelsOn30.includes(formatIssueLabel(35)))
-    assert.ok(labelsOn30.includes(formatTrackLabel(prTrack.id)))
-    assert.equal(mock.state.postedComments.filter(c => c.number === 30).length, 0)
-
-    // 6. External PR #40 referencing #10 (which already has extTrack) -> deduplicates into extTrack, ZERO duplicate Track!
-    mock.state.issues.push({
-      number: 40, title: 'External fix for #10', body: 'Fixes #10',
-      state: 'open', labels: [], user: { login: 'contributor', type: 'User' },
-      html_url: 'http://local/pull/40', pull_request: {},
-    })
-    mock.state.pulls[40] = { headBranch: 'contrib/fix-10', body: 'Fixes #10' }
-    const tracksBefore40 = runtime.store.data.tracks.length
-    const poll3 = await dispatchRpc(runtime, 'github/poll', { repo: 'fan56/demo' })
-    assert.equal(poll3.result.pulled, 1)
-    assert.equal(runtime.store.data.tracks.length, tracksBefore40)
-    assert.ok(runtime.store.getTrack(extTrack.id).linkedPrs.some(p => p.number === 40 && !p.managedBySuperAgent))
-
-    // 7. Semantic Router dedup: new PR #50 (no #N ref) attached via attachToSession -> ZERO orphan Track created!
-    mock.state.issues.push({
-      number: 50, title: 'Retry tweaks part 2', body: 'Related cleanup',
-      state: 'open', labels: [], user: { login: 'fan56', type: 'User' },
-      html_url: 'http://local/pull/50', pull_request: {},
-    })
-    mock.state.pulls[50] = { headBranch: 'feat/retry-2', body: 'Related cleanup' }
-    const tracksBefore50 = runtime.store.data.tracks.length
-    await dispatchRpc(runtime, 'github/poll', { repo: 'fan56/demo' })
-    assert.equal(runtime.store.data.tracks.length, tracksBefore50)
-    const req50 = runtime.store.data.requests.find(r => r.sourceTrigger?.number === 50)
-    await runtime.attachToSession({ requestId: req50.id, sessionId: prDisp.sessionId, message: 'Attach PR #50' })
-    assert.equal(runtime.store.data.tracks.length, tracksBefore50)
-    assert.equal(req50.trackId, prTrack.id)
-    assert.ok(runtime.store.getTrack(prTrack.id).linkedPrs.some(p => p.number === 50))
-
+    assert.equal(runtime.store.data.tickets.length, 3)
+    assert.equal(runtime.store.data.requests.length, 3)
     runtime.stop()
   } finally {
     await new Promise(resolve => mock.server.close(resolve))

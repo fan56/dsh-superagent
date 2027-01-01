@@ -28,21 +28,30 @@ SuperAgent 不注册 slash 命令；所有操作都在侧边栏面板与输入�
 ## 工作机制
 
 - **Preset**：`cordis.patch.yml` 注入宿主服务与两个 preset——`superagent-router`（只读协调者：`tool-fs` 设 `write: false`、`edit: false`）与 `superagent-worker`（完整编码 Worker；前台 bash / pwsh 超时 5000 ms，方便插话）。
-- **Router 工具**：单例 Router 会话挂载 9 个 scoped 工具：`superagent_list_workspaces`、`superagent_list_sessions`、`superagent_attach_session`、`superagent_clarify_attach`、`superagent_resolve_request`、`superagent_dispatch_task`、`superagent_steer_session`、`superagent_read_session_status`、`superagent_triage_question`。Router 自身绝不编辑文件。
-- **路由规则**：对已有会话的跟进 / 更新 / 催促 → 附着到该会话；命中多个候选 → 发澄清；状态闲聊与停止请求 → 直接处理；全新任务 → 派给工作区 Worker。
+- **Router 工具**：单例 Router 会话挂载 9 个 scoped 工具：`superagent_list_workspaces`、`superagent_list_sessions`、`superagent_list_tickets`、`superagent_create_ticket`、`superagent_attach_ticket`、`superagent_clarify_attach`、`superagent_resolve_request`、`superagent_read_session_status`、`superagent_triage_question`。Router 自身绝不编辑文件。
+- **路由规则**：对已有 Ticket 的跟进 / 更新 / 催促 → `superagent_attach_ticket`（直达该 Ticket 的 Worker）；命中多个候选 → `superagent_clarify_attach`；状态闲聊与停止请求 → `superagent_resolve_request`（`stop`）；全新任务 → `superagent_create_ticket` 并由 Ticket 派发 Worker。
 - **Worker**：默认开启 `dsh-orchestrator`（`defaultWorkerOrchestrator: true`，组合 `orchestrator`）。默认启用 Git worktree 隔离，位置为 `<repo>/.superagent-worktrees/` 或 `worktreeRoot`；有未提交改动 / 未合并提交的 worktree 会保留。
 - **本地 Track**：每个任务锚定在 `<tracksDir>/<TRK-n>/TRACK.md`（默认 `~/.dsh/superagent/tracks`）。界面里的 Issue 把 Track 绑定到主执行会话与澄清消息流。
 - **提问队列**：每个被拦截的 `ask_user` 问题先落盘再路由。安全 / 审批 / 计划评审问题带 `hardHumanGate = true`，永远转人工。存在 `dsh-ask-router`（`ctx.askSurfaces`）时，面板作为一个竞答 surface 注册（先答先得，其余标记 `settled_elsewhere`）；否则退回到 `user-questions/request` waterfall。未答问题留存在状态中，重启后标记 `continued`，迟到的答复仍会送达。
 - **Decision 层**：默认关闭。支持四个提供方（`opencode-go`、`typesafe`、`openrouter`、`custom`），并兼容 legacy `decisionBackend: small-llm`（宿主 `ctx.llm`）。严格 Fail-Open：关闭、缺 Key、超时或 JSON 非法都不会把异常抛进路由 / 提问流程。
 
+Ticket 状态机、白名单、队列与 PR 认领规则见 [ticket-model.md](./ticket-model.md)。
+
 ## 配置键
 
-插件的 Cordis `Config` schema 共 66 个键。界面修改保存到 `<stateDir>/settings.json`，启动时覆盖在 schema 默认值之上。
+插件的 Cordis `Config` schema 共 77 个键。界面修改保存到 `<stateDir>/settings.json`，启动时覆盖在 schema 默认值之上。
 
 | 键 | 默认值 | 说明 |
 |---|---|---|
 | `stateDir` | `~/.dsh/superagent` | 状态目录；只能通过 Cordis 配置设置，持久化设置不会覆盖它。 |
 | `maxConcurrentWorkers` | `10` | 全局 Worker 并发槽位（限制 1–64）。 |
+| `maxConcurrentRemoteTickets` | `5` | 远端 Ticket 最大同时运行 Worker turn 数（等待判断不占名额；聊天来源不受限；限制 1–64）。 |
+| `maxRemoteIntakeQueue` | `50` | 远端 FIFO 排队上限（限制 0–1000）；超出记为 `remote_queue_full` 并拦截。`0` 合法且表示不排队：仅当有空闲运行名额时放行新的远端 Ticket。 |
+| `maxRemoteTicketStartsPerHour` | `30` | 远端 Ticket 每小时启动上限（`0` = 不限；限制 0–10000）。 |
+| `routerContextAwareAttach` | `true` | 页面上下文感知 attach（方案 A）；关闭后仅显式引用才 attach。 |
+| `syncLocalTicketsToRemoteIssue` | `false` | 为聊天来源 Ticket 自动建远端台账 Issue（非完成条件）。 |
+| `syncDecisionRequestsToRemote` | `true` | 待决问题同步到关联远端 Issue（不受旧评论通知开关影响）。 |
+| `autoCloseRemoteIssueOnComplete` | `false` | Ticket 完成时自动关闭关联远端 Issue。 |
 | `defaultWorkerOrchestrator` | `true` | 新 Worker 默认启用 `dsh-orchestrator`。 |
 | `defaultOrchestratorCombo` | `orchestrator` | 启用 Orchestrator 时的默认组合。 |
 | `defaultWorktreeIsolation` | `true` | 目标是 git 仓库时，新 Worker 默认使用独立 worktree。 |
@@ -84,7 +93,8 @@ SuperAgent 不注册 slash 命令；所有操作都在侧边栏面板与输入�
 | `gitlabPollIntervalSec` | `30` | GitLab 轮询间隔秒数（10–600）。 |
 | `gitlabWatchIssueCreate` | `true` | 响应新建的 GitLab Issue。 |
 | `gitlabWatchIssueComment` | `true` | 响应新的 GitLab Issue 评论。 |
-| `gitlabRequireLabelOrMention` | `true` | 仅当命中 label 或 @提及 时触发。 |
+| `gitlabRequireLabelOrMention` | `false` | 仅当命中 label 或 @提及 时触发；设为 true 时真正生效并持久化到 `<stateDir>/settings.json`，对后续轮询生效。 |
+| `gitlabAllowedAccounts` | `['muse']` | 受信任账号白名单（条件一）；仓库本人自动内置。 |
 | `gitlabIssueLabels` | `superagent` | 触发用的 label（逗号分隔）。 |
 | `gitlabGroupScope` | `""` | 仓库发现的可选群组范围。 |
 | `githubEnabled` | `false` | 启用 GitHub 来源监控。 |
@@ -95,7 +105,10 @@ SuperAgent 不注册 slash 命令；所有操作都在侧边栏面板与输入�
 | `githubPollIntervalSec` | `30` | GitHub 轮询间隔秒数（10–600）。 |
 | `githubWatchIssueCreate` | `true` | 响应新建的 GitHub Issue。 |
 | `githubWatchIssueComment` | `true` | 响应新的 GitHub Issue 评论。 |
-| `githubRequireLabelOrMention` | `true` | 仅当命中 label 或 @提及 时触发。 |
+| `githubWatchPrCreate` | `true` | 响应新建的 GitHub PR。 |
+| `githubPrLabel` | `superagent` | 自建 PR 使用的静态 label。 |
+| `githubRequireLabelOrMention` | `false` | 仅当命中 label 或 @提及 时触发；设为 true 时真正生效并持久化到 `<stateDir>/settings.json`，对后续轮询生效。 |
+| `githubAllowedAccounts` | `['muse']` | 受信任账号白名单（条件一）；仓库本人自动内置。 |
 | `githubIssueLabels` | `superagent` | 触发用的 label（逗号分隔）。 |
 | `newProjectRoot` | `~/workspace/projects` | 新建空白项目（git init）的根目录。 |
 | `scratchRoot` | `~/.dsh/superagent/scratch` | 临时非 git 沙箱根目录。 |

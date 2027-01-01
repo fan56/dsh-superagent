@@ -228,8 +228,9 @@ test('managed worker prompts are user-sourced and instruct grilling/wayfinder cl
         id: 'req_1', text: '请实现一个新界面', mode: 'fast', state: 'routing',
         createdAt: 1, updatedAt: 1, dispatchIds: [],
       })
+      const tUi = runtime.store.createTicketForRequest({ requestId: 'req_1', title: 'UI work', requirement: '请实现一个新界面', repos: [] }).ticket
       const res = await runtime.dispatchTask({
-        requestId: 'req_1', workspaceId: 'ws_1', title: 'UI work', mandate: 'do the UI', mode: 'new',
+        requestId: 'req_1', ticketId: tUi.id, workspaceId: 'ws_1', title: 'UI work', mandate: 'do the UI', mode: 'new',
       })
       assert.equal(res.ok, true)
       assert.equal(host.calls.followedUp.length, 1)
@@ -247,8 +248,9 @@ test('managed worker prompts are user-sourced and instruct grilling/wayfinder cl
         createdAt: 2, updatedAt: 2, dispatchIds: [],
       })
       const before = host.calls.followedUp.length
+      const tWay = runtime.store.createTicketForRequest({ requestId: 'req_way', title: 'Wayfinder work', requirement: '探索一个新的多仓方案', repos: [] }).ticket
       const resW = await runtime.dispatchTask({
-        requestId: 'req_way', workspaceId: 'ws_1', title: 'Wayfinder work', mandate: 'explore', mode: 'new',
+        requestId: 'req_way', ticketId: tWay.id, workspaceId: 'ws_1', title: 'Wayfinder work', mandate: 'explore', mode: 'new',
       })
       assert.equal(resW.ok, true)
       const wayPrompt = host.calls.followedUp[before].msg.content.map(part => part.text ?? '').join('\n')
@@ -257,10 +259,10 @@ test('managed worker prompts are user-sourced and instruct grilling/wayfinder cl
       assert.ok(wayPrompt.includes('grilling'))
       assert.equal(host.calls.followedUp[before].msg.source.kind, 'user')
 
-      // Track primarySessionId is bound to the first dispatched execution session and stays stable.
+      // Ticket binding: dispatches are bound to real Tickets, never legacy Tracks.
       const trackDir = path.join(dir, 'tracks', 'TRK-P')
       runtime.store.upsertTrack({
-        id: 'TRK-P', title: 'Primary binding', requirement: 'x', mode: 'single',
+        id: 'TRK-P', title: 'Legacy track', requirement: 'x', mode: 'single',
         trackDir, trackFile: path.join(trackDir, 'TRACK.md'), repos: [], sessionIds: [], issues: [],
         state: 'active', createdAt: 1, updatedAt: 1,
       })
@@ -268,15 +270,22 @@ test('managed worker prompts are user-sourced and instruct grilling/wayfinder cl
         id: 'req_p1', text: 'one', mode: 'fast', state: 'routing', trackId: 'TRK-P',
         createdAt: 3, updatedAt: 3, dispatchIds: [],
       })
-      const p1 = await runtime.dispatchTask({ requestId: 'req_p1', workspaceId: 'ws_1', title: 'P1', mandate: 'a', mode: 'new' })
-      assert.equal(runtime.store.getTrack('TRK-P').primarySessionId, p1.sessionId)
+      const tP1 = runtime.store.createTicketForRequest({ requestId: 'req_p1', title: 'P1', requirement: 'one', repos: [] }).ticket
+      const p1 = await runtime.dispatchTask({ requestId: 'req_p1', ticketId: tP1.id, workspaceId: 'ws_1', title: 'P1', mandate: 'a', mode: 'new' })
+      assert.equal(p1.ok, true)
+      assert.equal(runtime.store.getSession(p1.sessionId).ticketId, tP1.id)
+      assert.equal(runtime.store.getSession(p1.sessionId).ticketKey, tP1.id)
+      assert.equal(runtime.store.getTrack('TRK-P').primarySessionId, undefined, 'legacy Track is never bound by Ticket dispatch')
       runtime.store.addRequest({
         id: 'req_p2', text: 'two', mode: 'fast', state: 'routing', trackId: 'TRK-P',
         createdAt: 4, updatedAt: 4, dispatchIds: [],
       })
-      const p2 = await runtime.dispatchTask({ requestId: 'req_p2', workspaceId: 'ws_1', title: 'P2', mandate: 'b', mode: 'new' })
+      const tP2 = runtime.store.createTicketForRequest({ requestId: 'req_p2', title: 'P2', requirement: 'two', repos: [] }).ticket
+      const p2 = await runtime.dispatchTask({ requestId: 'req_p2', ticketId: tP2.id, workspaceId: 'ws_1', title: 'P2', mandate: 'b', mode: 'new' })
+      assert.equal(p2.ok, true)
       assert.notEqual(p2.sessionId, p1.sessionId)
-      assert.equal(runtime.store.getTrack('TRK-P').primarySessionId, p1.sessionId)
+      assert.equal(runtime.store.getSession(p2.sessionId).ticketId, tP2.id)
+      assert.equal(runtime.store.getTrack('TRK-P').primarySessionId, undefined)
     } finally {
       runtime.stop()
     }

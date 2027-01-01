@@ -15,7 +15,16 @@ import https from 'node:https'
 import path from 'node:path'
 import { BOT_MARKER } from './gitlab.ts'
 import type { GitLabPolledFiltered } from './gitlab.ts'
-import type { GitHubAuthorRole, GitHubRepoMonitor, GitHubTriggerKind } from './types.ts'
+import type { GitHubAuthorRole, GitHubRepoMonitor, GitHubTriggerKind, TrustAuthorRole } from './types.ts'
+import {
+  STATUS_CARD_MARKER,
+  deterministicRequestId,
+  evaluateTrust,
+  parseAskMarker,
+  parseMessageMarker,
+  parseTicketAnchorFromBranch,
+  parseTicketIdFromBody,
+} from './tickets.ts'
 
 const TOKEN_FILE_NAME = 'github-token.secret'
 
@@ -117,7 +126,7 @@ function redactSecret(text: string, token?: string): string {
 
 export async function githubApiRequest<T>(
   opts: GitHubClientOptions,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   apiPath: string,
   body?: unknown,
 ): Promise<T> {
@@ -336,12 +345,19 @@ export interface GitHubPolledTrigger {
   noteId?: number
   author: string
   authorRole: GitHubAuthorRole
+  /** Trust classification from the two-condition whitelist (author account + label/subscription). */
+  authorRoleLabel?: TrustAuthorRole
+  trustedHumanInstruction?: boolean
+  allowedAccount?: boolean
   isPr: boolean
   labels: string[]
   headBranch?: string
   linkedIssueNumbers: number[]
-  trackIdHint?: string
+  /** Deterministic Request id derived from native coordinates. */
+  requestId?: string
   ticketKeyHint?: string
+  /** Retained for type compatibility only; label-derived routing hints are no longer produced. */
+  trackIdHint?: string
   isSuperAgentManaged?: boolean
   body: string
   createdAt: string
@@ -420,23 +436,12 @@ export function isSuperAgentManagedPr(input: {
   headBranch?: string
   prLabel?: string
 }): boolean {
+  // A `superagent` label is a static marker also applied by humans to external PRs,
+  // so it never proves ownership. Ownership comes from the hidden ticket marker,
+  // the bot body marker, or the `sa/t-<n>-...` branch anchor only.
   const body = String(input.body ?? '')
-  if (
-    body.includes(BOT_MARKER)
-    || /\bSuperAgent-Track\s*:/i.test(body)
-    || /\bLocal\s+Track\s*:/i.test(body)
-  ) {
-    return true
-  }
-  const prLabelLower = String(input.prLabel ?? 'superagent').trim().toLowerCase() || 'superagent'
-  for (const raw of input.labels ?? []) {
-    const lower = String(raw ?? '').trim().toLowerCase()
-    if (!lower) continue
-    if (lower === prLabelLower || /^track:trk-\d+$/.test(lower)) return true
-  }
-  if (input.headBranch && /^sa\/t-\d+-/i.test(input.headBranch.trim())) {
-    return true
-  }
+  if (body.includes(BOT_MARKER) || parseTicketIdFromBody(body) !== undefined) return true
+  if (input.headBranch && parseTicketAnchorFromBranch(input.headBranch) !== undefined) return true
   return false
 }
 
@@ -450,11 +455,7 @@ export async function ensureGitHubLabel(
   const cleanName = String(name ?? '').trim().slice(0, 50)
   if (!cleanName) return false
   const lower = cleanName.toLowerCase()
-  const defaultColor = lower.startsWith('track:')
-    ? '1D76DB'
-    : (lower.startsWith('issue:#') || lower.startsWith('issue:'))
-      ? '5319E7'
-      : '0E8A16'
+  const defaultColor = '0E8A16'
   try {
     await githubApiRequest(
       opts,
@@ -509,9 +510,14 @@ export interface GitHubPullSummary {
   status: 'Merged' | 'Closed' | 'Draft' | 'Open'
   url: string
   headBranch?: string
+  headSha?: string
+  headRepo?: string
   body?: string
   labels?: string[]
   author?: string
+  draft?: boolean
+  mergeable?: boolean
+  state?: string
 }
 
 /** Fetch one PR's live state for task artifact tags (uses the existing REST helper). */
@@ -527,8 +533,9 @@ export async function fetchGitHubPull(
     state?: string
     merged_at?: string | null
     draft?: boolean
+    mergeable?: boolean | null
     body?: string | null
-    head?: { ref?: string }
+    head?: { ref?: string; sha?: string; repo?: { full_name?: string } | null }
     labels?: Array<string | { name?: string }>
     user?: { login?: string; type?: string }
   }>(
@@ -545,15 +552,22 @@ export async function fetchGitHubPull(
       .filter(Boolean)
     : undefined
   const author = typeof raw?.user?.login === 'string' && raw.user.login.trim() ? raw.user.login.trim() : undefined
+  const headRepo = typeof raw?.head?.repo?.full_name === 'string' ? raw.head.repo.full_name : undefined
+  const headSha = typeof raw?.head?.sha === 'string' ? raw.head.sha : undefined
   return {
     number: Number(raw?.number ?? number),
     title: raw?.title ?? '',
     status: mapGitHubPrStatus(raw ?? {}),
     url: raw?.html_url ?? `${normalizeGitHubHost(opts.host)}/${repo}/pull/${number}`,
     ...(headBranch ? { headBranch } : {}),
+    ...(headSha ? { headSha } : {}),
+    ...(headRepo ? { headRepo } : {}),
     ...(body !== undefined ? { body } : {}),
     ...(labels ? { labels } : {}),
     ...(author ? { author } : {}),
+    ...(raw?.draft !== undefined ? { draft: raw.draft === true } : {}),
+    ...(typeof raw?.mergeable === 'boolean' ? { mergeable: raw.mergeable } : {}),
+    ...(typeof raw?.state === 'string' ? { state: raw.state } : {}),
   }
 }
 
@@ -577,6 +591,35 @@ interface RawGitHubComment {
   body?: string | null
   created_at?: string
   user?: { login?: string; type?: string }
+}
+
+/** Fetch every page of issue/PR comments (per_page=100, bounded; stops on short/duplicate pages). */
+async function listAllGitHubIssueCommentsRaw(
+  opts: GitHubClientOptions,
+  repo: string,
+  number: number,
+): Promise<RawGitHubComment[]> {
+  const out: RawGitHubComment[] = []
+  const seen = new Set<number>()
+  const maxPages = 100
+  for (let page = 1; page <= maxPages; page++) {
+    const raw = await githubApiRequest<RawGitHubComment[]>(
+      opts,
+      'GET',
+      `/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`,
+    )
+    if (!Array.isArray(raw) || raw.length === 0) break
+    let added = 0
+    for (const comment of raw) {
+      const id = Number(comment.id)
+      if (!Number.isFinite(id) || seen.has(id)) continue
+      seen.add(id)
+      out.push(comment)
+      added++
+    }
+    if (raw.length < 100 || added === 0) break
+  }
+  return out
 }
 
 function isBotUser(user?: { login?: string; type?: string }): boolean {
@@ -625,6 +668,8 @@ export async function pollGitHubRepo(
     prLabel?: string
     username?: string
     autoIntakeNewItems?: boolean
+    allowedAccounts?: readonly string[] | string
+    isThreadSubscribed?: (repo: string, number: number, kind: 'issue' | 'pr') => boolean
   },
   hasSeenNote: (key: string) => boolean,
 ): Promise<{
@@ -647,7 +692,18 @@ export async function pollGitHubRepo(
   const ownerLower = String(rules.username ?? '').trim().replace(/^@/, '').toLowerCase()
   const mentionToken = ownerLower ? `@${ownerLower}` : ''
   const watchPrCreate = rules.watchPrCreate !== false
-  const autoIntakeNewItems = rules.autoIntakeNewItems !== false
+  const autoIntakeNewItems = rules.autoIntakeNewItems === true
+  const trustBase = {
+    selfLogin: ownerLower || undefined,
+    allowedAccounts: rules.allowedAccounts ?? [],
+    allowedLabels: effectiveLabels,
+  }
+  const trustFor = (author: string, labels: readonly string[], number: number, kind: 'issue' | 'pr') => evaluateTrust({
+    ...trustBase,
+    author,
+    labels,
+    threadSubscribed: rules.isThreadSubscribed?.(monitor.repo, number, kind) === true,
+  })
   const prLabel = String(rules.prLabel ?? 'superagent').trim() || 'superagent'
   const accepted: GitHubPolledTrigger[] = []
   const linkedPrs: GitHubPolledTrigger[] = []
@@ -669,16 +725,13 @@ export async function pollGitHubRepo(
     const hasLabel = effectiveLabels.length > 0 && effectiveLabels.some(l => issueLabels.includes(l))
     const desc = String(iss.body ?? '')
     const hasMentionInDesc = Boolean(mentionToken && desc.toLowerCase().includes(mentionToken))
-    const isBotAuthor = isBotUser(iss.user) || isBotUser(iss.author)
-    const isBotIssue = desc.includes(BOT_MARKER) || isBotAuthor
     const author = iss.user?.login ?? iss.author?.login ?? 'unknown'
     const authorRole: GitHubAuthorRole = (ownerLower && author.toLowerCase() === ownerLower) ? 'self' : 'external'
-    const baseTrackIdHint = parseTrackIdFromLabels(rawLabels) ?? parseTrackIdFromText(`${iss.title}\n${desc}`)
-    const baseLinkedIssues = mergeLinkedIssueNumbers(
-      parseLinkedIssuesFromLabels(rawLabels),
-      parseLinkedIssuesFromText(`${iss.title}\n${desc}`),
-      iss.number,
-    )
+    const trust = trustFor(author, issueLabels, iss.number, isPr ? 'pr' : 'issue')
+    const bodyHasTicketMarker = parseTicketIdFromBody(desc) !== undefined
+    const bodyHasOwnBotMarker = desc.includes(BOT_MARKER)
+    // Label-derived routing hints must never influence ownership or routing.
+    const baseLinkedIssues = mergeLinkedIssueNumbers([], parseLinkedIssuesFromText(`${iss.title}\n${desc}`), iss.number)
 
     if (isPr && watchPrCreate && !hasSeenNote(itemKey)) {
       seenKeysToMark.push(itemKey)
@@ -687,16 +740,11 @@ export async function pollGitHubRepo(
         const prSummary = await fetchGitHubPull(opts, monitor.repo, iss.number)
         headBranch = prSummary.headBranch
       } catch {
-        // Non-fatal: fall back to body/label signals.
+        // Non-fatal: body/branch may still be present on list payloads.
       }
-      const ticketKeyHint = parseTicketKeyFromText(headBranch ?? '') ?? parseTicketKeyFromText(`${iss.title}\n${desc}`)
-      const managed = isSuperAgentManagedPr({
-        body: desc,
-        labels: rawLabels,
-        headBranch,
-        prLabel,
-      })
-      if (managed) {
+      const ticketKeyHint = parseTicketAnchorFromBranch(headBranch ?? '') ?? undefined
+      const managed = isSuperAgentManagedPr({ body: desc, headBranch })
+      if (managed && (bodyHasTicketMarker || bodyHasOwnBotMarker || ticketKeyHint)) {
         linkedPrs.push({
           kind: 'pr_created',
           repo: monitor.repo,
@@ -705,17 +753,20 @@ export async function pollGitHubRepo(
           issueUrl,
           author,
           authorRole,
+          authorRoleLabel: trust.authorRole,
+          trustedHumanInstruction: trust.trustedHumanInstruction,
+          allowedAccount: trust.allowedAccount,
           isPr: true,
           labels: rawLabels,
           ...(headBranch ? { headBranch } : {}),
           linkedIssueNumbers: baseLinkedIssues,
-          ...(baseTrackIdHint ? { trackIdHint: baseTrackIdHint } : {}),
           ...(ticketKeyHint ? { ticketKeyHint } : {}),
+          requestId: deterministicRequestId({ provider: 'github', kind: 'pr', host: opts.host, repo: monitor.repo, number: iss.number }),
           isSuperAgentManaged: true,
           body: `${iss.title}\n\n${desc}`.trim(),
           createdAt: iss.created_at ?? nextCursorIso,
         })
-      } else if (isBotAuthor) {
+      } else if (isBotUser(iss.user) && !trust.allowedAccount) {
         filtered.push({ repo: monitor.repo, title: `PR #${iss.number} ${iss.title}`, reason: '忽略机器人创建' })
       } else if (!autoIntakeNewItems && rules.requireLabelOrMention && !hasLabel && !hasMentionInDesc) {
         filtered.push({ repo: monitor.repo, title: `PR #${iss.number} ${iss.title}`, reason: '未命中 label 或 @提及' })
@@ -728,12 +779,15 @@ export async function pollGitHubRepo(
           issueUrl,
           author,
           authorRole,
+          authorRoleLabel: trust.authorRole,
+          trustedHumanInstruction: trust.trustedHumanInstruction,
+          allowedAccount: trust.allowedAccount,
           isPr: true,
           labels: rawLabels,
           ...(headBranch ? { headBranch } : {}),
           linkedIssueNumbers: baseLinkedIssues,
-          ...(baseTrackIdHint ? { trackIdHint: baseTrackIdHint } : {}),
           ...(ticketKeyHint ? { ticketKeyHint } : {}),
+          requestId: deterministicRequestId({ provider: 'github', kind: 'pr', host: opts.host, repo: monitor.repo, number: iss.number }),
           isSuperAgentManaged: false,
           body: `${iss.title}\n\n${desc}`.trim(),
           createdAt: iss.created_at ?? nextCursorIso,
@@ -741,8 +795,11 @@ export async function pollGitHubRepo(
       }
     } else if (!isPr && rules.watchIssueCreate && !hasSeenNote(itemKey)) {
       seenKeysToMark.push(itemKey)
-      if (isBotIssue) {
-        filtered.push({ repo: monitor.repo, title: `Issue #${iss.number} ${iss.title}`, reason: '忽略 SuperAgent/机器人创建' })
+      if (bodyHasOwnBotMarker || bodyHasTicketMarker) {
+        // Ticket-marked or bot-marked issues are already accounted for locally: never create a new Ticket.
+        filtered.push({ repo: monitor.repo, title: `Issue #${iss.number} ${iss.title}`, reason: '已带 Ticket/Bot marker，跳过建单' })
+      } else if (isBotUser(iss.user) && !trust.allowedAccount) {
+        filtered.push({ repo: monitor.repo, title: `Issue #${iss.number} ${iss.title}`, reason: '忽略机器人创建' })
       } else if (!autoIntakeNewItems && rules.requireLabelOrMention && !hasLabel && !hasMentionInDesc) {
         filtered.push({ repo: monitor.repo, title: `Issue #${iss.number} ${iss.title}`, reason: '未命中 label 或 @提及' })
       } else {
@@ -754,10 +811,13 @@ export async function pollGitHubRepo(
           issueUrl,
           author,
           authorRole,
+          authorRoleLabel: trust.authorRole,
+          trustedHumanInstruction: trust.trustedHumanInstruction,
+          allowedAccount: trust.allowedAccount,
           isPr: false,
           labels: rawLabels,
           linkedIssueNumbers: baseLinkedIssues,
-          ...(baseTrackIdHint ? { trackIdHint: baseTrackIdHint } : {}),
+          requestId: deterministicRequestId({ provider: 'github', kind: 'issue', host: opts.host, repo: monitor.repo, number: iss.number }),
           body: `${iss.title}\n\n${desc}`.trim(),
           createdAt: iss.created_at ?? nextCursorIso,
         })
@@ -767,11 +827,7 @@ export async function pollGitHubRepo(
     if (rules.watchIssueComment) {
       let comments: RawGitHubComment[] = []
       try {
-        comments = await githubApiRequest<RawGitHubComment[]>(
-          opts,
-          'GET',
-          `/repos/${monitor.repo}/issues/${iss.number}/comments?per_page=30`,
-        )
+        comments = await listAllGitHubIssueCommentsRaw(opts, monitor.repo, iss.number)
       } catch {
         continue
       }
@@ -782,18 +838,20 @@ export async function pollGitHubRepo(
         seenKeysToMark.push(noteKey)
         const body = String(comment.body ?? '')
         const kindLabel = isPr ? 'PR' : 'Issue'
-        if (body.includes(BOT_MARKER) || isBotUser(comment.user)) {
-          filtered.push({ repo: monitor.repo, title: `${kindLabel} #${iss.number} 评论 #${comment.id}`, reason: '忽略自身回声/机器人评论' })
+        // Plugin outbound comments always carry one of our markers; ignore only marked echoes,
+        // never all comments written by the authenticated account (a human may share it).
+        if (body.includes(BOT_MARKER) || parseMessageMarker(body) || parseAskMarker(body) || body.includes(STATUS_CARD_MARKER)) {
+          filtered.push({ repo: monitor.repo, title: `${kindLabel} #${iss.number} 评论 #${comment.id}`, reason: '忽略自身回声（marker）' })
           continue
         }
+        const commentAuthor = comment.user?.login ?? 'unknown'
+        const commentAuthorRole: GitHubAuthorRole = (ownerLower && commentAuthor.toLowerCase() === ownerLower) ? 'self' : 'external'
+        const commentTrust = trustFor(commentAuthor, issueLabels, iss.number, isPr ? 'pr' : 'issue')
         const mentioned = Boolean(mentionToken && body.toLowerCase().includes(mentionToken))
         if (rules.requireLabelOrMention && !hasLabel && !mentioned) {
           filtered.push({ repo: monitor.repo, title: `${kindLabel} #${iss.number} 评论 #${comment.id}`, reason: '未命中 label 或 @提及' })
           continue
         }
-        const commentAuthor = comment.user?.login ?? 'unknown'
-        const commentAuthorRole: GitHubAuthorRole = (ownerLower && commentAuthor.toLowerCase() === ownerLower) ? 'self' : 'external'
-        const commentTrackHint = parseTrackIdFromText(body) ?? baseTrackIdHint
         const commentLinkedIssues = mergeLinkedIssueNumbers(baseLinkedIssues, parseLinkedIssuesFromText(body), iss.number)
         accepted.push({
           kind: isPr ? 'pr_comment' : 'issue_comment',
@@ -804,10 +862,13 @@ export async function pollGitHubRepo(
           noteId: comment.id,
           author: commentAuthor,
           authorRole: commentAuthorRole,
+          authorRoleLabel: commentTrust.authorRole,
+          trustedHumanInstruction: commentTrust.trustedHumanInstruction,
+          allowedAccount: commentTrust.allowedAccount,
           isPr,
           labels: rawLabels,
           linkedIssueNumbers: commentLinkedIssues,
-          ...(commentTrackHint ? { trackIdHint: commentTrackHint } : {}),
+          requestId: deterministicRequestId({ provider: 'github', kind: 'comment', host: opts.host, commentId: comment.id }),
           body,
           createdAt: comment.created_at ?? nextCursorIso,
         })
@@ -816,4 +877,130 @@ export async function pollGitHubRepo(
   }
 
   return { accepted, linkedPrs, filtered, seenKeysToMark, nextCursorIso }
+}
+
+
+export interface GitHubCommentRecord { id: number; body: string; author?: string }
+
+export async function listGitHubIssueComments(
+  opts: GitHubClientOptions,
+  repo: string,
+  number: number,
+): Promise<GitHubCommentRecord[]> {
+  const raw = await listAllGitHubIssueCommentsRaw(opts, repo, number)
+  return raw.map(c => ({ id: Number(c.id), body: String(c.body ?? ''), ...(c.user?.login ? { author: c.user.login } : {}) }))
+}
+
+export async function createGitHubCommentRaw(
+  opts: GitHubClientOptions,
+  repo: string,
+  number: number,
+  body: string,
+): Promise<{ id: number; body: string }> {
+  const raw = await githubApiRequest<{ id: number; body?: string }>(opts, 'POST', `/repos/${repo}/issues/${number}/comments`, { body })
+  return { id: Number(raw.id), body: String(raw.body ?? body) }
+}
+
+export async function updateGitHubIssueComment(
+  opts: GitHubClientOptions,
+  repo: string,
+  commentId: number | string,
+  body: string,
+): Promise<boolean> {
+  await githubApiRequest(opts, 'PATCH', `/repos/${repo}/issues/comments/${encodeURIComponent(String(commentId))}`, { body })
+  return true
+}
+
+export async function closeGitHubIssue(opts: GitHubClientOptions, repo: string, number: number): Promise<void> {
+  await githubApiRequest(opts, 'PATCH', `/repos/${repo}/issues/${number}`, { state: 'closed' })
+}
+
+export async function mergeGitHubPull(
+  opts: GitHubClientOptions,
+  repo: string,
+  number: number,
+  params: { sha?: string; method?: 'merge' | 'squash' | 'rebase' } = {},
+): Promise<{ merged: boolean; message?: string }> {
+  const raw = await githubApiRequest<{ merged?: boolean; message?: string }>(
+    opts,
+    'PUT',
+    `/repos/${repo}/pulls/${number}/merge`,
+    { merge_method: params.method ?? 'squash', ...(params.sha ? { sha: params.sha } : {}) },
+  )
+  return { merged: raw?.merged !== false, ...(raw?.message ? { message: raw.message } : {}) }
+}
+
+/** Aggregates GitHub check-runs for a commit into a tri-state CI status. */
+export async function fetchGitHubCheckState(
+  opts: GitHubClientOptions,
+  repo: string,
+  ref: string,
+): Promise<'success' | 'failure' | 'pending' | 'unknown'> {
+  const raw = await githubApiRequest<{ total_count?: number; check_runs?: Array<{ status?: string; conclusion?: string | null }> }>(
+    opts,
+    'GET',
+    `/repos/${repo}/commits/${encodeURIComponent(ref)}/check-runs?per_page=100`,
+  )
+  const runs = Array.isArray(raw?.check_runs) ? raw.check_runs : []
+  if (runs.length === 0) return 'unknown'
+  if (runs.some(r => ['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure'].includes(String(r.conclusion ?? '')))) return 'failure'
+  if (runs.some(r => String(r.status ?? '') !== 'completed')) return 'pending'
+  // Only a clean all-`success` run counts as green. skipped/neutral carry no
+  // verification signal; do not report 'success' for them.
+  if (runs.every(r => String(r.conclusion ?? '') === 'success')) return 'success'
+  if (runs.every(r => ['success', 'neutral', 'skipped'].includes(String(r.conclusion ?? '')))) return 'unknown'
+  return 'pending'
+}
+
+export async function listOpenGitHubPulls(
+  opts: GitHubClientOptions,
+  repo: string,
+): Promise<GitHubPullSummary[]> {
+  const raw = await githubApiRequest<Array<{
+    number?: number; title?: string; html_url?: string; state?: string; draft?: boolean; mergeable?: boolean | null
+    body?: string | null; head?: { ref?: string; sha?: string; repo?: { full_name?: string } | null }
+    user?: { login?: string }
+  }>>(opts, 'GET', `/repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=30`)
+  if (!Array.isArray(raw)) return []
+  return raw.map((pr) => {
+    const n = Number(pr.number ?? 0)
+    return {
+      number: n,
+      title: pr.title ?? '',
+      status: mapGitHubPrStatus(pr),
+      url: pr.html_url ?? `${normalizeGitHubHost(opts.host)}/${repo}/pull/${n}`,
+      ...(pr.head?.ref ? { headBranch: pr.head.ref } : {}),
+      ...(pr.head?.sha ? { headSha: pr.head.sha } : {}),
+      ...(pr.head?.repo?.full_name ? { headRepo: pr.head.repo.full_name } : {}),
+      ...(typeof pr.body === 'string' ? { body: pr.body } : {}),
+      ...(pr.user?.login ? { author: pr.user.login } : {}),
+      ...(pr.draft !== undefined ? { draft: pr.draft === true } : {}),
+      ...(typeof pr.mergeable === 'boolean' ? { mergeable: pr.mergeable } : {}),
+      ...(pr.state ? { state: pr.state } : {}),
+    }
+  }).filter(pr => pr.number > 0)
+}
+
+export async function githubRefExists(opts: GitHubClientOptions, repo: string, ref: string): Promise<boolean> {
+  try {
+    await githubApiRequest(opts, 'GET', `/repos/${repo}/git/ref/${ref.replace(/^\/+/, '')}`)
+    return true
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/HTTP 404/.test(msg)) return false
+    throw err
+  }
+}
+
+export async function createGitHubRelease(
+  opts: GitHubClientOptions,
+  repo: string,
+  params: { tag: string; name?: string; body?: string },
+): Promise<{ id?: number; url?: string }> {
+  const raw = await githubApiRequest<{ id?: number; html_url?: string }>(opts, 'POST', `/repos/${repo}/releases`, {
+    tag_name: params.tag,
+    name: params.name ?? params.tag,
+    body: params.body ?? '',
+  })
+  return { ...(raw?.id ? { id: raw.id } : {}), ...(raw?.html_url ? { url: raw.html_url } : {}) }
 }

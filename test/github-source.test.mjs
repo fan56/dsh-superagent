@@ -223,18 +223,20 @@ test('github REST client (mock server): connection, search, issue create/comment
       { watchIssueCreate: true, watchIssueComment: true, requireLabelOrMention: true, globalLabels: 'superagent', username: 'octocat' },
       (k) => seen.has(k),
     )
-    // #7 (labeled issue) + #8 (unlabeled human issue, auto-ingested) + #7 comment 1.
-    // PR #10 carries `superagent` label -> classified as SuperAgent-managed PR in linkedPrs (not accepted).
-    // Filtered: #9 (bot issue) + #7 comment 2 (bot comment).
-    assert.equal(first.accepted.length, 3)
-    assert.equal(first.linkedPrs.length, 1)
-    assert.equal(first.linkedPrs[0].issueIid, 10)
+    // requireLabelOrMention is truly enforced (no hidden autoIntake): #8 (no label/mention) is filtered.
+    // The `superagent` label alone no longer marks an external PR as SuperAgent-managed: PR #10 is accepted.
+    // #9 is a marked bot issue -> filtered; #7 comment 2 (bot, unmarked) is accepted as untrusted context.
+    assert.equal(first.accepted.length, 4)
+    assert.equal(first.linkedPrs.length, 0)
     assert.equal(first.accepted[0].kind, 'issue_created')
     assert.equal(first.accepted[0].issueIid, 7)
     assert.equal(first.accepted[1].kind, 'issue_comment')
     assert.equal(first.accepted[1].noteId, 1)
-    assert.equal(first.accepted[2].kind, 'issue_created')
-    assert.equal(first.accepted[2].issueIid, 8)
+    assert.equal(first.accepted[2].kind, 'issue_comment')
+    assert.equal(first.accepted[2].noteId, 2)
+    assert.equal(first.accepted[2].trustedHumanInstruction, false)
+    assert.equal(first.accepted[3].kind, 'pr_created')
+    assert.equal(first.accepted[3].issueIid, 10)
     assert.equal(first.filtered.length, 2)
     assert.ok(mock.urls.some(u => u.includes('/api/v3/repos/fan56/dsh-superagent/issues?') && u.includes('since=')))
     assert.ok(first.seenKeysToMark.includes('gh:fan56/dsh-superagent#7:issue'))
@@ -330,14 +332,17 @@ test('runtime GitHub settings/token/repo/config persist across restart, leave Gi
     assert.equal(JSON.stringify(tested.snapshot).includes('test-token'), false)
 
     const poll1 = await dispatchRpc(runtime, 'github/poll', { repo: 'fan56/dsh-superagent' })
-    assert.equal(poll1.result.pulled, 3)
+    // 4 accepted: #7 issue, #7 comment1, #7 comment2 (untrusted bot), #10 external PR (label no longer implies managed).
+    // Filtered: #8 (requireLabelOrMention=true now truly enforced), #9 (marked bot issue).
+    assert.equal(poll1.result.pulled, 4)
     assert.equal(poll1.result.errors.length, 0)
     const repoAfter = poll1.snapshot.githubRepos.find(r => r.repo === 'fan56/dsh-superagent')
     assert.equal(repoAfter.status, 'healthy')
-    assert.equal(repoAfter.arrived24h, 3)
-    assert.equal(poll1.snapshot.githubFiltered.length, 3)
-    assert.ok(poll1.snapshot.requests.some(r => String(r.text).startsWith('[GitHub fan56/dsh-superagent#7]')))
-    assert.ok(poll1.snapshot.githubFiltered.some(f => String(f.title).includes('PR #10')))
+    assert.equal(repoAfter.arrived24h, 4)
+    assert.equal(poll1.snapshot.githubFiltered.length, 2)
+    assert.ok(poll1.snapshot.requests.some(r => r.sourceTrigger?.number === 7))
+    assert.equal(poll1.snapshot.tickets.length, 2, '#7 issue + #10 PR tickets; #7 comments fan out without new tickets')
+    assert.equal(poll1.snapshot.githubFiltered.some(f => String(f.title).includes('PR #10')), false)
     const poll2 = await dispatchRpc(runtime, 'github/poll', { repo: 'fan56/dsh-superagent' })
     assert.equal(poll2.result.pulled, 0)
 
@@ -391,10 +396,12 @@ test('gitlab provider connection and polling still work through runtime (mock se
     assert.equal(tested.snapshot.gitlabConnection.ok, true)
 
     const poll = await dispatchRpc(runtime, 'gitlab/poll', { repo: 'fan56/dsh-superagent' })
-    assert.equal(poll.result.pulled, 1)
+    // gitlabRequireLabelOrMention defaults to false ("理呀"): both #3 (labeled) and #4 (unlabeled) are admitted.
+    assert.equal(poll.result.pulled, 2)
     assert.equal(poll.result.errors.length, 0)
-    assert.equal(poll.snapshot.gitlabFiltered.length, 1)
-    assert.ok(poll.snapshot.requests.some(r => String(r.text).startsWith('[GitLab fan56/dsh-superagent#3]')))
+    assert.equal(poll.snapshot.gitlabFiltered.length, 0)
+    assert.ok(poll.snapshot.requests.some(r => r.sourceTrigger?.number === 3))
+    assert.ok(poll.snapshot.requests.some(r => r.sourceTrigger?.number === 4))
     assert.equal(poll.snapshot.githubRepos.length, 0)
   } finally {
     await new Promise(resolve => mock.server.close(resolve))

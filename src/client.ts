@@ -43,6 +43,50 @@ void (function dshSuperAgentClient() {
     }
   }
 
+  // ---- Ticket derived stage helpers -------------------------------------------------
+  // Persisted TicketRecord.status is only open|ended. The display stage comes from the
+  // snapshot's derived `stage` (ask_user|blocked-failed|review|queued|working|idle). Only
+  // when an old snapshot lacks it do we derive from real fields, finally falling back to
+  // the persisted status. Never treat `status` as a stage (waiting_user/ready do not exist).
+  const TICKET_STAGE_LABELS: Record<string, string> = {
+    ask_user: '⏳ 等待你的回答',
+    'blocked-failed': '⛔ 受阻 / 失败待决',
+    review: '👀 等待你的审阅 / 合并决定',
+    queued: '🕐 排队中',
+    working: '⚙️ 执行中',
+    idle: '💤 空闲',
+    open: 'open',
+    ended: '已结束',
+  }
+  const ticketStageOf = (t: any): string => {
+    if (!t) return 'idle'
+    if (typeof t.stage === 'string' && t.stage) return t.stage
+    if (t.status === 'ended') return 'ended'
+    const askComments = t.remoteAskComments && typeof t.remoteAskComments === 'object' ? Object.values(t.remoteAskComments) : []
+    if (askComments.some((a: any) => a && a.state === 'open')) return 'ask_user'
+    const report = t.lastReport
+    if (report && (report.state === 'blocked' || report.state === 'failed')) return 'blocked-failed'
+    if (t.queueReason) return 'queued'
+    if (report && report.state === 'ready') return 'review'
+    return t.status === 'open' ? 'open' : 'idle'
+  }
+  const ticketStageLabel = (stage: string): string => TICKET_STAGE_LABELS[stage] ?? stage
+  const ticketStageTone = (stage: string): string => stage === 'blocked-failed'
+    ? 'err'
+    : (stage === 'ask_user' || stage === 'review' || stage === 'queued' ? 'warn' : 'ok')
+  const ticketKindOf = (t: any): string => (typeof t?.kindHint === 'string' && t.kindHint) || 'execution'
+  const ticketQueueReasonText = (reason: any): string => {
+    const raw = String(reason ?? '')
+    if (!raw) return ''
+    if (raw === 'remote_quota') return '远端并发/小时配额已满（remote_quota）'
+    if (raw === 'start_failed') return 'Worker 启动失败（start_failed）'
+    return raw
+  }
+  // Render PR target lists as `repo#number` strings (never join raw objects).
+  const ticketPrRefs = (list: any): string => Array.isArray(list)
+    ? list.map((p: any) => p && typeof p === 'object' ? `${p.repo ?? ''}#${p.number ?? ''}` : String(p)).join(', ')
+    : ''
+
   const isDomNodeInside = (root: any, node: any): boolean => {
     if (!root || !node) return false
     if (typeof root.contains === 'function') {
@@ -2918,7 +2962,9 @@ void (function dshSuperAgentClient() {
         const [worktreeRootError, setWorktreeRootError] = useState('')
         const [worktreeConfirmModal, setWorktreeConfirmModal] = useState(null as any)
         const [filteredOpen, setFilteredOpen] = useState(false)
+        const [ticketReplies, setTicketReplies] = useState({} as Record<string, string>)
         const [selectedTrackId, setSelectedTrackId] = useState('')
+        const [selectedTicketId, setSelectedTicketId] = useState('')
         const [sessionReportState, setSessionReportState] = useState(null as any)
         const [trackReportState, setTrackReportState] = useState(null as any)
         const [reportViewMode, setReportViewMode] = useState('rendered') // rendered | raw
@@ -3420,6 +3466,8 @@ void (function dshSuperAgentClient() {
           return h === 'github.com' || (h === githubHostKey && h !== gitlabHostKey)
         }
         const tracks = snap?.tracks ?? []
+        const tickets = snap?.tickets ?? []
+        const remoteQueue = snap?.remoteQueue ?? { running: [], queue: [], starts: [] }
         const worktrees = snap?.worktrees ?? []
         const evals = snap?.evals ?? []
         const llmCatalog = snap?.llmCatalog ?? []
@@ -3734,9 +3782,15 @@ void (function dshSuperAgentClient() {
           }
 
           if (!text && imagePayload.length === 0) return
+          // Explicitly opened Ticket wins; otherwise fall back to the legacy track / docked session mapping.
+          const contextTicket = (selectedTicketId ? tickets.find((t: any) => t.id === selectedTicketId) : undefined)
+            ?? (selectedTrackId
+              ? tickets.find((t: any) => t.id === selectedTrackId || (t.legacyTrackIds ?? []).includes(selectedTrackId))
+              : (dockedSession?.ticketId ? tickets.find((t: any) => t.id === dockedSession.ticketId) : undefined))
           const payload: Record<string, unknown> = {
             text: text || '请查看并处理这些图片。',
             issuePolicy,
+            ...(contextTicket ? { contextTicketId: contextTicket.id } : {}),
             forceOrchestrator: settings.defaultWorkerOrchestrator !== false,
             ...(imagePayload.length > 0 ? { images: imagePayload } : {}),
             ...(requestedSkills.length > 0 ? { requestedSkills } : {}),
@@ -4863,6 +4917,7 @@ void (function dshSuperAgentClient() {
                   )),
                 ),
             ),
+            renderTicketDetail(),
             h(LiveOrbitStage, {
               groups: visibleOrbitGroups,
               completedTasks: completedOrbitTasks,
@@ -5559,7 +5614,7 @@ void (function dshSuperAgentClient() {
                       { key: `${ep}WatchIssueCreate`, label: '轮询新建 Issue' },
                       ...(isGitHub ? [{ key: 'githubWatchPrCreate', label: '轮询新建 PR' }] : []),
                       { key: `${ep}WatchIssueComment`, label: '轮询评论' },
-                      { key: `${ep}RequireLabelOrMention`, label: '需命中 Label 或 @提及' },
+                      { key: `${ep}RequireLabelOrMention`, label: '需命中 Label 或 @提及（默认关闭；开启后无 label/@ 的新 Issue/PR 将被过滤）' },
                       { key: insecureKey, label: '允许内网自签名 HTTPS 证书' },
                       { key: notifyKey, label: isGitHub ? '完成后回写 GitHub 评论' : '完成后回写 GitLab 评论' },
                     ].map(it => h('label', { key: it.key, className: 'sa-src-switch-item' },
@@ -5572,7 +5627,22 @@ void (function dshSuperAgentClient() {
                       h('span', null, it.label),
                     )),
                   ),
-                  !isGitHub ? renderGitLabGlabBlock(d) : h('div', { className: 'sa-field-hint' }, '外人新建 Issue / PR 自动只读分析；本人 Issue 自动修复开 PR，本人 PR 自动归属并审查。自动打标 track:TRK-n / issue:#N，自建 PR 额外打 PR 标识 Label。Token 与连接测试使用 GitHub REST API（api.github.com 或 GHES /api/v3），无需 gh CLI。'),
+                  h('div', { className: 'sa-src-field-row', style: { marginTop: 8 } },
+                    h('label', { className: 'sa-src-label' }, '受信任账号白名单'),
+                    h('div', { style: { flex: 1, display: 'flex', flexDirection: 'column', gap: 4 } },
+                      h('input', {
+                        className: 'sa-input', 'data-testid': 'source-allowed-accounts',
+                        placeholder: 'muse,（本人账号自动内置）',
+                        value: Array.isArray((d as any)[isGitHub ? 'githubAllowedAccounts' : 'gitlabAllowedAccounts'])
+                          ? (d as any)[isGitHub ? 'githubAllowedAccounts' : 'gitlabAllowedAccounts'].join(', ')
+                          : String((d as any)[isGitHub ? 'githubAllowedAccounts' : 'gitlabAllowedAccounts'] ?? ''),
+                        onChange: (e: any) => setField(isGitHub ? 'githubAllowedAccounts' : 'gitlabAllowedAccounts', e.target.value.split(/[,，\s]+/).map((x: string) => x.trim()).filter(Boolean)),
+                      }),
+                      h('span', { className: 'sa-field-hint' }, '条件一：允许的账号（默认 muse，本人 login 自动内置）；条件二：允许的 label（上方“默认 Label”，默认 superagent）。两条件同时满足且非 SuperAgent 自回声，才视为受信任指令并可写；其他人默认只读分析。'),
+                    ),
+                  ),
+                  h('div', { className: 'sa-field-hint' }, '受信任来源的 Issue/PR 会建立 Ticket 并先生成状态卡；陌生人内容只读且不公开发言。仅保留静态 superagent label，不再写任何关联型 label（track:* / issue:#* 已废除）。Token 与连接测试使用 GitHub REST API（api.github.com 或 GHES /api/v3），无需 gh CLI。'),
+                  !isGitHub ? renderGitLabGlabBlock(d) : null,
                 ) : null,
               ),
               h('div', { className: 'sa-src-repo-head' },
@@ -5700,9 +5770,132 @@ void (function dshSuperAgentClient() {
                       h('span', { className: 'sa-row-title' }, f.title),
                       h('span', { className: 'sa-tag' }, f.reason),
                       h('span', { className: 'sa-row-meta' }, `${f.repo} · ${fmtTime(f.createdAt)}`),
+                      /remote_queue_full/.test(String(f.reason)) ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void runRpc('remote-queue/release-filtered', { entryId: f.id }, '已放行该远端请求') } }, '放行') : null,
                     )),
+                  filtered.some((f: any) => /remote_queue_full/.test(String(f.reason))) ? h('div', { className: 'sa-src-filtered-row' },
+                    h('span', { className: 'sa-row-meta' }, `远端队列：运行 ${remoteQueue.running?.length ?? 0} · 排队 ${remoteQueue.queue?.length ?? 0} · 近 1 小时启动 ${remoteQueue.starts?.length ?? 0}`),
+                    h('button', { type: 'button', className: 'sa-btn sa-btn-sm', 'data-testid': 'clear-queue-full', onClick: () => { void runRpc('remote-queue/clear-filtered', {}, '已清理队列满拦截记录') } }, '清理全部拦截'),
+                  ) : null,
                 ) : null,
               ),
+            ),
+          )
+        }
+
+        // Persist a user merge authorization from the panel, then run the controlled merge.
+        // `quote` carries the real reason text; `text` is kept for older hosts.
+        const authorizeTicketMerge = async (t: any, scope: 'merge' | 'merge_and_release') => {
+          const quote = scope === 'merge_and_release' ? '授权合并并发布（面板）' : '授权合并（面板）'
+          const res = await runRpc('ticket/merge-authorize', { ticketId: t.id, scope, quote, text: quote }, `已授权 ${t.id} ${scope === 'merge_and_release' ? '合并并发布' : '合并'}`)
+          // The RPC already returns a post-merge snapshot; refresh again when authorization
+          // immediately merged/released or was blocked, so the panel reflects the new state.
+          if (res && ((res.merged?.length ?? 0) > 0 || (res.released?.length ?? 0) > 0 || (res.blocked?.length ?? 0) > 0)) {
+            await refresh()
+          }
+        }
+
+        const renderTicketPanel = () => h('div', { className: 'sa-section', 'data-testid': 'ticket-panel', style: { gap: 8 } },
+          h('div', { className: 'sa-section-title', style: { fontSize: 13 } }, `Tickets（${tickets.length}）`),
+          tickets.length === 0 ? h('div', { className: 'sa-quiet' }, '暂无 Ticket。提交需求或远端触发后，会在这里显示 Ticket 阶段、只读/可写与排队原因。')
+            : tickets.slice(0, 40).map((t: any) => h('div', {
+              key: t.id, className: `sa-task-card ${selectedTicketId === t.id ? 'tone-review' : ''}`,
+              'data-testid': `ticket-row-${t.id}`, 'data-ticket-id': t.id,
+              'data-selected': selectedTicketId === t.id ? 'true' : 'false',
+              onClick: () => { setSelectedTicketId(t.id); setTab('overview') },
+            },
+              h('div', { className: 'sa-row-title-line' },
+                h('button', { type: 'button', className: 'sa-btn sa-btn-sm', 'data-testid': `ticket-open-${t.id}`, onClick: (e: any) => { e.stopPropagation(); setSelectedTicketId(t.id); setTab('overview') } }, selectedTicketId === t.id ? '已打开' : '打开详情'),
+                h('span', { className: 'sa-tag mono purple' }, t.id),
+                h('span', { className: `sa-tag ${ticketStageTone(ticketStageOf(t))}`, 'data-ticket-stage': ticketStageOf(t) }, ticketStageLabel(ticketStageOf(t))),
+                t.status === 'ended' ? h('span', { className: 'sa-tag', title: t.ended?.reason ?? '' }, `已结束${t.ended?.outcome ? ` · ${t.ended.outcome}` : ''}`) : null,
+                h('span', { className: 'sa-tag' }, t.writeAccess ? '可写' : '只读'),
+                (t.legacyTrackIds ?? []).filter((x: string) => x !== t.id).map((x: string) => h('span', { key: x, className: 'sa-tag mono' }, `旧 ${x}`)),
+                h('span', { className: 'sa-row-title' }, t.title),
+              ),
+              h('div', { className: 'sa-row-desc' },
+                `${ticketKindOf(t)} · repos: ${(t.repos ?? []).join(', ') || '—'}`
+                + (t.origin?.thread ? ` · 来源 ${t.origin.thread.provider}#${t.origin.thread.number}` : ' · 聊天来源')
+                + (t.queueReason ? ` · 排队原因：${ticketQueueReasonText(t.queueReason)}` : '')
+                + (!t.writeAccess ? ' · 只读原因：来源未同时满足受信任账号 + label（或为询问类 Ticket）' : ''),
+              ),
+              t.lastReport ? h('div', { className: 'sa-row-desc' }, `最近汇报 [${t.lastReport.state}] ${t.lastReport.summary}`) : null,
+              t.mergeAuthorization ? h('div', { className: 'sa-row-desc' }, `合并授权：已授权（${t.mergeAuthorization.scope ?? 'merge'}）目标 ${ticketPrRefs(t.mergeAuthorization.targetPrs) || '无（未覆盖任何 PR）'}；已消费 ${ticketPrRefs(t.mergeAuthorization.consumedPrs) || '无'}`) : null,
+              h('div', { className: 'sa-row-actions', style: { alignItems: 'flex-end', gap: 6 }, onClick: (e: any) => e.stopPropagation() },
+                h('textarea', {
+                  className: 'sa-input', rows: 2, placeholder: '在 Ticket 内回复（直达 Worker，不经 Router）…',
+                  style: { minWidth: 240, flex: 1 },
+                  'data-testid': `ticket-reply-${t.id}`,
+                  value: ticketReplies[t.id] ?? '',
+                  onChange: (e: any) => setTicketReplies((cur: Record<string, string>) => ({ ...cur, [t.id]: e.target.value })),
+                }),
+                h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', 'data-testid': `ticket-reply-send-${t.id}`, disabled: !(ticketReplies[t.id] ?? '').trim(), onClick: async () => {
+                  const text = (ticketReplies[t.id] ?? '').trim()
+                  if (!text) return
+                  const res = await runRpc('ticket/reply', { ticketId: t.id, text }, `已发送到 ${t.id}`)
+                  if (res) setTicketReplies((cur: Record<string, string>) => ({ ...cur, [t.id]: '' }))
+                } }, '回复'),
+                h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void authorizeTicketMerge(t, 'merge') } }, '授权合并'),
+                h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void authorizeTicketMerge(t, 'merge_and_release') } }, '授权合并并发布'),
+                h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void runRpc('ticket/merge-request', { ticketId: t.id }, `已请求 ${t.id} 受控合并`) } }, '执行合并'),
+                ticketStageOf(t) === 'queued' || t.queueReason === 'remote_quota' || (remoteQueue.queue ?? []).includes(t.id)
+                  ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void runRpc('remote-queue/promote', { ticketId: t.id }, `已提前出队 ${t.id}`) } }, '提前')
+                  : null,
+              ),
+            )),
+        )
+
+        const renderTicketDetail = () => {
+          const t = tickets.find((x: any) => x.id === selectedTicketId)
+          if (!t) return null
+          const inputs = Array.isArray(t.inputs) ? t.inputs : []
+          const assignments = Array.isArray(t.assignments) ? t.assignments : []
+          const ownPrs = Array.isArray(t.ownPrs) ? t.ownPrs : []
+          const stage = ticketStageOf(t)
+          return h('div', { className: 'sa-section', 'data-testid': 'ticket-detail', 'data-ticket-id': t.id, style: { gap: 8 } },
+            h('div', { className: 'sa-section-head' },
+              h('h3', { className: 'sa-section-title', style: { fontSize: 13 } }, `Ticket 详情 · ${t.id}`),
+              h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', 'data-testid': 'ticket-detail-close', onClick: () => setSelectedTicketId('') }, '关闭'),
+            ),
+            h('div', { className: 'sa-row-title-line' },
+              h('span', { className: 'sa-tag mono purple' }, t.id),
+              h('span', { className: `sa-tag ${ticketStageTone(stage)}`, 'data-ticket-stage': stage }, `阶段 ${ticketStageLabel(stage)}`),
+              t.status === 'ended' ? h('span', { className: 'sa-tag', title: t.ended?.reason ?? '' }, `已结束${t.ended?.by ? ` · ${t.ended.by}` : ''}${t.ended?.outcome ? ` / ${t.ended.outcome}` : ''}`) : null,
+              h('span', { className: 'sa-tag' }, t.writeAccess ? '可写' : '只读'),
+              h('span', { className: 'sa-tag' }, ticketKindOf(t)),
+              h('span', { className: 'sa-row-title' }, t.title),
+            ),
+            h('div', { className: 'sa-row-desc' }, `需求：${t.requirement ?? ''}`),
+            h('div', { className: 'sa-row-desc' }, `仓库：${(t.repos ?? []).join(', ') || '—'} · 来源：${t.origin?.thread ? `${t.origin.thread.provider} ${t.origin.thread.repo}#${t.origin.thread.number}` : (t.origin?.provider ?? 'chat')}`),
+            h('div', { className: 'sa-row-desc' }, t.writeAccess
+              ? '写权限：可写（受信任来源/聊天人工请求或已被明确授权）'
+              : '只读原因：来源未同时满足受信任账号 + label（或为 inquiry 只读调查），所有写入/回复解锁均被拒绝。'),
+            h('div', { className: 'sa-row-desc' }, `排队/运行：${remoteQueue.queue?.includes(t.id) ? '远端 FIFO 队列中' : (remoteQueue.running?.includes(t.id) ? '占用远端运行名额' : '未占用远端名额')}${t.queueReason ? ` · ${ticketQueueReasonText(t.queueReason)}` : ''} · 会话 ${assignments.map((a: any) => a.sessionId).filter(Boolean).join(', ') || '无'}`),
+            ownPrs.length ? h('div', { className: 'sa-row-desc' }, `自有 PR：${ownPrs.map((pr: any) => `${pr.repo}#${pr.number}[${pr.state ?? 'open'}/${pr.ciState ?? 'unknown'}]`).join(' · ')}`) : null,
+            t.lastReport ? h('div', { className: 'sa-row-desc', 'data-testid': 'ticket-detail-report' }, `最近报告 [${t.lastReport.state}] ${t.lastReport.summary}${t.lastReport.evidence ? ` · 证据：${t.lastReport.evidence}` : ''}`) : null,
+            t.mergeAuthorization ? h('div', { className: 'sa-row-desc' }, `合并授权：${t.mergeAuthorization.scope ?? 'merge'} · 授权人 ${t.mergeAuthorization.grantedBy ?? 'user'} · 目标 ${ticketPrRefs(t.mergeAuthorization.targetPrs) || '无（未覆盖任何 PR）'} · 已消费 ${ticketPrRefs(t.mergeAuthorization.consumedPrs) || '无'}`) : h('div', { className: 'sa-row-desc' }, '合并授权：未授权（默认停在等待审阅，等待用户决定）'),
+            h('div', { className: 'sa-row-title-line' }, h('strong', { style: { fontSize: 12 } }, `入站输入（${inputs.length}）`)),
+            inputs.length === 0 ? h('div', { className: 'sa-quiet' }, '暂无入站输入。')
+              : inputs.slice(-6).reverse().map((inp: any, i: number) => h('div', { key: `${inp.at ?? i}-${i}`, className: 'sa-row-desc' },
+                `[${inp.authorRole ?? 'unknown'}${inp.trustedHumanInstruction ? ' · trusted' : ' · untrusted'}] ${inp.text ?? ''}`)),
+            h('div', { className: 'sa-row-actions', style: { alignItems: 'flex-end', gap: 6 } },
+              h('textarea', {
+                className: 'sa-input', rows: 2, placeholder: '在 Ticket 内回复（直达当前 Worker，经统一 ticket/reply，不经 Router）…',
+                style: { minWidth: 280, flex: 1 }, 'data-testid': `ticket-detail-reply-${t.id}`,
+                value: ticketReplies[t.id] ?? '',
+                onChange: (e: any) => setTicketReplies((cur: Record<string, string>) => ({ ...cur, [t.id]: e.target.value })),
+              }),
+              h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', 'data-testid': `ticket-detail-send-${t.id}`, disabled: !(ticketReplies[t.id] ?? '').trim(), onClick: async () => {
+                const text = (ticketReplies[t.id] ?? '').trim()
+                if (!text) return
+                const res = await runRpc('ticket/reply', { ticketId: t.id, text }, `已发送到 ${t.id}`)
+                if (res) setTicketReplies((cur: Record<string, string>) => ({ ...cur, [t.id]: '' }))
+              } }, '回复 Ticket'),
+              h('button', { type: 'button', className: 'sa-btn sa-btn-sm', 'data-testid': 'ticket-authorize-merge', onClick: () => { void authorizeTicketMerge(t, 'merge') } }, '授权合并'),
+              h('button', { type: 'button', className: 'sa-btn sa-btn-sm', 'data-testid': 'ticket-authorize-merge-release', onClick: () => { void authorizeTicketMerge(t, 'merge_and_release') } }, '授权合并并发布'),
+              h('button', { type: 'button', className: 'sa-btn sa-btn-sm', 'data-testid': 'ticket-run-merge', onClick: () => { void runRpc('ticket/merge-request', { ticketId: t.id }, `已请求 ${t.id} 受控合并`) } }, '执行合并'),
+              stage === 'queued' || t.queueReason === 'remote_quota' || (remoteQueue.queue ?? []).includes(t.id)
+                ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', 'data-testid': 'ticket-promote', onClick: () => { void runRpc('remote-queue/promote', { ticketId: t.id }, `已提前出队 ${t.id}`) } }, '排队提前')
+                : null,
             ),
           )
         }
@@ -5746,6 +5939,8 @@ void (function dshSuperAgentClient() {
                   ) : null,
                 )),
               ),
+              renderTicketPanel(),
+              renderTicketDetail(),
           )
         }
 
@@ -6908,6 +7103,55 @@ void (function dshSuperAgentClient() {
                   h('div', { className: 'sa-field-hint' }, '默认 10（1–64）'),
                 ),
                 h('input', { type: 'number', min: 1, max: 64, className: 'sa-input sa-inline-num', value: d.maxConcurrentWorkers ?? 10, onChange: (e: any) => setField('maxConcurrentWorkers', Number(e.target.value)) }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, '远端 Ticket 最大并发运行数'),
+                  h('div', { className: 'sa-field-hint' }, '默认 5。只计算正在运行 Worker turn 的远端 Ticket；等待用户判断（ask/ready）不占名额，聊天来源不占该配额。'),
+                ),
+                h('input', { type: 'number', min: 1, max: 64, className: 'sa-input sa-inline-num', 'data-testid': 'setting-max-concurrent-remote', value: d.maxConcurrentRemoteTickets ?? 5, onChange: (e: any) => setField('maxConcurrentRemoteTickets', Math.max(1, Number(e.target.value) || 5)) }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, '远端准入排队上限'),
+                  h('div', { className: 'sa-field-hint' }, '默认 50。超出记为 remote_queue_full 并拦截（零 LLM 消耗），可在“来源 → 已过滤的触发”里放行或清理。'),
+                ),
+                h('input', { type: 'number', min: 0, max: 1000, className: 'sa-input sa-inline-num', value: d.maxRemoteIntakeQueue ?? 50, onChange: (e: any) => setField('maxRemoteIntakeQueue', Math.max(0, Number(e.target.value) || 0)) }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, '远端 Ticket 每小时启动上限'),
+                  h('div', { className: 'sa-field-hint' }, '默认 30（0 = 不限）。防低速持续刷单。'),
+                ),
+                h('input', { type: 'number', min: 0, max: 1000, className: 'sa-input sa-inline-num', value: d.maxRemoteTicketStartsPerHour ?? 30, onChange: (e: any) => setField('maxRemoteTicketStartsPerHour', Math.max(0, Number(e.target.value) || 0)) }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, '页面上下文感知 attach（方案 A）'),
+                  h('div', { className: 'sa-field-hint' }, '默认开启：正在查看某 Ticket 时，延续性消息优先挂到该 Ticket；明显无关的新需求仍新建。关闭后只按显式引用保守 attach。'),
+                ),
+                h('button', { type: 'button', role: 'switch', 'aria-checked': d.routerContextAwareAttach !== false, 'data-testid': 'setting-router-context-aware', className: `sa-switch ${d.routerContextAwareAttach !== false ? 'on' : ''}`, onClick: () => setField('routerContextAwareAttach', d.routerContextAwareAttach === false) }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, '聊天来源自动创建远端台账 Issue'),
+                  h('div', { className: 'sa-field-hint' }, '默认关闭。仅当用户明确要求时，才为聊天来源的 Ticket 创建远端 Issue（非完成条件）。'),
+                ),
+                h('button', { type: 'button', role: 'switch', 'aria-checked': Boolean(d.syncLocalTicketsToRemoteIssue), className: `sa-switch ${d.syncLocalTicketsToRemoteIssue ? 'on' : ''}`, onClick: () => setField('syncLocalTicketsToRemoteIssue', !d.syncLocalTicketsToRemoteIssue) }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, '待决问题同步到关联远端 Issue'),
+                  h('div', { className: 'sa-field-hint' }, '默认开启（不受旧评论通知开关影响）：每次 ask_user 在关联远端 Issue 发一条带 ask marker 的评论，收到回答后原地更新为 ✅，并刷新同一张状态卡。'),
+                ),
+                h('button', { type: 'button', role: 'switch', 'aria-checked': d.syncDecisionRequestsToRemote !== false, 'data-testid': 'setting-sync-decision-remote', className: `sa-switch ${d.syncDecisionRequestsToRemote !== false ? 'on' : ''}`, onClick: () => setField('syncDecisionRequestsToRemote', d.syncDecisionRequestsToRemote === false) }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, 'Ticket 完成后自动关闭远端 Issue'),
+                  h('div', { className: 'sa-field-hint' }, '默认关闭。开启后，Ticket 完成（ready 且全部自有 PR 结束）时通过 Outbox 关闭其远端 Issue。'),
+                ),
+                h('button', { type: 'button', role: 'switch', 'aria-checked': Boolean(d.autoCloseRemoteIssueOnComplete), className: `sa-switch ${d.autoCloseRemoteIssueOnComplete ? 'on' : ''}`, onClick: () => setField('autoCloseRemoteIssueOnComplete', !d.autoCloseRemoteIssueOnComplete) }),
               ),
               h('div', { className: 'sa-field' },
                 h('div', { className: 'sa-field-info' }, h('div', { className: 'sa-field-label' }, '新 Worker 默认启用 Git Worktree 隔离')),

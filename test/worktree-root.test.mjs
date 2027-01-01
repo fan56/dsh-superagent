@@ -260,8 +260,9 @@ test('new single-repo and track worktrees land under unified root while running 
         id: 'req_old', text: 'old task', mode: 'fast', state: 'routing',
         createdAt: 1, updatedAt: 1, dispatchIds: [],
       })
+      const tOld = runtime.store.createTicketForRequest({ requestId: reqOld.id, title: 'old task', requirement: 'old task', repos: [] }).ticket
       const oldRes = await runtime.dispatchTask({
-        requestId: reqOld.id, workspaceId: wsA.id, title: 'old task', mandate: 'm', mode: 'new',
+        requestId: reqOld.id, ticketId: tOld.id, workspaceId: wsA.id, title: 'old task', mandate: 'm', mode: 'new',
       })
       assert.equal(oldRes.ok, true)
       const oldSession = runtime.store.getSession(oldRes.sessionId)
@@ -290,8 +291,9 @@ test('new single-repo and track worktrees land under unified root while running 
         id: 'req_a', text: 'new single', mode: 'fast', state: 'routing',
         createdAt: 2, updatedAt: 2, dispatchIds: [],
       })
+      const tA = runtime.store.createTicketForRequest({ requestId: reqA.id, title: 'new single repo task', requirement: 'new single', repos: [] }).ticket
       const resA = await runtime.dispatchTask({
-        requestId: reqA.id, workspaceId: wsA.id, title: 'new single repo task', mandate: 'm', mode: 'new',
+        requestId: reqA.id, ticketId: tA.id, workspaceId: wsA.id, title: 'new single repo task', mandate: 'm', mode: 'new',
       })
       const wtA = runtime.store.getSession(resA.sessionId).worktree
       worktrees.push(wtA)
@@ -302,8 +304,9 @@ test('new single-repo and track worktrees land under unified root while running 
         id: 'req_b', text: 'track task', mode: 'fast', state: 'routing', trackId: 'TRK-1',
         createdAt: 3, updatedAt: 3, dispatchIds: [],
       })
+      const tB = runtime.store.createTicketForRequest({ requestId: reqB.id, title: 'track child task', requirement: 'track task', repos: ['fan56/demo'] }).ticket
       const resB = await runtime.dispatchTask({
-        requestId: reqB.id, workspaceId: wsB.id, title: 'track child task', mandate: 'm',
+        requestId: reqB.id, ticketId: tB.id, workspaceId: wsB.id, title: 'track child task', mandate: 'm',
         mode: 'new', trackId: 'TRK-1', targetMode: 'worktree',
       })
       const wtB = runtime.store.getSession(resB.sessionId).worktree

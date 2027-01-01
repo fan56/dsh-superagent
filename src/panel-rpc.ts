@@ -19,6 +19,7 @@ import { formatSkillRequirementHint } from './skills.ts'
 import type { GitHubRepoMonitor } from './types.ts'
 import { classifyRemoteHost, hostKeyOfHost, readLocalOriginHost } from './gitlab.ts'
 import { createWorktreeRootDir, inspectWorktreeRoot } from './worktree.ts'
+import { grantMergeAuthorization } from './merge-release.ts'
 
 export const API_PREFIX = '/api/superagent'
 
@@ -76,6 +77,13 @@ export const API_ENDPOINTS = [
   'track/report',
   'track/ask',
   'issue/reply',
+  'ticket/reply',
+  'ticket/merge-request',
+  'ticket/merge-authorize',
+  'ticket/report',
+  'remote-queue/promote',
+  'remote-queue/release-filtered',
+  'remote-queue/clear-filtered',
   'track/finish',
   'track/cancel',
   'metrics',
@@ -129,6 +137,8 @@ export async function dispatchRpc(
       const workspaceId = typeof body.workspaceId === 'string' && body.workspaceId ? body.workspaceId : undefined
       const targetSessionId = typeof body.targetSessionId === 'string' && body.targetSessionId ? body.targetSessionId : undefined
       const targetTrackId = typeof body.targetTrackId === 'string' && body.targetTrackId.trim() ? body.targetTrackId.trim() : undefined
+      const targetTicketId = typeof body.targetTicketId === 'string' && body.targetTicketId.trim() ? body.targetTicketId.trim() : undefined
+      const contextTicketId = typeof body.contextTicketId === 'string' && body.contextTicketId.trim() ? body.contextTicketId.trim() : undefined
       const targetSpec = typeof body.targetSpec === 'string' && body.targetSpec ? body.targetSpec : undefined
       const targetRepos = Array.isArray(body.targetRepos) ? body.targetRepos.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : undefined
       const issuePolicy: IssuePolicy | undefined = (body.issuePolicy === 'auto' || body.issuePolicy === 'force_new' || body.issuePolicy === 'issue_only') ? body.issuePolicy : undefined
@@ -141,7 +151,7 @@ export async function dispatchRpc(
       const requestedSkills = Array.isArray(body.requestedSkills)
         ? body.requestedSkills.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
         : undefined
-      const card = await runtime.submitRequest({ text, workspaceId, targetSessionId, targetTrackId, targetSpec, targetRepos, issuePolicy, projectSlug, issueTitle, issueLabels, forceOrchestrator, mode, attachments, requestedSkills })
+      const card = await runtime.submitRequest({ text, workspaceId, targetSessionId, targetTrackId, ...(targetTicketId ? { targetTicketId } : {}), ...(contextTicketId ? { contextTicketId } : {}), targetSpec, targetRepos, issuePolicy, projectSlug, issueTitle, issueLabels, forceOrchestrator, mode, attachments, requestedSkills })
       return { card, snapshot: await runtime.snapshotAsync() }
     }
 
@@ -518,6 +528,87 @@ export async function dispatchRpc(
       return { ...res, snapshot: await runtime.snapshotAsync() }
     }
 
+    case 'ticket/reply': {
+      const ticketId = typeof body.ticketId === 'string' ? body.ticketId.trim() : ''
+      const text = typeof body.text === 'string' ? body.text.trim() : ''
+      if (!ticketId || !text) throw new Error('ticketId and text are required')
+      const res = await runtime.replyTicket({ ticketId, text, by: 'user' })
+      if (!res.ok && res.error) throw new Error(res.error)
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'ticket/merge-request': {
+      const ticketId = typeof body.ticketId === 'string' ? body.ticketId.trim() : ''
+      if (!ticketId) throw new Error('ticketId is required')
+      const res = await runtime.processMergeAuthorization(ticketId)
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'ticket/merge-authorize': {
+      const ticketId = typeof body.ticketId === 'string' ? body.ticketId.trim() : ''
+      if (!ticketId) throw new Error('ticketId is required')
+      const ticket = runtime.store.getTicket(ticketId)
+      if (!ticket) throw new Error(`Ticket ${ticketId} not found`)
+      const scope = body.scope === 'merge_and_release' || body.release === true ? 'merge_and_release' : 'merge'
+      // Reason text: prefer `quote`, fall back to the legacy `text` field, then the default.
+      const rawQuote = typeof body.quote === 'string' && body.quote.trim()
+        ? body.quote.trim()
+        : (typeof body.text === 'string' && body.text.trim() ? body.text.trim() : '')
+      const quote = rawQuote || (scope === 'merge_and_release' ? '合并并发版' : '合并')
+      // Snapshot fresh head shas before the grant is persisted. If the provider read fails
+      // the PR keeps its (possibly undefined) head and processMergeAuthorization refuses it.
+      try { await runtime.refreshOwnPrHeadShas(ticket) } catch { /* fail-closed at merge time */ }
+      grantMergeAuthorization(ticket, {
+        grantedBy: 'user',
+        quote,
+        scope,
+        ...(Array.isArray(body.targetPrs) ? {
+          targetPrs: body.targetPrs.flatMap(p => isRecord(p) && typeof p.repo === 'string' && typeof p.number === 'number' ? [{ repo: p.repo, number: p.number }] : []),
+        } : {}),
+      })
+      runtime.store.upsertTicket(ticket)
+      const res = await runtime.processMergeAuthorization(ticketId)
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'ticket/report': {
+      const ticketId = typeof body.ticketId === 'string' ? body.ticketId : undefined
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : undefined
+      const state = typeof body.state === 'string' ? body.state : 'progress'
+      const summary = typeof body.summary === 'string' ? body.summary : ''
+      if ((!ticketId && !sessionId) || !summary) throw new Error('ticketId or sessionId plus summary is required')
+      const res = await runtime.reportTicketProgress({
+        ...(ticketId ? { ticketId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        state: state as import('./types.ts').ReportState,
+        summary,
+        ...(Array.isArray(body.prs) ? { prs: body.prs as Array<{ repo?: string; number?: number; url?: string }> } : {}),
+      })
+      if (!res.ok) throw new Error(res.error ?? 'report failed')
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'remote-queue/promote': {
+      const ticketId = typeof body.ticketId === 'string' ? body.ticketId.trim() : ''
+      if (!ticketId) throw new Error('ticketId is required')
+      const ok = await runtime.promoteRemoteTicket(ticketId)
+      return { ok, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'remote-queue/release-filtered': {
+      const entryId = typeof body.entryId === 'string' ? body.entryId.trim() : ''
+      if (!entryId) throw new Error('entryId is required')
+      const res = await runtime.releaseFilteredRemoteTicket(entryId)
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'remote-queue/clear-filtered': {
+      runtime.store.data.githubFiltered = runtime.store.data.githubFiltered.filter(f => !/remote_queue_full/.test(f.reason))
+      runtime.store.data.gitlabFiltered = runtime.store.data.gitlabFiltered.filter(f => !/remote_queue_full/.test(f.reason))
+      runtime.store.save()
+      return { ok: true, snapshot: await runtime.snapshotAsync() }
+    }
+
     case 'issue/reply': {
       const text = typeof body.text === 'string' ? body.text : ''
       const trackId = typeof body.trackId === 'string' && body.trackId.trim() ? body.trackId.trim() : undefined
@@ -713,6 +804,9 @@ export async function dispatchRpc(
       const patch: Partial<SuperAgentSettings> = {}
       const keys: Array<keyof SuperAgentSettings> = [
         'maxConcurrentWorkers',
+        'maxConcurrentRemoteTickets',
+        'maxRemoteIntakeQueue',
+        'maxRemoteTicketStartsPerHour',
         'defaultWorkerOrchestrator',
         'defaultOrchestratorCombo',
         'defaultWorktreeIsolation',
@@ -755,6 +849,7 @@ export async function dispatchRpc(
         'gitlabWatchIssueCreate',
         'gitlabWatchIssueComment',
         'gitlabRequireLabelOrMention',
+        'gitlabAllowedAccounts',
         'gitlabIssueLabels',
         'gitlabGroupScope',
         'githubEnabled',
@@ -767,6 +862,7 @@ export async function dispatchRpc(
         'githubWatchIssueComment',
         'githubWatchPrCreate',
         'githubRequireLabelOrMention',
+        'githubAllowedAccounts',
         'githubIssueLabels',
         'githubPrLabel',
         'newProjectRoot',
@@ -779,6 +875,10 @@ export async function dispatchRpc(
         'notifyGitlabComment',
         'notifyGitHubComment',
         'notifyFeishuPush',
+        'routerContextAwareAttach',
+        'syncLocalTicketsToRemoteIssue',
+        'syncDecisionRequestsToRemote',
+        'autoCloseRemoteIssueOnComplete',
       ]
       for (const k of keys) {
         if (k in body && body[k] !== undefined) {

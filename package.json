@@ -1,6 +1,6 @@
 {
   "name": "@aiwayds/dsh-superagent",
-  "version": "0.3.25",
+  "version": "0.3.26",
   "description": "Route requests, run parallel Workers, and resolve questions in one dashboard.",
   "type": "module",
   "main": "lib/index.js",
@@ -61,7 +61,8 @@
     "scripts/link-dsh-closure.mjs",
     "LICENSE",
     "README.md",
-    "README.zh-CN.md"
+    "README.zh-CN.md",
+    "scripts/cleanup-legacy-labels.mjs"
   ],
   "scripts": {
     "postinstall": "node scripts/link-dsh-closure.mjs",
