@@ -8,6 +8,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { Config } from './config.ts'
+import { DEFAULT_SETTINGS } from './config.ts'
 import { registerPanelRpc } from './panel-rpc.ts'
 import { SuperAgentRuntime } from './runtime.ts'
 import type { SuperAgentSettings } from './types.ts'
@@ -16,6 +17,7 @@ export const name = 'dsh-superagent'
 export const inject = [] as const
 export {
   Config,
+  DEFAULT_SETTINGS,
   settingsFilePath,
   readPersistedSettings,
   writePersistedSettings,
@@ -27,8 +29,49 @@ export {
   writeDecisionKey,
 } from './config.ts'
 export type * from './types.ts'
+export {
+  STATUS_CARD_MARKER,
+  askMarker,
+  buildAskComment,
+  buildConsumedAskText,
+  buildStatusCard,
+  deriveTicketStage,
+  deterministicRequestId,
+  evaluateTrust,
+  hasOwnMessageMarker,
+  initialWriteAccess,
+  isLoopbackOrTestHost,
+  latestReportOf,
+  msgMarker,
+  normalizeAccountList,
+  normalizeHostKey,
+  normalizeLabelList,
+  normalizeTicketId,
+  parseAskMarker,
+  parseLegacyTrackMarker,
+  parseMessageMarker,
+  parseTicketAnchorFromBranch,
+  parseTicketIdFromBody,
+  stageLabel,
+  threadKey,
+  ticketDecisionPending,
+  ticketMarker,
+} from './tickets.ts'
+export { migrateStateToTicketModel } from './migration.ts'
+export { claimPull, applyPullClaim } from './claim-pull.ts'
+export type { PullSnapshot, ClaimOptions, ClaimResult, ClaimCode } from './claim-pull.ts'
+export { checkWorkerCommand, checkWorkerCommandWithAccess, isCommandBlocked, COMMAND_GUARD_MESSAGE } from './command-guard.ts'
+export { RemoteTicketQueue } from './remote-queue.ts'
+export type { RemoteQueueOptions, EnqueueCode } from './remote-queue.ts'
+export { evaluateMerge, consumeMergeAuthorization, grantMergeAuthorization, authorizationCovers, parseMergeAuthorizationIntent, nextPatchVersion } from './merge-release.ts'
+export type { MergeDecision, MergeCheckInput, AuthorizationIntent } from './merge-release.ts'
+export { Outbox } from './outbox.ts'
+export type { OutboxTransport, OutboxOptions, OutboxInput, OutboundTarget } from './outbox.ts'
+export { RouterPump, sourceThreadKey } from './router-pump.ts'
+export type { RouterPumpOptions, RouterPumpStep } from './router-pump.ts'
+export type { MigrationOptions, MigrationReport, MigrationResult } from './migration.ts'
 export { SuperAgentRuntime, formatOrchestratorPhase, cleanRouterReason } from './runtime.ts'
-export { SuperAgentStore, deriveRequestState, deriveWorkerState, isSessionAwaitingReview, sortQuestions, detectHardHumanGate } from './store.ts'
+export { SuperAgentStore, createEmptyState, deriveRequestState, deriveWorkerState, isSessionAwaitingReview, sortQuestions, detectHardHumanGate } from './store.ts'
 export { buildRecentCompleted, completionDedupeKey } from './recent.ts'
 export { admitPromptImages, buildPromptContent } from './images.ts'
 export { TelemetryCollector, redactText } from './telemetry.ts'
@@ -167,3 +210,6 @@ export function apply(ctx: Context, config?: Partial<SuperAgentSettings>): void 
     registerPanelRpc(connCtx, runtime)
   })
 }
+
+export { TicketRemoteSync, createSourceOutboxTransport, ticketMayWritePublicly, ticketRemoteIssueTarget, observeOpenPulls } from './remote-sync.ts'
+export type { SourceClientOptions, TicketSyncDeps } from './remote-sync.ts'

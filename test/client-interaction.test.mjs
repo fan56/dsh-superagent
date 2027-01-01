@@ -1985,3 +1985,49 @@ test('version check failures never navigate and the button stays usable for retr
     }
   }
 })
+
+test('Ticket panel: opening a Ticket shows its detail and composer submits with that contextTicketId', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-ticket-'))
+  let ui
+  try {
+    const host = createFakeRuntimeHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, defaultWorktreeIsolation: false })
+    runtime.store.upsertTicket({
+      id: 'T-77', title: 'UI Ticket detail', requirement: 'Show ticket details', repos: ['fan56/dsh-superagent'],
+      writeAccess: false, kind: 'inquiry', origin: { requestId: 'r77', provider: 'chat' },
+      threads: [], ownPrs: [], relatedRefs: [], assignments: [], inputs: [], status: 'open', createdAt: 1, updatedAt: 1,
+    })
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    await click(findAll(ui.tree, n => n.props && n.props['data-tab'] === 'trigger' && typeof n.props.onClick === 'function')[0])
+    await ui.settle()
+    const row = () => findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-row-T-77')[0]
+    assert.ok(row(), 'ticket row rendered')
+    assert.equal(row().props['data-selected'], 'false')
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-detail').length, 0)
+
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-open-T-77')[0])
+    await ui.settle()
+    const detail = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-detail')[0]
+    assert.ok(detail, 'ticket detail opens on click')
+    assert.equal(detail.props['data-ticket-id'], 'T-77')
+    const detailText = textOf(detail)
+    assert.ok(detailText.includes('阶段'), 'stage shown')
+    assert.ok(detailText.includes('只读原因'), 'read-only reason shown')
+    assert.ok(detailText.includes('入站输入'), 'inbound inputs shown')
+    assert.ok(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-detail-reply-T-77').length === 1, 'reply box in detail')
+
+    // Composer opened while a Ticket is selected must carry contextTicketId (plan A attach).
+    const ta = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-textarea')[0]
+    ta.props.onChange({ target: { value: '继续补充这个 Ticket 的细节', selectionStart: 14 } })
+    await ui.settle()
+    findAll(ui.tree, n => n.props && n.props['data-testid'] === 'composer-textarea')[0].props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    await ui.settle()
+    const req = runtime.store.data.requests.at(-1)
+    assert.equal(req.contextTicketId, 'T-77', 'composer passes the opened Ticket as contextTicketId')
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

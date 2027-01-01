@@ -20,7 +20,7 @@
 - **Worker 并行执行，默认带 Orchestrator。** 新 Worker 默认开启 `dsh-orchestrator`；目标是 Git 仓库时自动分配独立 worktree，并行任务互不干扰。
 - **提问不会丢。** Worker 的每个 `ask_user` 都先落盘再进队列，安全与审批问题强制转人工；重启后未回答的问题标记为 `continued`，迟到的答复仍会送回会话。
 - **澄清都在 Issue 里闭环。** 每个本地 Track（`TRK-n` / `TRACK.md`）绑定主执行会话与澄清消息流。Issue 底部输入框支持四种模式：回复会话、智能对话、仅问报告、直接派单。
-- **GitHub 与 GitLab 来源。** 分段配置 github.com / Enterprise 与 gitlab.com / 自建实例：掩码 Token、轮询、label / @提及 过滤、Test connection，以及按仓库子监控。GitLab 还可用 `glab` CLI 认证。
+- **GitHub 与 GitLab 来源。** 分段配置 github.com / Enterprise 与 gitlab.com / 自建实例：掩码 Token、轮询、label / @提及 过滤（默认关闭）、Test connection，以及按仓库子监控。GitLab 还可用 `glab` CLI 认证。来源按受信任白名单与限量远端队列（默认 5 并发）建立 Ticket；不再写入 `track:*` / `issue:#*` 等关系型 label，详见 [docs/ticket-model.md](docs/ticket-model.md)。
 - **图片与 `/` skill 引用。** 支持粘贴、拖入或选择图片并预览移除；输入 `/` 把环境里的 skill 作为多选 chip 引用，随需求注入 Router / Worker 提示词（「加载并遵循该 skill」）。
 - **可选 Decision 层，默认关闭。** 可接 `opencode go`、`TypeSafe`、`openrouter` 或自定义 OpenAI 兼容端点，严格 Fail-Open、绝不阻塞主流程。另有脱敏按天遥测、7 天指标与 JSONL / CSV 导出。
 

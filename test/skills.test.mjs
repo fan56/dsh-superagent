@@ -149,6 +149,8 @@ test('runtime carries requested skills and images through Router, Worker, attach
       attachments: refs,
     })
     assert.deepEqual(card.requestedSkills, ['grilling', 'tdd'])
+    // Async Router pump: wait for the queued batch to be delivered.
+    await runtime.pumpRouterQueue()
 
     // Router creation prompt includes the specified skill hint AND the image attachment.
     const routerCall = host.calls.created.find(c => c.agentPreset === 'superagent-router')
@@ -161,9 +163,11 @@ test('runtime carries requested skills and images through Router, Worker, attach
     assert.equal(routerImages.length, 1)
     assert.equal(routerImages[0].attachment.attachmentId, 'att_1')
 
-    // Dispatch to a Worker: the worker prompt includes the same hint inside the mandate context.
+    // Dispatch to a Worker (bound to a real Ticket): the worker prompt includes the same hint inside the mandate context.
+    const cardTicket = runtime.store.createTicketForRequest({ requestId: card.id, title: 'Implement feature', requirement: card.text, repos: [] }).ticket
     const dispatched = await runtime.dispatchTask({
       requestId: card.id,
+      ticketId: cardTicket.id,
       workspaceId: 'ws_1',
       title: 'Implement feature',
       mandate: 'Implement the requested feature',

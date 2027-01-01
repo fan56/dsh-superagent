@@ -127,8 +127,11 @@ test('panel rpc handles workspace CRUD, config updates, orchestrator combos, and
 
     // Fuzzy ambiguous requirement triggers clarify-repo without spawning worker
     const amb = await dispatchRpc(runtime, 'submit', { text: '优化一下整体链路追踪', targetSpec: 'auto' })
-    assert.equal(amb.card.state, 'clarifying')
-    assert.deepEqual(amb.card.repoClarifyCandidates, ['team-a/alert-service'])
+    // Async intake: the card is persisted immediately and routed by the background pump (no synchronous LLM clarify).
+    assert.notEqual(amb.card.state, 'clarifying')
+    assert.equal(amb.card.repoClarifyCandidates, undefined)
+    assert.ok(typeof amb.card.routingStatus === 'string')
+    assert.equal(runtime.store.data.requests.some(r => r.id === amb.card.id), true)
 
     const v2Cfg = await dispatchRpc(runtime, 'config/update', {
       gitlabHost: 'https://gitlab.corp.internal',
@@ -166,14 +169,17 @@ test('panel rpc handles workspace CRUD, config updates, orchestrator combos, and
       note: '先用沙箱验证思路',
     })
     assert.equal(confirmRes.ok, true)
-    assert.ok(confirmRes.trackId)
+    assert.ok(confirmRes.ticketId, 'confirm scratch returns a Ticket id (legacy trackId retired)')
+    assert.ok(runtime.store.getTicket(confirmRes.ticketId), 'confirmed Ticket exists in store')
     const updatedCard = confirmRes.snapshot.requests.find(r => r.id === amb.card.id)
     assert.notEqual(updatedCard.state, 'clarifying')
     assert.ok(updatedCard.text.includes('先用沙箱验证思路'))
 
     // Cancel a clarifying request
     const amb2 = await dispatchRpc(runtime, 'submit', { text: '优化一下整体链路追踪第二版', targetSpec: 'auto' })
-    assert.equal(amb2.card.state, 'clarifying')
+    // Async intake: a second request is queued (never synchronously clarified).
+    assert.notEqual(amb2.card.state, 'clarifying')
+    assert.equal(amb2.card.routingStatus, 'queued')
     const cancelRes = await dispatchRpc(runtime, 'request/cancel', { requestId: amb2.card.id, reason: '暂不处理' })
     assert.equal(cancelRes.request.state, 'cancelled')
     assert.equal(cancelRes.snapshot.requests.find(r => r.id === amb2.card.id).state, 'cancelled')

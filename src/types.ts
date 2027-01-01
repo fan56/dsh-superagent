@@ -173,6 +173,9 @@ export interface SourceTriggerMeta {
   ticketKeyHint?: string
   headBranch?: string
   intakePolicy: IntakePolicy
+  authorRoleLabel?: TrustAuthorRole
+  trustedHumanInstruction?: boolean
+  allowedAccount?: boolean
 }
 
 export interface GitLabDeliverableMr {
@@ -249,6 +252,7 @@ export interface IssueQaTurn {
 
 export interface LocalTrackRecord {
   id: string
+  ticketId?: string
   title: string
   requirement: string
   mode: 'single' | 'cross-repo' | 'new-project' | 'scratch' | 'local'
@@ -273,6 +277,222 @@ export interface LocalTrackRecord {
   createdAt: number
   updatedAt: number
 }
+
+export type TicketKindHint = 'inquiry' | 'execution' | 'ops'
+export type TicketStatus = 'open' | 'ended'
+export type TicketStage = 'ask_user' | 'blocked-failed' | 'review' | 'queued' | 'idle' | 'working'
+export type TicketThreadMode = 'own' | 'incoming' | 'context'
+export type ReportState = 'progress' | 'waiting' | 'ready' | 'blocked' | 'failed' | 'dropped'
+export type TrustAuthorRole = 'self_user' | 'whitelisted_bot' | 'untrusted' | 'system'
+
+/** A remote Issue/PR timeline; never a local Ticket by itself. */
+export interface RemoteThreadRef {
+  provider: SourceProvider
+  host: string
+  repo: string
+  number: number
+  kind: 'issue' | 'pr'
+}
+
+/** Address a reply can be written to (usually the origin Thread). */
+export type ChannelAddress = RemoteThreadRef
+
+export interface TicketRepoScope {
+  provider: SourceProvider
+  host: string
+  repo: string
+}
+
+export interface TicketThread {
+  ref: RemoteThreadRef
+  mode: TicketThreadMode
+  addedAt: number
+  addedBy?: string
+}
+
+export interface TicketPrRecord {
+  provider: SourceProvider
+  host: string
+  repo: string
+  number: number
+  url: string
+  branch: string
+  headRepo?: string
+  headSha?: string
+  title?: string
+  author?: string
+  state: 'open' | 'merged' | 'closed'
+  draft?: boolean
+  mergeable?: boolean
+  claimedAt: number
+  mergedAt?: number
+  closedAt?: number
+  ciState?: 'success' | 'failure' | 'pending' | 'unknown'
+}
+
+export interface TicketRelatedRef {
+  provider: SourceProvider
+  host: string
+  repo: string
+  number: number
+  kind: 'issue' | 'pr'
+  url?: string
+  title?: string
+  reason?: string
+}
+
+export interface TicketAssignmentReport {
+  state: ReportState
+  summary: string
+  at: number
+  sessionId?: string
+  evidence?: string
+  /** Head sha of each own PR at the moment the evidence was reported (key: lowercase `repo#number`). */
+  evidenceHeadShas?: Record<string, string>
+}
+
+export interface TicketAssignment {
+  id: string
+  sessionId?: string
+  startedAt: number
+  endedAt?: number
+  reason?: string
+  report?: TicketAssignmentReport
+}
+
+export interface TicketOrigin {
+  requestId: string
+  provider: 'chat' | SourceProvider
+  thread?: RemoteThreadRef
+  channel?: ChannelAddress
+  author?: string
+  authorRole?: TrustAuthorRole
+  trustedHumanInstruction?: boolean
+}
+
+export interface TicketEnd {
+  at: number
+  by: 'user' | 'system'
+  outcome: 'completed' | 'merged' | 'closed' | 'dropped' | 'stopped' | 'failed'
+  reason?: string
+}
+
+export interface MergeAuthorization {
+  id: string
+  grantedBy: string
+  grantedAt: number
+  quote: string
+  scope: 'merge' | 'merge_and_release'
+  /** Targets snapshotted at grant time. Absent/empty means the grant covers nothing (never unbounded). */
+  targetPrs?: Array<{ repo: string; number: number }>
+  consumedPrs?: Array<{ repo: string; number: number }>
+  /** Head sha per target captured at grant time (key: lowercase `repo#number`); merge refuses on drift. */
+  authorizedHeadShas?: Record<string, string>
+  /** Release progress per merged target (key: lowercase `repo#number`); enables idempotent compensation. */
+  releaseProgress?: Record<string, { tag?: string; status: 'pending' | 'released' | 'blocked' | 'failed'; reason?: string; updatedAt: number }>
+}
+
+export interface TicketInputRecord {
+  id: string
+  triggerId?: string
+  text: string
+  at: number
+  authorRole: TrustAuthorRole
+  trustedHumanInstruction: boolean
+  context?: boolean
+  deliveredTo?: string
+}
+
+export interface TicketRecord {
+  id: string
+  legacyTrackIds?: string[]
+  /** Set by the one-shot legacy Track/Session migration; never set for new Tickets. */
+  legacyMigrated?: boolean
+  title: string
+  requirement: string
+  kindHint?: TicketKindHint
+  repos: string[]
+  repoScopes?: TicketRepoScope[]
+  writeAccess: boolean
+  writeAccessHistory?: Array<{ at: number; by: string; reason: string }>
+  origin: TicketOrigin
+  threads: TicketThread[]
+  ownPrs: TicketPrRecord[]
+  relatedRefs: TicketRelatedRef[]
+  assignments: TicketAssignment[]
+  status: TicketStatus
+  ended?: TicketEnd
+  mergeAuthorization?: MergeAuthorization
+  remoteIssue?: TicketRelatedRef
+  remoteStatusCommentId?: string
+  remoteAskComments?: Record<string, { commentId: string; state: 'open' | 'answered'; updatedAt: number; answeredBy?: string }>
+  consumedCommentIds?: string[]
+  inputs?: TicketInputRecord[]
+  lastReport?: TicketAssignmentReport
+  queueReason?: string
+  remoteSource?: boolean
+  mode?: 'single' | 'cross-repo' | 'new-project' | 'scratch' | 'local'
+  trackDir?: string
+  trackFile?: string
+  ticketFile?: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface RemoteQueueState {
+  queue: string[]
+  running: string[]
+  starts: number[]
+  drainedAt?: number
+  rateLimitNotifiedAt?: number
+}
+
+export interface OutboundMessage {
+  id: string
+  op: 'createComment' | 'updateComment' | 'createIssue' | 'closeIssue'
+  provider: SourceProvider
+  host: string
+  repo: string
+  number?: number
+  kind?: 'issue' | 'pr'
+  targetCommentId?: string
+  bodyMarkerKey?: string
+  text: string
+  title?: string
+  labels?: string[]
+  ticketId?: string
+  coalesceKey?: string
+  attempts: number
+  nextAttemptAt: number
+  state: 'pending' | 'sent' | 'dropped'
+  lastError?: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface TrustEvaluation {
+  allowedAccount: boolean
+  allowedLabelOrSubscribed: boolean
+  trustedHumanInstruction: boolean
+  canWrite: boolean
+  canCommentPublicly: boolean
+  authorRole: TrustAuthorRole
+  reason?: string
+}
+
+export type RequestDisposition =
+  | 'pending'
+  | 'routing'
+  | 'ticket'
+  | 'attached'
+  | 'ignored'
+  | 'filtered'
+  | 'duplicate'
+  | 'fanned_out'
+  | 'failed'
+  | 'stopped'
+
+export type RequestRoutingStatus = 'queued' | 'routing' | 'dispatched' | 'attached' | 'ignored' | 'failed'
 
 export interface EvalRecord {
   id: string
@@ -458,6 +678,20 @@ export interface UserRequestCard {
   attachments?: PromptImageRef[]
   requestedSkills?: string[]
   error?: string
+  contextTicketId?: string
+  targetTicketId?: string
+  ticketId?: string
+  disposition?: RequestDisposition
+  dispositionReason?: string
+  filteredReason?: string
+  routingStatus?: RequestRoutingStatus
+  routingAttempts?: number
+  routingBatchId?: string
+  routeForceNew?: boolean
+  handbacks?: Array<{ ticketId: string; reason: string; at: number }>
+  authorRole?: TrustAuthorRole
+  trustedHumanInstruction?: boolean
+  consumedCommentIds?: string[]
 }
 
 export interface DispatchRecord {
@@ -520,6 +754,7 @@ export interface ManagedSession {
   endedAt?: number
   /** Timestamp when the user confirmed/finished this session as done (distinct from turn-end `endedAt`). */
   confirmedAt?: number
+  ticketId?: string
 }
 
 export interface QuestionOptionSnapshot {
@@ -681,6 +916,15 @@ export interface SuperAgentSettings {
   notifyGitlabComment: boolean
   notifyGitHubComment: boolean
   notifyFeishuPush: boolean
+  maxConcurrentRemoteTickets: number
+  maxRemoteIntakeQueue: number
+  maxRemoteTicketStartsPerHour: number
+  githubAllowedAccounts: string[]
+  gitlabAllowedAccounts: string[]
+  routerContextAwareAttach: boolean
+  syncLocalTicketsToRemoteIssue: boolean
+  syncDecisionRequestsToRemote: boolean
+  autoCloseRemoteIssueOnComplete: boolean
 }
 
 export interface SuperAgentStateData {
@@ -703,6 +947,11 @@ export interface SuperAgentStateData {
   evals: EvalRecord[]
   completions: CompletionNotice[]
   runtime: RuntimeMeta
+  tickets: TicketRecord[]
+  outbox: OutboundMessage[]
+  remoteQueue: RemoteQueueState
+  schemaVersion?: number
+  ticketModelMigratedAt?: number
 }
 
 export interface WorkerSnapshot extends WorkspaceConfig {
@@ -780,6 +1029,10 @@ export interface DashboardSnapshot {
   orchestratorCombos?: OrchestratorComboOption[]
   orchestratorAvailable?: boolean
   llmCatalog?: LlmCatalogProvider[]
+  tickets: TicketRecord[]
+  outbox: OutboundMessage[]
+  remoteQueue: RemoteQueueState
+  pendingRouting: UserRequestCard[]
 }
 
 export interface TelemetryEvent {

@@ -10,6 +10,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import type { DecisionProtocol, DecisionProviderId, SuperAgentSettings } from './types.ts'
+import { normalizeAccountList } from './tickets.ts'
 
 export const DEFAULT_STATE_DIR = path.join(homedir(), '.dsh', 'superagent')
 export const DEFAULT_TRACKS_DIR = path.join(DEFAULT_STATE_DIR, 'tracks')
@@ -163,7 +164,7 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   gitlabPollIntervalSec: 30,
   gitlabWatchIssueCreate: true,
   gitlabWatchIssueComment: true,
-  gitlabRequireLabelOrMention: true,
+  gitlabRequireLabelOrMention: false,
   gitlabIssueLabels: 'superagent',
   gitlabGroupScope: '',
   githubEnabled: false,
@@ -175,7 +176,7 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   githubWatchIssueCreate: true,
   githubWatchIssueComment: true,
   githubWatchPrCreate: true,
-  githubRequireLabelOrMention: true,
+  githubRequireLabelOrMention: false,
   githubIssueLabels: 'superagent',
   githubPrLabel: 'superagent',
   newProjectRoot: DEFAULT_NEW_PROJECT_ROOT,
@@ -188,6 +189,15 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   notifyGitlabComment: true,
   notifyGitHubComment: true,
   notifyFeishuPush: false,
+  maxConcurrentRemoteTickets: 5,
+  maxRemoteIntakeQueue: 50,
+  maxRemoteTicketStartsPerHour: 30,
+  githubAllowedAccounts: ['muse'],
+  gitlabAllowedAccounts: ['muse'],
+  routerContextAwareAttach: true,
+  syncLocalTicketsToRemoteIssue: false,
+  syncDecisionRequestsToRemote: true,
+  autoCloseRemoteIssueOnComplete: false,
 }
 
 export const Config = z.object({
@@ -234,7 +244,7 @@ export const Config = z.object({
   gitlabPollIntervalSec: z.number().default(30),
   gitlabWatchIssueCreate: z.boolean().default(true),
   gitlabWatchIssueComment: z.boolean().default(true),
-  gitlabRequireLabelOrMention: z.boolean().default(true),
+  gitlabRequireLabelOrMention: z.boolean().default(false),
   gitlabIssueLabels: z.string().default('superagent'),
   gitlabGroupScope: z.string().default(''),
   githubEnabled: z.boolean().default(false),
@@ -246,7 +256,7 @@ export const Config = z.object({
   githubWatchIssueCreate: z.boolean().default(true),
   githubWatchIssueComment: z.boolean().default(true),
   githubWatchPrCreate: z.boolean().default(true),
-  githubRequireLabelOrMention: z.boolean().default(true),
+  githubRequireLabelOrMention: z.boolean().default(false),
   githubIssueLabels: z.string().default('superagent'),
   githubPrLabel: z.string().default('superagent'),
   newProjectRoot: z.string().default(DEFAULT_NEW_PROJECT_ROOT),
@@ -259,6 +269,15 @@ export const Config = z.object({
   notifyGitlabComment: z.boolean().default(true),
   notifyGitHubComment: z.boolean().default(true),
   notifyFeishuPush: z.boolean().default(false),
+  maxConcurrentRemoteTickets: z.number().default(5),
+  maxRemoteIntakeQueue: z.number().default(50),
+  maxRemoteTicketStartsPerHour: z.number().default(30),
+  githubAllowedAccounts: z.union([z.array(z.string()), z.string()]).default(['muse']),
+  gitlabAllowedAccounts: z.union([z.array(z.string()), z.string()]).default(['muse']),
+  routerContextAwareAttach: z.boolean().default(true),
+  syncLocalTicketsToRemoteIssue: z.boolean().default(false),
+  syncDecisionRequestsToRemote: z.boolean().default(true),
+  autoCloseRemoteIssueOnComplete: z.boolean().default(false),
 })
 
 export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSettings {
@@ -306,9 +325,33 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.worktreeRetentionDays = Math.max(1, Math.min(365, Math.floor(merged.worktreeRetentionDays || 14)))
   merged.worktreeMaxCount = Math.max(1, Math.min(2000, Math.floor(merged.worktreeMaxCount || 200)))
   merged.newProjectRoot = path.resolve(expandHome(merged.newProjectRoot || DEFAULT_NEW_PROJECT_ROOT))
-  merged.scratchRoot = path.resolve(expandHome(merged.scratchRoot || DEFAULT_SCRATCH_ROOT))
-  merged.tracksDir = path.resolve(expandHome(merged.tracksDir || DEFAULT_TRACKS_DIR))
+  const rawStateDir = typeof (raw as any)?.stateDir === 'string' ? String((raw as any).stateDir) : undefined
+  const customStateDir = Boolean(rawStateDir) && path.resolve(expandHome(rawStateDir!)) !== path.resolve(expandHome(DEFAULT_STATE_DIR))
+  const rawScratch = (raw as any)?.scratchRoot
+  const rawTracks = (raw as any)?.tracksDir
+  merged.scratchRoot = typeof rawScratch === 'string' && rawScratch.trim()
+    ? path.resolve(expandHome(rawScratch))
+    : (customStateDir ? path.join(merged.stateDir, 'scratch') : path.resolve(expandHome(DEFAULT_SCRATCH_ROOT)))
+  merged.tracksDir = typeof rawTracks === 'string' && rawTracks.trim()
+    ? path.resolve(expandHome(rawTracks))
+    : (customStateDir ? path.join(merged.stateDir, 'tracks') : path.resolve(expandHome(DEFAULT_TRACKS_DIR)))
   merged.prepareCommand = String(merged.prepareCommand ?? '')
+  const numOr = (v: unknown, fallback: number): number => {
+    if (v === undefined || v === null || v === '') return fallback
+    const n = Number(v)
+    return Number.isFinite(n) ? Math.floor(n) : fallback
+  }
+  merged.maxConcurrentRemoteTickets = Math.max(1, Math.min(64, numOr(merged.maxConcurrentRemoteTickets, 5)))
+  merged.maxRemoteIntakeQueue = Math.max(0, Math.min(1000, numOr(merged.maxRemoteIntakeQueue, 50)))
+  merged.maxRemoteTicketStartsPerHour = Math.max(0, Math.min(10_000, numOr(merged.maxRemoteTicketStartsPerHour, 30)))
+  merged.githubAllowedAccounts = normalizeAccountList(merged.githubAllowedAccounts)
+  merged.gitlabAllowedAccounts = normalizeAccountList(merged.gitlabAllowedAccounts)
+  merged.routerContextAwareAttach = merged.routerContextAwareAttach !== false
+  merged.syncLocalTicketsToRemoteIssue = merged.syncLocalTicketsToRemoteIssue === true
+  merged.syncDecisionRequestsToRemote = merged.syncDecisionRequestsToRemote !== false
+  merged.autoCloseRemoteIssueOnComplete = merged.autoCloseRemoteIssueOnComplete === true
+  merged.githubRequireLabelOrMention = merged.githubRequireLabelOrMention === true
+  merged.gitlabRequireLabelOrMention = merged.gitlabRequireLabelOrMention === true
   return merged
 }
 

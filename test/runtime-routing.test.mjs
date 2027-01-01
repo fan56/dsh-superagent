@@ -6,6 +6,20 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SuperAgentRuntime } from '../lib/index.js'
 
+
+function ensureTicket(runtime, requestId, over = {}) {
+  const req = runtime.store.data.requests.find(r => r.id === requestId)
+  const res = runtime.store.createTicketForRequest({
+    requestId,
+    title: over.title ?? (req?.text ?? 'ticket').slice(0, 60),
+    requirement: over.requirement ?? req?.text ?? 'requirement',
+    repos: over.repos ?? [],
+    writeAccess: over.writeAccess ?? true,
+    originProvider: 'chat',
+  })
+  return res.ticket
+}
+
 function createFakeHost() {
   const listeners = new Map()
   const agents = new Map()
@@ -87,8 +101,9 @@ test('attachToSession steers running session without creating duplicates and res
       id: 'req_1', text: 'initial task', mode: 'fast', state: 'routing',
       createdAt: 1, updatedAt: 1, dispatchIds: [],
     })
+    const t1 = ensureTicket(runtime, 'req_1', { title: 'Task A' })
     const d1 = await runtime.dispatchTask({
-      requestId: 'req_1', workspaceId: 'ws_1', title: 'Task A', mandate: 'do A', mode: 'new',
+      requestId: 'req_1', ticketId: t1.id, workspaceId: 'ws_1', title: 'Task A', mandate: 'do A', mode: 'new',
     })
     assert.equal(d1.ok, true)
     assert.equal(d1.queued, false)
@@ -176,8 +191,10 @@ test('resolveRequest and stranded routing recovery settle cards cleanly', async 
     })
     host.emit('agent/status', { agent: { id: 'router_1' }, status: 'idle' })
     const settled = runtime.store.data.requests.find(r => r.id === 'req_stranded')
-    assert.equal(settled.state, 'done')
-    assert.equal(settled.routerReply, 'no pending workers right now')
+    assert.equal(settled.state, 'queued', 'B6: unconsumed stranded Request is requeued, not silently settled')
+    assert.equal(settled.routingStatus, 'queued')
+    assert.match(settled.routerNote ?? '', /重新排队/)
+    assert.equal(settled.routerReply, undefined)
     assert.equal(host.calls.created.length, 0)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -204,14 +221,16 @@ test('concurrency saturation queues without sending and drains FIFO on slot rele
       createdAt: 2, updatedAt: 2, dispatchIds: [],
     })
 
+    const ta = ensureTicket(runtime, 'req_a', { title: 'A' })
     const da = await runtime.dispatchTask({
-      requestId: 'req_a', workspaceId: 'ws_1', title: 'A', mandate: 'run A', mode: 'new',
+      requestId: 'req_a', ticketId: ta.id, workspaceId: 'ws_1', title: 'A', mandate: 'run A', mode: 'new',
     })
     assert.equal(da.queued, false)
     assert.equal(host.calls.followedUp.length, 1)
 
+    const tb = ensureTicket(runtime, 'req_b', { title: 'B' })
     const db = await runtime.dispatchTask({
-      requestId: 'req_b', workspaceId: 'ws_1', title: 'B', mandate: 'run B', mode: 'new',
+      requestId: 'req_b', ticketId: tb.id, workspaceId: 'ws_1', title: 'B', mandate: 'run B', mode: 'new',
     })
     assert.equal(db.queued, true)
     assert.equal(host.calls.followedUp.length, 1)
@@ -311,13 +330,16 @@ test('strict router mode, L0 #T-n attach, clarify disambiguation, timeline/touch
     // 1. Strict Router policy: broken router fails card even when workspaceId is specified.
     runtime.store.data.runtime.routerSessionId = 'broken_router'
     const failedCard = await runtime.submitRequest({ text: 'do something', workspaceId: 'ws_1' })
+    // Async routing: the card returns immediately; the background pump settles the failure.
+    await runtime.pumpRouterQueue()
     assert.equal(failedCard.state, 'failed')
     assert.equal(created.length, 0)
 
     // 2. Dispatch T-1 and test timeline + touchedFiles tracking.
     runtime.store.data.runtime.routerSessionId = 'router_ok'
+    const tAlert = ensureTicket(runtime, failedCard.id, { title: 'Alert check' })
     const d1 = await runtime.dispatchTask({
-      requestId: failedCard.id, workspaceId: 'ws_1', title: 'Alert check',
+      requestId: failedCard.id, ticketId: tAlert.id, workspaceId: 'ws_1', title: 'Alert check',
       goal: 'Check prod alerts', entities: ['cs-geely', 'cn.prod'],
       mandate: 'check alerts', mode: 'new',
     })
@@ -343,7 +365,8 @@ test('strict router mode, L0 #T-n attach, clarify disambiguation, timeline/touch
     // 3. L0 explicit `#T-1` attach routes straight to T-1 without waking router or creating session.
     const countBefore = created.length
     const followCard = await runtime.submitRequest({ text: '#T-1 顺便查一下昨天的' })
-    assert.equal(followCard.explicitTicketKey, 'T-1')
+    assert.equal(followCard.ticketId, tAlert.id, 'L0 #T-n resolves to the real Ticket')
+    assert.equal(followCard.disposition, 'attached')
     assert.equal(followCard.attachedSessionId, d1.sessionId)
     assert.equal(created.length, countBefore)
 
@@ -447,8 +470,10 @@ test('dispatchTask with worktreeIsolation uses cwd directly without creating DSH
       dispatchIds: [],
     })
 
+    const tFix = ensureTicket(runtime, req.id, { title: 'fix alert' })
     const res = await runtime.dispatchTask({
       requestId: req.id,
+      ticketId: tFix.id,
       workspaceId: ws.id,
       title: 'fix alert',
       mandate: 'check it',
@@ -857,8 +882,9 @@ test('dispatchTask tracks worktrees, cleans up on create failure, and approveSes
     const req1 = runtime.store.addRequest({
       id: 'req_fail', text: 'fail task', mode: 'fast', state: 'routing', createdAt: 1, updatedAt: 1, dispatchIds: [],
     })
+    const tFail = ensureTicket(runtime, req1.id, { title: 'will fail' })
     await assert.rejects(
-      () => runtime.dispatchTask({ requestId: req1.id, workspaceId: ws.id, title: 'will fail', mandate: 'm', mode: 'new' }),
+      () => runtime.dispatchTask({ requestId: req1.id, ticketId: tFail.id, workspaceId: ws.id, title: 'will fail', mandate: 'm', mode: 'new' }),
       /host create failed/,
     )
     assert.equal(runtime.store.data.worktrees.length, 1)
@@ -868,7 +894,8 @@ test('dispatchTask tracks worktrees, cleans up on create failure, and approveSes
     const req2 = runtime.store.addRequest({
       id: 'req_ok', text: 'ok task', mode: 'fast', state: 'routing', createdAt: 2, updatedAt: 2, dispatchIds: [],
     })
-    const d2 = await runtime.dispatchTask({ requestId: req2.id, workspaceId: ws.id, title: 'succeed', mandate: 'm', mode: 'new' })
+    const tOk = ensureTicket(runtime, req2.id, { title: 'succeed' })
+    const d2 = await runtime.dispatchTask({ requestId: req2.id, ticketId: tOk.id, workspaceId: ws.id, title: 'succeed', mandate: 'm', mode: 'new' })
     const tracked2 = runtime.store.getWorktreeBySession(d2.sessionId)
     assert.ok(tracked2)
     assert.equal(tracked2.state, 'active')
@@ -943,7 +970,8 @@ test('haltAllWork cancels running sessions, preserves worktrees across restart, 
     const req = rt1.store.addRequest({
       id: 'req_h', text: 'long task', mode: 'fast', state: 'routing', createdAt: 1, updatedAt: 1, dispatchIds: [],
     })
-    const d = await rt1.dispatchTask({ requestId: req.id, workspaceId: ws.id, title: 'long work', mandate: 'run', mode: 'new' })
+    const tLong = ensureTicket(rt1, req.id, { title: 'long work' })
+    const d = await rt1.dispatchTask({ requestId: req.id, ticketId: tLong.id, workspaceId: ws.id, title: 'long work', mandate: 'run', mode: 'new' })
     host1.emit('agent/status', { agent: host1.ensureAgent(d.sessionId), status: 'running' })
     const wtPath = rt1.store.getSession(d.sessionId).worktree.path
 
@@ -989,19 +1017,19 @@ test('haltAllWork cancels running sessions, preserves worktrees across restart, 
   }
 })
 
-test('submitRequest uses LLM for natural-language repo identification and caps clarify candidates', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'sa-llm-repo-'))
+test('submitRequest intake is async (zero LLM await) and preserves contextTicketId in the Router batch', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-async-intake-'))
   try {
-    let llmResponseJson = null
-    let llmAvailable = true
     const created = []
-    const ensureAgent = (id) => ({ id, steer: async () => {}, followup: async () => {} })
+    const followed = []
+    let llmStreams = 0
+    const ensureAgent = (id) => ({ id, steer: async () => {}, followup: async (msg) => { followed.push({ id, msg }) } })
     const fakeCtx = {
       get: (name) => {
         if (name === 'sessionController') {
           return {
             create: async ({ agentPreset }) => {
-              const id = `sess_llm_${created.length + 1}`
+              const id = `sess_async_${created.length + 1}`
               created.push({ id, agentPreset })
               return { sessionId: id }
             },
@@ -1011,17 +1039,12 @@ test('submitRequest uses LLM for natural-language repo identification and caps c
             cancel: () => {},
           }
         }
-        if (name === 'workspaceRegistry') {
-          return { create: async (cwd, n) => ({ id: `hw_${n}`, title: n, cwd }) }
-        }
-        if (name === 'llm' && llmAvailable) {
+        if (name === 'workspaceRegistry') return { create: async (cwd, n) => ({ id: `hw_${n}`, title: n, cwd }) }
+        if (name === 'llm') {
           return {
             listProviders: () => [{ id: 'mock', name: 'Mock' }],
             listModels: async () => [{ id: 'm1', name: 'M1' }],
-            stream: async function* () {
-              yield { type: 'text-delta', text: JSON.stringify(llmResponseJson) }
-              yield { type: 'finish', reason: { kind: 'stop' } }
-            },
+            stream: async function* () { llmStreams += 1; await new Promise(() => {}) },
           }
         }
         return undefined
@@ -1029,84 +1052,30 @@ test('submitRequest uses LLM for natural-language repo identification and caps c
       on: () => () => {},
       logger: { info: () => {}, warn: () => {} },
     }
-
     const runtime = new SuperAgentRuntime(fakeCtx, {
-      stateDir: dir,
-      routerProvider: 'mock',
-      routerModel: 'm1',
-      defaultWorktreeIsolation: false,
+      stateDir: dir, routerProvider: 'mock', routerModel: 'm1', defaultWorktreeIsolation: false, decisionEnabled: true,
     })
     runtime.start()
-    runtime.store.data.runtime.routerSessionId = 'router_mock'
-
-    const repoNames = [
-      'fan56/dsh-voice',
-      'fan56/dsh-opentui',
-      'fan56/dsh-tui-pi',
-      'fan56/dsh-cron',
-      'fan56/dsh-dcp',
-      'fan56/dsh-vault',
-      'fan56/dsh-approval-policy',
-      'fan56/dsh-superagent',
-    ]
-    for (const r of repoNames) {
-      runtime.store.upsertGitLabRepo({
-        repo: r,
-        localPath: dir,
-        branch: 'main',
-        enabled: true,
-        status: 'healthy',
-        arrived24h: 0,
-        filtered24h: 0,
-        aliases: r.split(/[/_-]+/),
-      })
-    }
-
-    // 1. Single repo LLM match routes directly without clarifying.
-    llmResponseJson = {
-      decision: 'single',
-      repos: ['fan56/dsh-voice'],
-      candidates: [],
-      confidence: 0.92,
-      reason: '提到语音输入插件',
-    }
-    const singleCard = await runtime.submitRequest({ text: '帮我修一下语音输入插件', targetSpec: 'auto' })
-    assert.notEqual(singleCard.state, 'clarifying')
-    assert.deepEqual(singleCard.targetRepos, ['fan56/dsh-voice'])
-    assert.ok(runtime.store.data.evals.some(ev => ev.requestId === singleCard.id && ev.rule === 'llm-repo-match'))
-
-    // 2. Multi repo LLM match creates cross-repo local Track and dispatches both repos.
-    llmResponseJson = {
-      decision: 'multi',
-      repos: ['fan56/dsh-opentui', 'fan56/dsh-tui-pi'],
-      candidates: [],
-      confidence: 0.88,
-      reason: '涉及两个终端 UI 仓库',
-    }
-    const multiCard = await runtime.submitRequest({ text: '同步终端渲染层和 pi 适配层的配色', targetSpec: 'auto' })
-    assert.notEqual(multiCard.state, 'clarifying')
-    assert.deepEqual(multiCard.targetRepos, ['fan56/dsh-opentui', 'fan56/dsh-tui-pi'])
-    assert.ok(multiCard.trackId)
-    assert.ok(runtime.store.data.evals.some(ev => ev.requestId === multiCard.id && ev.rule === 'llm-repo-match-cross'))
-
-    // 3. Clarify decision caps candidates to 5 even if LLM returns 8.
-    llmResponseJson = {
-      decision: 'clarify',
-      repos: [],
-      candidates: repoNames,
-      confidence: 0.4,
-      reason: '描述较泛，需人工确认',
-    }
-    const clarifyCard = await runtime.submitRequest({ text: '优化一下整体性能', targetSpec: 'auto' })
-    assert.equal(clarifyCard.state, 'clarifying')
-    assert.equal(clarifyCard.repoClarifyCandidates.length, 5)
-    assert.deepEqual(clarifyCard.repoClarifyCandidates, repoNames.slice(0, 5))
-
-    // 4. Fallback when LLM unavailable and >5 repos with 0 fuzzy matches returns empty candidates (never dumps all repos).
-    llmAvailable = false
-    const fallbackCard = await runtime.submitRequest({ text: '帮我看一下整体链路耗时', targetSpec: 'auto' })
-    assert.equal(fallbackCard.state, 'clarifying')
-    assert.deepEqual(fallbackCard.repoClarifyCandidates, [])
+    runtime.store.data.runtime.routerSessionId = 'router_async'
+    runtime.store.upsertTicket({
+      id: 'T-20', title: 'CI fix', requirement: 'fix CI', repos: ['fan56/dsh-superagent'],
+      writeAccess: true, origin: { requestId: 'origin', provider: 'chat' }, threads: [], ownPrs: [], relatedRefs: [],
+      assignments: [], status: 'open', createdAt: 1, updatedAt: 1,
+    })
+    const started = Date.now()
+    const card = await runtime.submitRequest({ text: '顺便把刚才那个 CI 也修一下', contextTicketId: 'T-20' })
+    assert.ok(Date.now() - started < 50, 'submitRequest must not await LLM')
+    assert.equal(llmStreams, 0)
+    assert.ok(['queued', 'routing'].includes(card.routingStatus))
+    assert.equal(card.contextTicketId, 'T-20')
+    // Pump sends one Router batch with the contextTicket candidate card.
+    await runtime.pumpRouterQueue()
+    const routerMsg = followed.find(m => m.id === 'router_async')
+    assert.ok(routerMsg, 'pre-existing Router session receives the batch prompt')
+    const text = JSON.stringify(routerMsg.msg)
+    assert.ok(text.includes('contextTicket'))
+    assert.ok(text.includes('T-20'))
+    assert.ok(text.includes('superagent_create_ticket') || text.includes('superagent_attach_ticket'))
     runtime.stop()
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -1310,8 +1279,8 @@ test('router tool lifecycle: stopped runtime closure rejects tool calls without 
       createdAt: 1, updatedAt: 1, dispatchIds: [],
     })
     const agent = await runtime.ensureRouterAgent()
-    const dispatchTool = agent.ctx.tools.tools.get('superagent_dispatch_task')
-    assert.ok(dispatchTool)
+    const dispatchTool = agent.ctx.tools.tools.get('superagent_create_ticket')
+    assert.ok(dispatchTool, 'retired dispatch/steer tools are gone; create_ticket remains')
 
     runtime.stop()
     const out = await dispatchTool.execute({

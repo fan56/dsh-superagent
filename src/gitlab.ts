@@ -22,7 +22,16 @@ import type {
   GitLabDeliverableMr,
   GitLabRepoMonitor,
   GlabStatus,
+  TrustAuthorRole,
 } from './types.ts'
+import {
+  STATUS_CARD_MARKER,
+  deterministicRequestId,
+  evaluateTrust,
+  parseAskMarker,
+  parseMessageMarker,
+  parseTicketIdFromBody,
+} from './tickets.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -74,6 +83,13 @@ export interface GitLabPolledTrigger {
   author: string
   body: string
   createdAt: string
+  labels?: string[]
+  authorRoleLabel?: TrustAuthorRole
+  trustedHumanInstruction?: boolean
+  allowedAccount?: boolean
+  requestId?: string
+  headBranch?: string
+  linkedIssueNumbers?: number[]
 }
 
 export interface GitLabPolledFiltered {
@@ -609,7 +625,7 @@ function redactSecret(text: string, token?: string): string {
 
 export async function gitlabApiRequest<T>(
   opts: GitLabClientOptions,
-  method: 'GET' | 'POST' | 'PUT',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   apiPath: string,
   body?: unknown,
 ): Promise<T> {
@@ -929,6 +945,36 @@ interface RawGitLabNote {
   author?: { username?: string; bot?: boolean }
 }
 
+/** Fetch every page of issue notes (per_page=100, bounded; stops on short/duplicate pages). */
+async function listAllGitLabIssueNotesRaw(
+  opts: GitLabClientOptions,
+  repo: string,
+  iid: number,
+): Promise<RawGitLabNote[]> {
+  const enc = encodeURIComponent(repo)
+  const out: RawGitLabNote[] = []
+  const seen = new Set<number>()
+  const maxPages = 100
+  for (let page = 1; page <= maxPages; page++) {
+    const raw = await gitlabApiRequest<RawGitLabNote[]>(
+      opts,
+      'GET',
+      `projects/${enc}/issues/${iid}/notes?sort=asc&per_page=100&page=${page}`,
+    )
+    if (!Array.isArray(raw) || raw.length === 0) break
+    let added = 0
+    for (const note of raw) {
+      const id = Number(note.id)
+      if (!Number.isFinite(id) || seen.has(id)) continue
+      seen.add(id)
+      out.push(note)
+      added++
+    }
+    if (raw.length < 100 || added === 0) break
+  }
+  return out
+}
+
 export async function pollGitLabRepo(
   opts: GitLabClientOptions,
   monitor: GitLabRepoMonitor,
@@ -938,6 +984,8 @@ export async function pollGitLabRepo(
     requireLabelOrMention: boolean
     globalLabels: string
     username?: string
+    allowedAccounts?: readonly string[] | string
+    isThreadSubscribed?: (repo: string, number: number, kind: 'issue') => boolean
   },
   hasSeenNote: (key: string) => boolean,
 ): Promise<{
@@ -957,7 +1005,13 @@ export async function pollGitLabRepo(
     .split(',')
     .map(l => l.trim().toLowerCase())
     .filter(Boolean)
-  const mentionToken = rules.username ? `@${rules.username.toLowerCase()}` : ''
+  const ownerLower = String(rules.username ?? '').trim().replace(/^@/, '').toLowerCase()
+  const mentionToken = ownerLower ? `@${ownerLower}` : ''
+  const trustBase = {
+    selfLogin: ownerLower || undefined,
+    allowedAccounts: rules.allowedAccounts ?? [],
+    allowedLabels: effectiveLabels,
+  }
   const accepted: GitLabPolledTrigger[] = []
   const filtered: GitLabPolledFiltered[] = []
   const seenKeysToMark: string[] = []
@@ -970,16 +1024,29 @@ export async function pollGitLabRepo(
   for (const iss of issues) {
     const issueKey = `gl:${monitor.repo}#${iss.iid}:issue`
     const issueUrl = iss.web_url ?? `${normalizeGitLabHost(opts.host)}/${monitor.repo}/-/issues/${iss.iid}`
-    const issueLabels = (iss.labels ?? []).map(l => l.toLowerCase())
+    const rawLabels = (iss.labels ?? []).map(l => String(l ?? '').trim()).filter(Boolean)
+    const issueLabels = rawLabels.map(l => l.toLowerCase())
     const hasLabel = effectiveLabels.length > 0 && effectiveLabels.some(l => issueLabels.includes(l))
     const desc = String(iss.description ?? '')
     const hasMentionInDesc = Boolean(mentionToken && desc.toLowerCase().includes(mentionToken))
-    const isBotIssue = desc.includes(BOT_MARKER) || Boolean(iss.author?.bot)
+    const authorName = iss.author?.username ?? 'unknown'
+    const trustFor = (author: string) => evaluateTrust({
+      ...trustBase,
+      author,
+      labels: issueLabels,
+      threadSubscribed: rules.isThreadSubscribed?.(monitor.repo, iss.iid, 'issue') === true,
+    })
+    const trust = trustFor(authorName)
+    const bodyHasTicketMarker = parseTicketIdFromBody(desc) !== undefined
+    const bodyHasOwnBotMarker = desc.includes(BOT_MARKER)
 
     if (rules.watchIssueCreate && !hasSeenNote(issueKey)) {
       seenKeysToMark.push(issueKey)
-      if (isBotIssue) {
-        filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} ${iss.title}`, reason: '忽略 SuperAgent/机器人创建' })
+      if (bodyHasOwnBotMarker || bodyHasTicketMarker) {
+        // Already tracked locally: never create a second Ticket from our own issue.
+        filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} ${iss.title}`, reason: '已带本地 Ticket marker，跳过建单' })
+      } else if (iss.author?.bot && !trust.allowedAccount) {
+        filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} ${iss.title}`, reason: '忽略机器人创建' })
       } else if (rules.requireLabelOrMention && !hasLabel && !hasMentionInDesc) {
         filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} ${iss.title}`, reason: '未命中 label 或 @提及' })
       } else {
@@ -989,7 +1056,12 @@ export async function pollGitLabRepo(
           issueIid: iss.iid,
           issueTitle: iss.title,
           issueUrl,
-          author: iss.author?.username ?? 'unknown',
+          author: authorName,
+          labels: rawLabels,
+          authorRoleLabel: trust.authorRole,
+          trustedHumanInstruction: trust.trustedHumanInstruction,
+          allowedAccount: trust.allowedAccount,
+          requestId: deterministicRequestId({ provider: 'gitlab', kind: 'issue', host: opts.host, repo: monitor.repo, number: iss.iid }),
           body: `${iss.title}\n\n${desc}`.trim(),
           createdAt: iss.created_at ?? nextCursorIso,
         })
@@ -999,11 +1071,7 @@ export async function pollGitLabRepo(
     if (rules.watchIssueComment) {
       let notes: RawGitLabNote[] = []
       try {
-        notes = await gitlabApiRequest<RawGitLabNote[]>(
-          opts,
-          'GET',
-          `projects/${enc}/issues/${iss.iid}/notes?sort=asc&per_page=20`,
-        )
+        notes = await listAllGitLabIssueNotesRaw(opts, monitor.repo, iss.iid)
       } catch {
         continue
       }
@@ -1014,10 +1082,12 @@ export async function pollGitLabRepo(
         if (hasSeenNote(noteKey)) continue
         seenKeysToMark.push(noteKey)
         const body = String(note.body ?? '')
-        if (body.includes(BOT_MARKER) || note.author?.bot) {
-          filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} 评论 #${note.id}`, reason: '忽略自身回声/机器人评论' })
+        if (body.includes(BOT_MARKER) || parseMessageMarker(body) || parseAskMarker(body) || body.includes(STATUS_CARD_MARKER)) {
+          filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} 评论 #${note.id}`, reason: '忽略自身回声（marker）' })
           continue
         }
+        const commentAuthor = note.author?.username ?? 'unknown'
+        const commentTrust = trustFor(commentAuthor)
         const mentioned = Boolean(mentionToken && body.toLowerCase().includes(mentionToken))
         if (rules.requireLabelOrMention && !hasLabel && !mentioned) {
           filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} 评论 #${note.id}`, reason: '未命中 label 或 @提及' })
@@ -1030,7 +1100,12 @@ export async function pollGitLabRepo(
           issueTitle: iss.title,
           issueUrl,
           noteId: note.id,
-          author: note.author?.username ?? 'unknown',
+          author: commentAuthor,
+          labels: rawLabels,
+          authorRoleLabel: commentTrust.authorRole,
+          trustedHumanInstruction: commentTrust.trustedHumanInstruction,
+          allowedAccount: commentTrust.allowedAccount,
+          requestId: deterministicRequestId({ provider: 'gitlab', kind: 'comment', host: opts.host, commentId: note.id }),
           body,
           createdAt: note.created_at ?? nextCursorIso,
         })
@@ -1039,4 +1114,185 @@ export async function pollGitLabRepo(
   }
 
   return { accepted, filtered, seenKeysToMark, nextCursorIso }
+}
+
+
+export interface GitLabNoteRecord { id: number; body: string; author?: string }
+
+export async function listGitLabIssueNotes(
+  opts: GitLabClientOptions,
+  repo: string,
+  iid: number,
+): Promise<GitLabNoteRecord[]> {
+  const raw = await listAllGitLabIssueNotesRaw(opts, repo, iid)
+  return raw.map(n => ({ id: Number(n.id), body: String(n.body ?? ''), ...(n.author?.username ? { author: n.author.username } : {}) }))
+}
+
+export async function createGitLabIssueNoteRaw(
+  opts: GitLabClientOptions,
+  repo: string,
+  iid: number,
+  body: string,
+): Promise<{ id: number; body: string }> {
+  const enc = encodeURIComponent(repo)
+  const raw = await gitlabApiRequest<{ id: number; body?: string }>(opts, 'POST', `projects/${enc}/issues/${iid}/notes`, { body })
+  return { id: Number(raw.id), body: String(raw.body ?? body) }
+}
+
+export async function updateGitLabIssueNote(
+  opts: GitLabClientOptions,
+  repo: string,
+  iid: number,
+  noteId: number | string,
+  body: string,
+): Promise<boolean> {
+  const enc = encodeURIComponent(repo)
+  await gitlabApiRequest(opts, 'PUT', `projects/${enc}/issues/${iid}/notes/${encodeURIComponent(String(noteId))}`, { body })
+  return true
+}
+
+export async function closeGitLabIssue(opts: GitLabClientOptions, repo: string, iid: number): Promise<void> {
+  const enc = encodeURIComponent(repo)
+  await gitlabApiRequest(opts, 'PUT', `projects/${enc}/issues/${iid}`, { state_event: 'close' })
+}
+
+export async function mergeGitLabMr(
+  opts: GitLabClientOptions,
+  repo: string,
+  iid: number,
+  params: { sha?: string } = {},
+): Promise<{ merged: boolean; message?: string }> {
+  const enc = encodeURIComponent(repo)
+  const raw = await gitlabApiRequest<{ state?: string; message?: string }>(
+    opts, 'PUT', `projects/${enc}/merge_requests/${iid}/merge`,
+    { ...(params.sha ? { sha: params.sha } : {}), should_remove_source_branch: false },
+  )
+  return { merged: String(raw?.state ?? 'merged') === 'merged', ...(raw?.message ? { message: raw.message } : {}) }
+}
+
+export interface GitLabMergeRequestSnapshot {
+  number: number
+  title: string
+  url: string
+  branch: string
+  sha?: string
+  author?: string
+  body?: string
+  state: 'open' | 'merged' | 'closed'
+  draft?: boolean
+  mergeable?: boolean
+  sourceRepo?: string
+}
+
+export async function fetchGitLabMergeRequestSnapshot(
+  opts: GitLabClientOptions,
+  repo: string,
+  iid: number,
+): Promise<GitLabMergeRequestSnapshot> {
+  const enc = encodeURIComponent(repo)
+  const raw = await gitlabApiRequest<{
+    iid?: number; title?: string; web_url?: string; source_branch?: string; sha?: string; state?: string
+    description?: string | null; draft?: boolean; work_in_progress?: boolean; has_conflicts?: boolean
+    author?: { username?: string }; source_project?: { path_with_namespace?: string }
+  }>(opts, 'GET', `projects/${enc}/merge_requests/${iid}`)
+  const stateRaw = String(raw?.state ?? 'opened')
+  const state: GitLabMergeRequestSnapshot['state'] = stateRaw === 'merged' ? 'merged' : stateRaw === 'closed' ? 'closed' : 'open'
+  return {
+    number: Number(raw?.iid ?? iid),
+    title: raw?.title ?? '',
+    url: raw?.web_url ?? `${normalizeGitLabHost(opts.host)}/${repo}/-/merge_requests/${iid}`,
+    branch: String(raw?.source_branch ?? ''),
+    ...(raw?.sha ? { sha: raw.sha } : {}),
+    ...(raw?.author?.username ? { author: raw.author.username } : {}),
+    ...(typeof raw?.description === 'string' ? { body: raw.description } : {}),
+    state,
+    ...(raw?.draft !== undefined || raw?.work_in_progress !== undefined ? { draft: raw.draft === true || raw.work_in_progress === true } : {}),
+    ...(raw?.has_conflicts !== undefined ? { mergeable: raw.has_conflicts === false } : {}),
+    ...(raw?.source_project?.path_with_namespace ? { sourceRepo: raw.source_project.path_with_namespace } : {}),
+  }
+}
+
+export async function fetchGitLabMergeRequestPipelineState(
+  opts: GitLabClientOptions,
+  repo: string,
+  iid: number,
+  expectedSha?: string,
+): Promise<'success' | 'failure' | 'pending' | 'unknown'> {
+  const enc = encodeURIComponent(repo)
+  // API/network errors are NOT swallowed into 'unknown': callers must be able to
+  // distinguish "CI not green" from "CI lookup failed" and fail closed without
+  // accepting textual test evidence.
+  const pipelines = await gitlabApiRequest<Array<{ status?: string; sha?: string }>>(
+    opts, 'GET', `projects/${enc}/merge_requests/${iid}/pipelines?per_page=1`,
+  )
+  let liveSha = String(expectedSha ?? '').trim()
+  if (!liveSha) {
+    // No live head supplied by the caller: read the MR's current head itself.
+    const mr = await gitlabApiRequest<{ sha?: string }>(opts, 'GET', `projects/${enc}/merge_requests/${iid}`)
+    liveSha = String(mr?.sha ?? '').trim()
+  }
+  const latest = Array.isArray(pipelines) ? pipelines[0] : undefined
+  const pipelineSha = String(latest?.sha ?? '').trim()
+  // No pipeline at all: only treat as "no CI" when the repo provably has no CI
+  // config at this head. Any other case fails closed (throw -> ciCheckError, no
+  // textual-evidence fallback).
+  if (!latest) {
+    if (!liveSha) throw new Error('GitLab current head sha is unavailable; cannot verify CI')
+    let hasConfig = false
+    try {
+      await gitlabApiRequest<unknown>(
+        opts, 'GET',
+        `projects/${enc}/repository/files/${encodeURIComponent('.gitlab-ci.yml')}?ref=${encodeURIComponent(liveSha)}`,
+      )
+      hasConfig = true
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (/(HTTP\s+404|404\s+Not\s+Found|\b404\b)/.test(msg)) {
+        hasConfig = false
+      } else {
+        throw err
+      }
+    }
+    if (hasConfig) throw new Error('GitLab pipeline is missing for current head although .gitlab-ci.yml exists')
+    return 'unknown'
+  }
+  // A pipeline for an older commit (or missing shas) cannot vouch for the current head.
+  if (!liveSha || !pipelineSha || pipelineSha !== liveSha) {
+    throw new Error(`GitLab pipeline head mismatch: pipeline ${pipelineSha || '(missing)'} != current head ${liveSha || '(missing)'}`)
+  }
+  const status = String(latest?.status ?? '').toLowerCase()
+  if (status === 'success') return 'success'
+  if (['failed', 'canceled', 'cancelled'].includes(status)) return 'failure'
+  // A skipped pipeline gives no verification signal: reject explicitly instead of
+  // falling back to textual test evidence.
+  if (status === 'skipped') throw new Error('GitLab pipeline was skipped for current head')
+  if (['running', 'pending', 'created', 'waiting_for_resource', 'preparing', 'manual', 'scheduled'].includes(status)) return 'pending'
+  // Every other / unknown status fails closed as well.
+  throw new Error(`GitLab pipeline status for current head is unrecognized (${status || 'missing'})`)
+}
+
+export async function gitlabTagExists(opts: GitLabClientOptions, repo: string, tag: string): Promise<boolean> {
+  const enc = encodeURIComponent(repo)
+  try {
+    await gitlabApiRequest(opts, 'GET', `projects/${enc}/repository/tags/${encodeURIComponent(tag)}`)
+    return true
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/404/.test(msg)) return false
+    throw err
+  }
+}
+
+export async function createGitLabRelease(
+  opts: GitLabClientOptions,
+  repo: string,
+  params: { tag: string; name?: string; description?: string },
+): Promise<{ url?: string }> {
+  const enc = encodeURIComponent(repo)
+  const raw = await gitlabApiRequest<{ _links?: { self?: string } }>(opts, 'POST', `projects/${enc}/releases`, {
+    tag_name: params.tag,
+    name: params.name ?? params.tag,
+    description: params.description ?? '',
+  })
+  return { ...(raw?._links?.self ? { url: raw._links.self } : {}) }
 }

@@ -52,13 +52,15 @@ page and its composer docks.
   pwsh tool timeout 5000 ms so steered messages reach it quickly).
 - **Router tools**: the singleton Router session gets 9 scoped tools —
   `superagent_list_workspaces`, `superagent_list_sessions`,
-  `superagent_attach_session`, `superagent_clarify_attach`,
-  `superagent_resolve_request`, `superagent_dispatch_task`,
-  `superagent_steer_session`, `superagent_read_session_status`,
+  `superagent_list_tickets`, `superagent_create_ticket`,
+  `superagent_attach_ticket`, `superagent_clarify_attach`,
+  `superagent_resolve_request`, `superagent_read_session_status`,
   `superagent_triage_question`. The Router never edits files itself.
-- **Routing rules**: follow-up / update / nudge on an existing session attaches
-  to that session; ambiguous candidates clarify; status chat and stop requests
-  resolve directly; genuinely new tasks dispatch to a workspace Worker.
+- **Routing rules**: follow-up / update / nudge on an existing Ticket goes
+  through `superagent_attach_ticket` (directly to that Ticket's Worker);
+  ambiguous candidates clarify; status chat and stop requests resolve through
+  `superagent_resolve_request` (`stop`); genuinely new tasks create a Ticket
+  via `superagent_create_ticket` and dispatch its Worker.
 - **Workers**: `dsh-orchestrator` is enabled by default
   (`defaultWorkerOrchestrator: true`, combo `orchestrator`). Git worktree
   isolation is on by default; worktrees live under `<repo>/.superagent-worktrees/`
@@ -80,15 +82,24 @@ page and its composer docks.
   host `ctx.llm`. Strictly fail-open: disabled, missing key, timeout or bad JSON
   never throws into routing / question flows.
 
+Ticket state machine, trust whitelist, remote queue and PR claim rules: [ticket-model.md](./ticket-model.md).
+
 ## Configuration keys
 
-The plugin's Cordis `Config` schema has 66 keys. UI edits are persisted to
+The plugin's Cordis `Config` schema has 77 keys. UI edits are persisted to
 `<stateDir>/settings.json` and merged over the schema defaults at startup.
 
 | Key | Default | Description |
 |---|---|---|
 | `stateDir` | `~/.dsh/superagent` | State directory. Only settable via Cordis config; persisted settings never override it. |
 | `maxConcurrentWorkers` | `10` | Global Worker slot limit (clamped 1–64). |
+| `maxConcurrentRemoteTickets` | `5` | Max remote Tickets running a Worker turn (waiting for the user does not count; chat Tickets exempt; clamped 1–64). |
+| `maxRemoteIntakeQueue` | `50` | FIFO limit for remote Tickets beyond concurrency (clamped 0–1000); overflow is recorded as `remote_queue_full`. `0` is valid: nothing queues — a new remote Ticket is admitted only when a running slot is free. |
+| `maxRemoteTicketStartsPerHour` | `30` | Hourly remote start rate limit (`0` = unlimited; clamped 0–10000). |
+| `routerContextAwareAttach` | `true` | Page-context aware attach (plan A); turn off for strict explicit-reference attach. |
+| `syncLocalTicketsToRemoteIssue` | `false` | Auto-create remote ledger Issues for chat-sourced Tickets (not a completion requirement). |
+| `syncDecisionRequestsToRemote` | `true` | Mirror pending decisions to the linked remote Issue (independent of comment notify switches). |
+| `autoCloseRemoteIssueOnComplete` | `false` | Close the linked remote Issue when a Ticket completes. |
 | `defaultWorkerOrchestrator` | `true` | Enable `dsh-orchestrator` for new Workers by default. |
 | `defaultOrchestratorCombo` | `orchestrator` | Default Orchestrator combination when Orchestrator is enabled. |
 | `defaultWorktreeIsolation` | `true` | Give new Workers an isolated git worktree when the target is a git repo. |
@@ -130,7 +141,8 @@ The plugin's Cordis `Config` schema has 66 keys. UI edits are persisted to
 | `gitlabPollIntervalSec` | `30` | GitLab poll interval in seconds (clamped 10–600). |
 | `gitlabWatchIssueCreate` | `true` | React to newly created GitLab issues. |
 | `gitlabWatchIssueComment` | `true` | React to new GitLab issue comments. |
-| `gitlabRequireLabelOrMention` | `true` | Only trigger when the issue/comment has the label or mentions the username. |
+| `gitlabRequireLabelOrMention` | `false` | Only trigger when the issue/comment has the label or mentions the username. Truly enforced when true; the toggle persists to `<stateDir>/settings.json` and applies to subsequent polls. |
+| `gitlabAllowedAccounts` | `['muse']` | Trusted accounts (condition 1); the repo owner is always included. |
 | `gitlabIssueLabels` | `superagent` | Comma-separated labels that trigger a request. |
 | `gitlabGroupScope` | `""` | Optional group scope for repository discovery. |
 | `githubEnabled` | `false` | Enable GitHub source monitoring. |
@@ -141,7 +153,10 @@ The plugin's Cordis `Config` schema has 66 keys. UI edits are persisted to
 | `githubPollIntervalSec` | `30` | GitHub poll interval in seconds (clamped 10–600). |
 | `githubWatchIssueCreate` | `true` | React to newly created GitHub issues. |
 | `githubWatchIssueComment` | `true` | React to new GitHub issue comments. |
-| `githubRequireLabelOrMention` | `true` | Only trigger when the issue/comment has the label or mentions the username. |
+| `githubWatchPrCreate` | `true` | React to newly opened GitHub PRs. |
+| `githubPrLabel` | `superagent` | Static label applied to PRs opened by SuperAgent. |
+| `githubRequireLabelOrMention` | `false` | Only trigger when the issue/comment has the label or mentions the username. Truly enforced when true; the toggle persists to `<stateDir>/settings.json` and applies to subsequent polls. |
+| `githubAllowedAccounts` | `['muse']` | Trusted accounts (condition 1); the repo owner is always included. |
 | `githubIssueLabels` | `superagent` | Comma-separated labels that trigger a request. |
 | `newProjectRoot` | `~/workspace/projects` | Root directory for new blank projects (git init) created from the composer. |
 | `scratchRoot` | `~/.dsh/superagent/scratch` | Root directory for temporary non-git sandboxes. |
