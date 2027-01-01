@@ -193,6 +193,14 @@ function newId(prefix: string): string {
   return `${prefix}_${Date.now()}_${randomUUID().slice(0, 6)}`
 }
 
+/** Trim surrounding punctuation from an LLM repo-matching reason so `：${reason}，` never doubles punctuation. */
+export function cleanRouterReason(reason: string): string {
+  return String(reason ?? '').trim()
+    .replace(/^[，,。．.、；;：:\s]+/u, '')
+    .replace(/[\s，,。．.、；;：:]+$/u, '')
+    .replace(/([，,。；;！？!?])\1+/gu, '$1')
+}
+
 export function formatOrchestratorPhase(orch: Record<string, unknown> | undefined | null): string | undefined {
   if (!orch || typeof orch !== 'object') return undefined
   const role = typeof orch.role === 'string' ? orch.role : undefined
@@ -1498,22 +1506,31 @@ export class SuperAgentRuntime {
       return card
     }
 
-    // Natural-language LLM repo matching (only when user has configured enabled GitLab repos and no explicit workspaceId).
+    // Natural-language LLM repo matching (only when user has enabled GitHub/GitLab repos and no explicit workspaceId).
     const MAX_CLARIFY_CANDIDATES = 5
-    const enabledRepos = this.store.data.gitlabRepos.filter(r => r.enabled)
+    const enabledRepos: Array<GitLabRepoMonitor | GitHubRepoMonitor> = []
+    const seenEnabled = new Set<string>()
+    for (const r of [...this.store.data.gitlabRepos.filter(x => x.enabled), ...this.store.data.githubRepos.filter(x => x.enabled)]) {
+      const key = r.repo.toLowerCase()
+      if (!key || seenEnabled.has(key)) continue
+      seenEnabled.add(key)
+      enabledRepos.push(r)
+    }
     if (!input.workspaceId && (!input.targetSpec || input.targetSpec === 'auto') && enabledRepos.length > 0 && !input.forceNew) {
+      const fuzzyHits = matchGitLabReposFuzzy(text, enabledRepos)
       const llmMatch = await this.resolveReposWithLlm(text, enabledRepos)
       if (llmMatch) {
+        const cleanReason = cleanRouterReason(llmMatch.reason)
         if (llmMatch.decision === 'single' && llmMatch.repos.length === 1 && llmMatch.confidence >= 0.65) {
           this.store.addEval({
             id: newId('ev'),
             decision: 'accept',
             rule: 'llm-repo-match',
-            reason: `LLM 识别目标仓库：${llmMatch.repos[0]}（${llmMatch.model}${llmMatch.reason ? `，${llmMatch.reason}` : ''}）`,
+            reason: `LLM 识别目标仓库：${llmMatch.repos[0]}（${llmMatch.model}${cleanReason ? `，${cleanReason}` : ''}）`,
             requestId: card.id,
             createdAt: Date.now(),
           })
-          await this.handleSingleGitLabRepoRequest(card, llmMatch.repos[0])
+          await this.handleSingleRepoByProvider(card, llmMatch.repos[0])
           return card
         }
         if (llmMatch.decision === 'multi' && llmMatch.repos.length >= 2 && llmMatch.confidence >= 0.75) {
@@ -1521,31 +1538,47 @@ export class SuperAgentRuntime {
             id: newId('ev'),
             decision: 'accept',
             rule: 'llm-repo-match-cross',
-            reason: `LLM 识别跨仓目标：${llmMatch.repos.join(' / ')}（${llmMatch.model}${llmMatch.reason ? `，${llmMatch.reason}` : ''}）`,
+            reason: `LLM 识别跨仓目标：${llmMatch.repos.join(' / ')}（${llmMatch.model}${cleanReason ? `，${cleanReason}` : ''}）`,
             requestId: card.id,
             createdAt: Date.now(),
           })
           await this.executeCrossRepoLocalTrack(card, llmMatch.repos)
           return card
         }
-        const candidates = (llmMatch.candidates.length > 0 ? llmMatch.candidates : llmMatch.repos).slice(0, MAX_CLARIFY_CANDIDATES)
+        if (fuzzyHits.length === 1) {
+          const hitRepo = fuzzyHits[0].repo
+          this.store.addEval({
+            id: newId('ev'),
+            decision: 'accept',
+            rule: 'keyword-repo-match',
+            reason: `关键词命中已监控仓库：${hitRepo}（LLM 未给出确定单仓，按关键词兜底）`,
+            requestId: card.id,
+            createdAt: Date.now(),
+          })
+          await this.handleSingleRepoByProvider(card, hitRepo)
+          return card
+        }
+        const candidates = Array.from(new Set([
+          ...(llmMatch.candidates.length > 0 ? llmMatch.candidates : llmMatch.repos),
+          ...fuzzyHits.map(h => h.repo),
+        ])).slice(0, MAX_CLARIFY_CANDIDATES)
         card.state = 'clarifying'
         card.repoClarifyCandidates = candidates
         if (llmMatch.decision === 'scratch') {
-          card.routerNote = `LLM 判断更像临时沙箱任务${llmMatch.reason ? `：${llmMatch.reason}` : ''}（可点选「临时沙箱」或搜索指定仓库）`
+          card.routerNote = `LLM 判断更像临时沙箱任务${cleanReason ? `：${cleanReason}` : ''}（可点选「临时沙箱」或搜索指定仓库）`
         } else if (llmMatch.decision === 'new_project') {
-          card.routerNote = `LLM 判断更像新建空白项目${llmMatch.reason ? `：${llmMatch.reason}` : ''}（可点选「新建空白项目」或搜索指定仓库）`
+          card.routerNote = `LLM 判断更像新建空白项目${cleanReason ? `：${cleanReason}` : ''}（可点选「新建空白项目」或搜索指定仓库）`
         } else if (candidates.length > 0) {
-          card.routerNote = `LLM 筛选出 ${candidates.length} 个候选仓库${llmMatch.reason ? `：${llmMatch.reason}` : ''}，请点选确认（支持多选跨仓）`
+          card.routerNote = `LLM 筛选出 ${candidates.length} 个候选仓库${cleanReason ? `：${cleanReason}` : ''}，请点选确认（支持多选跨仓）`
         } else {
-          card.routerNote = `LLM 未能匹配到已监控仓库${llmMatch.reason ? `：${llmMatch.reason}` : ''}，请搜索仓库或选择新建项目/沙箱`
+          card.routerNote = `LLM 未能匹配到已监控仓库${cleanReason ? `：${cleanReason}` : ''}，请搜索仓库或选择新建项目/沙箱`
         }
         card.updatedAt = Date.now()
         this.store.addEval({
           id: newId('ev'),
           decision: 'pending',
           rule: 'llm-clarify-repo',
-          reason: `LLM（${llmMatch.model}）返回 ${llmMatch.decision}（conf=${llmMatch.confidence.toFixed(2)}，候选 ${candidates.length} 个）${llmMatch.reason ? `：${llmMatch.reason}` : ''}`,
+          reason: `LLM（${llmMatch.model}）返回 ${llmMatch.decision}（conf=${llmMatch.confidence.toFixed(2)}，候选 ${candidates.length} 个）${cleanReason ? `：${cleanReason}` : ''}`,
           requestId: card.id,
           createdAt: Date.now(),
         })
@@ -1553,9 +1586,9 @@ export class SuperAgentRuntime {
         return card
       }
 
-      const hits = matchGitLabReposFuzzy(text, enabledRepos)
+      const hits = fuzzyHits
       if (hits.length === 1) {
-        await this.handleSingleGitLabRepoRequest(card, hits[0].repo)
+        await this.handleSingleRepoByProvider(card, hits[0].repo)
         return card
       }
       card.state = 'clarifying'
@@ -2024,11 +2057,7 @@ export class SuperAgentRuntime {
       await this.executeCrossRepoLocalTrack(req, repos)
       return { ok: true, trackId: req.trackId, repos }
     }
-    if (cleaned[0].startsWith('gh:')) {
-      await this.handleSingleGitHubRepoRequest(req, repos[0])
-    } else {
-      await this.handleSingleGitLabRepoRequest(req, repos[0])
-    }
+    await this.handleSingleRepoByProvider(req, cleaned[0])
     return { ok: true, trackId: req.trackId, repo: repos[0] }
   }
 
@@ -2480,6 +2509,31 @@ export class SuperAgentRuntime {
     }
     syncLocalTrackFile(track, this.store.data.sessions, { preserveState: true })
     this.store.upsertTrack(track)
+  }
+
+  /** Route a single explicit repo target to the GitHub or GitLab handler by `gh:`/`gl:` prefix or monitored-repo provider. */
+  private async handleSingleRepoByProvider(card: UserRequestCard, target: string): Promise<void> {
+    const raw = target.trim()
+    if (raw.startsWith('gh:')) {
+      await this.handleSingleGitHubRepoRequest(card, raw.slice(3))
+      return
+    }
+    if (raw.startsWith('gl:')) {
+      await this.handleSingleGitLabRepoRequest(card, raw.slice(3))
+      return
+    }
+    const lower = raw.toLowerCase()
+    const gl = this.store.data.gitlabRepos.find(r => r.repo.toLowerCase() === lower)
+    if (gl) {
+      await this.handleSingleGitLabRepoRequest(card, gl.repo)
+      return
+    }
+    const gh = this.store.data.githubRepos.find(r => r.repo.toLowerCase() === lower)
+    if (gh) {
+      await this.handleSingleGitHubRepoRequest(card, gh.repo)
+      return
+    }
+    await this.handleSingleGitLabRepoRequest(card, raw)
   }
 
   private async routeRequestCard(card: UserRequestCard, forceNew: boolean, issue?: GitLabIssueLink): Promise<void> {
@@ -4121,7 +4175,7 @@ export class SuperAgentRuntime {
     return managed
   }
 
-  private getRepoShortDescription(monitor: GitLabRepoMonitor): string {
+  private getRepoShortDescription(monitor: GitLabRepoMonitor | GitHubRepoMonitor): string {
     if (monitor.localPath) {
       const ws = this.store.getWorkspaceByCwd(monitor.localPath)
       if (ws?.description?.trim()) return ws.description.trim().replace(/\s+/g, ' ').slice(0, 90)
@@ -4162,7 +4216,7 @@ export class SuperAgentRuntime {
 
   private async resolveReposWithLlm(
     text: string,
-    enabledRepos: readonly GitLabRepoMonitor[],
+    enabledRepos: ReadonlyArray<GitLabRepoMonitor | GitHubRepoMonitor>,
   ): Promise<{
     decision: 'single' | 'multi' | 'clarify' | 'scratch' | 'new_project'
     repos: string[]
@@ -4243,10 +4297,15 @@ export class SuperAgentRuntime {
     if (!validDecisions.has(decisionRaw)) return undefined
 
     const canonicalByLower = new Map<string, string>()
+    const leafCounts = new Map<string, number>()
+    for (const r of enabledRepos) {
+      const leaf = r.repo.split('/').pop()?.toLowerCase()
+      if (leaf) leafCounts.set(leaf, (leafCounts.get(leaf) ?? 0) + 1)
+    }
     for (const r of enabledRepos) {
       canonicalByLower.set(r.repo.toLowerCase(), r.repo)
       const leaf = r.repo.split('/').pop()?.toLowerCase()
-      if (leaf && !canonicalByLower.has(leaf)) canonicalByLower.set(leaf, r.repo)
+      if (leaf && leafCounts.get(leaf) === 1 && !canonicalByLower.has(leaf)) canonicalByLower.set(leaf, r.repo)
     }
 
     const normalizeRepoList = (val: unknown, cap: number): string[] => {

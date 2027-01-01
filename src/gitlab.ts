@@ -428,7 +428,7 @@ export async function discoverLocalGitLabRepos(
   return out
 }
 
-export function matchGitLabReposFuzzy(text: string, repos: readonly GitLabRepoMonitor[]): GitLabRepoMonitor[] {
+export function matchGitLabReposFuzzy<T extends { repo: string; aliases?: readonly string[] }>(text: string, repos: readonly T[]): T[] {
   const lq = String(text ?? '').toLowerCase()
   if (!lq.trim() || repos.length === 0) return []
 
@@ -446,7 +446,7 @@ export function matchGitLabReposFuzzy(text: string, repos: readonly GitLabRepoMo
   })
 
   const noiseThreshold = repos.length >= 4 ? Math.max(3, Math.ceil(repos.length * 0.25)) : Number.POSITIVE_INFINITY
-  const scored: Array<{ repo: GitLabRepoMonitor; score: number }> = []
+  const scored: Array<{ repo: T; score: number }> = []
   for (const item of repoTokens) {
     let score = 0
     if (item.full.length >= 2 && lq.includes(item.full)) {

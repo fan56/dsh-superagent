@@ -1062,13 +1062,65 @@ void (function dshSuperAgentClient() {
     }
     .sa-needs-list .sa-task-card { flex-shrink: 0; }
     .sa-issue-question-card {
-      display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 12px;
-      border: 1px solid var(--sa-warn-amber); background: color-mix(in srgb, var(--sa-warn-bg) 40%, var(--sa-surface));
+      display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 12px;
+      border: 1px solid var(--sa-border); background: var(--sa-surface); color: var(--sa-fg); box-sizing: border-box;
     }
-    .sa-issue-question-item { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 9px; background: var(--sa-surface); border: 1px solid var(--sa-border-l4); }
-    .sa-issue-question-q { font-size: 13px; font-weight: 600; color: var(--sa-fg); }
-    .sa-issue-question-detail { font-size: 12px; color: var(--sa-fg-2); white-space: pre-wrap; }
-    .sa-issue-question-options { display: flex; flex-wrap: wrap; gap: 6px; }
+    .sa-q-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .sa-q-badge {
+      display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 6px;
+      background: var(--sa-surface-2); color: var(--sa-fg-2); font-size: 12px; font-weight: 500; line-height: 18px;
+    }
+    .sa-q-meta { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--sa-muted); font-size: 12px; line-height: 18px; }
+    .sa-q-dots { display: inline-flex; align-items: center; gap: 5px; }
+    .sa-q-dot {
+      width: 7px; height: 7px; padding: 0; border-radius: 999px; border: 0; cursor: pointer;
+      background: var(--sa-border); transition: background-color 120ms ease, transform 120ms ease;
+    }
+    .sa-q-dot.answered { background: var(--sa-accent); opacity: 0.55; }
+    .sa-q-dot.active { background: var(--sa-accent); opacity: 1; transform: scale(1.25); }
+    .sa-q-question { font-size: 14px; line-height: 1.5; font-weight: 600; color: var(--sa-fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .sa-q-detail { font-size: 13px; line-height: 20px; color: var(--sa-fg-2); overflow-wrap: anywhere; }
+    .sa-q-detail .sa-md { font-size: 13px; line-height: 20px; color: var(--sa-fg-2); }
+    .sa-q-detail .sa-md > :first-child { margin-top: 0; }
+    .sa-q-detail .sa-md > :last-child { margin-bottom: 0; }
+    .sa-q-options { display: flex; flex-direction: column; gap: 8px; }
+    .sa-q-option {
+      width: 100%; box-sizing: border-box; display: flex; align-items: flex-start; gap: 10px;
+      padding: 10px 12px; border-radius: 10px; border: 1px solid var(--sa-border);
+      background: var(--sa-surface); color: var(--sa-fg); text-align: left; cursor: pointer;
+      font-family: inherit; font-size: 13.5px; line-height: 20px;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+    .sa-q-option:hover:not(:disabled) { background: var(--sa-surface-2); }
+    .sa-q-option:disabled { cursor: default; opacity: 0.7; }
+    .sa-q-option-selected { border-color: var(--sa-accent); background: var(--sa-accent-soft); }
+    .sa-q-option-selected:hover:not(:disabled) { background: var(--sa-accent-soft); }
+    .sa-q-indicator {
+      display: grid; place-items: center; flex: 0 0 18px; width: 18px; height: 18px; margin-top: 1px;
+      border: 1px solid var(--sa-border); border-radius: 999px;
+      background: var(--sa-surface); color: var(--sa-accent-fg); font-size: 11px; line-height: 1; font-weight: 700;
+      box-sizing: border-box;
+    }
+    .sa-q-indicator.multi { border-radius: 5px; }
+    .sa-q-option-selected .sa-q-indicator { border-color: var(--sa-accent); background: var(--sa-accent); color: var(--sa-accent-fg); }
+    .sa-q-option-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+    .sa-q-option-label { font-size: 13.5px; line-height: 20px; font-weight: 500; color: var(--sa-fg); }
+    .sa-q-option-desc { display: block; font-size: 13px; line-height: 20px; color: var(--sa-muted); overflow-wrap: anywhere; white-space: pre-wrap; }
+    .sa-q-custom { display: flex; flex-direction: column; gap: 4px; }
+    .sa-q-custom-label { font-size: 12px; line-height: 18px; color: var(--sa-muted); font-weight: 500; }
+    .sa-q-custom-input {
+      width: 100%; box-sizing: border-box; resize: vertical; min-height: 56px; padding: 8px 10px;
+      border: 1px solid var(--sa-border); border-radius: 8px; background: var(--sa-surface);
+      color: var(--sa-fg); font-family: inherit; font-size: 13px; line-height: 20px;
+    }
+    .sa-q-custom-input:focus { outline: none; border-color: var(--sa-accent); }
+    .sa-q-custom-input::placeholder { color: var(--sa-muted); }
+    .sa-q-footer {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding-top: 12px; border-top: 1px solid var(--sa-border-l4);
+    }
+    .sa-q-footer-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+    .sa-q-skipped { font-size: 12px; line-height: 18px; color: var(--sa-muted); }
     .sa-issue-session-chip {
       display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px;
       border: 1px solid var(--sa-border); background: var(--sa-surface); color: var(--sa-fg-2);
@@ -2803,7 +2855,8 @@ void (function dshSuperAgentClient() {
         const [issueInputMode, setIssueInputMode] = useState('reply_session') // reply_session | auto | ask_only | dispatch
         const [issueAsking, setIssueAsking] = useState(false)
         const [issueQaTurns, setIssueQaTurns] = useState([] as any[])
-        const [questionDrafts, setQuestionDrafts] = useState({} as Record<string, Record<string, { selected: string[]; custom: string }>>)
+        const [questionDrafts, setQuestionDrafts] = useState({} as Record<string, Record<string, { selected: string[]; custom: string; skipped?: boolean }>>)
+        const [questionItemIndex, setQuestionItemIndex] = useState({} as Record<string, number>)
         const [questionSubmitting, setQuestionSubmitting] = useState('')
         const prevIssueBusyRef = useRef({ key: '', busy: 0, ts: 0 })
         const [liveCollapsed, setLiveCollapsed] = useState(() => {
@@ -3914,14 +3967,20 @@ void (function dshSuperAgentClient() {
                 ),
                 dockedQuestion ? h('div', { className: 'sa-row-desc' }, dockedQuestion.items?.[0]?.question ?? '') : null,
                 dockedReq ? (() => {
+                  const clarifyPool = Array.from(new Map(
+                    [...gitlabRepos, ...githubRepos]
+                      .filter((r: any) => r.enabled !== false)
+                      .map((r: any) => [String(r.repo).toLowerCase(), r]),
+                  ).values())
                   const candidateRepos: string[] = Array.from(new Set([
                     ...(Array.isArray(dockedReq.repoClarifyCandidates) ? dockedReq.repoClarifyCandidates.slice(0, 5) : []),
                     ...repoConfirmSelection,
                   ]))
+                  const candidateLower = new Set(candidateRepos.map((r: string) => r.toLowerCase()))
                   const extraQuery = repoConfirmSearch.trim().toLowerCase()
                   const extraMatches = extraQuery
-                    ? gitlabRepos
-                      .filter((r: any) => !candidateRepos.includes(r.repo) && (
+                    ? clarifyPool
+                      .filter((r: any) => !candidateLower.has(String(r.repo).toLowerCase()) && (
                         String(r.repo || '').toLowerCase().includes(extraQuery)
                         || String(r.localPath || '').toLowerCase().includes(extraQuery)
                         || (r.aliases ?? []).some((a: string) => String(a).toLowerCase().includes(extraQuery))
@@ -3952,7 +4011,7 @@ void (function dshSuperAgentClient() {
                         onClick: () => void handleComposerSubmit(),
                       }, repoConfirmSelection.length >= 2 ? `确认跨仓（${repoConfirmSelection.length}）并建本地 Track` : `确认 ${repoConfirmSelection[0]}`) : null,
                     ),
-                    gitlabRepos.length > candidateRepos.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+                    clarifyPool.length > candidateRepos.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
                       h('input', {
                         className: 'sa-input',
                         style: { width: '100%', maxWidth: 320, height: 26, fontSize: 11.5 },
@@ -5731,37 +5790,61 @@ void (function dshSuperAgentClient() {
         }
 
         const renderIssueQuestionCards = (sessionIds: string[]) => {
-          const qs = openQuestions.filter((q: any) => sessionIds.includes(q.sessionId))
+          const qs = openQuestions.filter((q: any) => sessionIds.includes(q.sessionId) && Array.isArray(q.items) && q.items.length > 0)
           if (qs.length === 0) return null
           return h('div', { className: 'sa-section', style: { gap: 8 }, 'data-testid': 'issue-question-cards' },
             ...qs.map((q: any) => {
               const sess = sessions.find((x: any) => x.id === q.sessionId)
+              const items: any[] = Array.isArray(q.items) ? q.items : []
               const drafts = questionDrafts[q.id] ?? {}
-              const getDraft = (itemId: string) => drafts[itemId] ?? { selected: [] as string[], custom: '' }
-              const setDraft = (itemId: string, updater: (prev: { selected: string[]; custom: string }) => { selected: string[]; custom: string }) => {
+              const getDraft = (itemId: string) => {
+                const found = drafts[itemId]
+                return found
+                  ? { selected: found.selected ?? [], custom: found.custom ?? '', skipped: Boolean(found.skipped) }
+                  : { selected: [] as string[], custom: '', skipped: false }
+              }
+              const setDraft = (itemId: string, updater: (prev: { selected: string[]; custom: string; skipped?: boolean }) => { selected: string[]; custom: string; skipped?: boolean }) => {
                 setQuestionDrafts((prev: any) => {
                   const qd = prev[q.id] ?? {}
-                  const cur = qd[itemId] ?? { selected: [], custom: '' }
+                  const cur = qd[itemId] ?? { selected: [], custom: '', skipped: false }
                   return { ...prev, [q.id]: { ...qd, [itemId]: updater(cur) } }
                 })
               }
+              const maxIndex = Math.max(0, items.length - 1)
+              const activeIndex = Math.min(Math.max(0, questionItemIndex[q.id] ?? 0), maxIndex)
+              const item = items[activeIndex]
+              if (!item) return null
+              const d = getDraft(item.id)
+              const options = Array.isArray(item.options) ? item.options : []
+              const setActiveIndex = (next: number) => {
+                setQuestionItemIndex((prev: any) => ({ ...prev, [q.id]: Math.min(Math.max(0, next), maxIndex) }))
+              }
+              const isCompleted = (draft: { selected: string[]; custom: string; skipped?: boolean }) =>
+                Boolean(draft.skipped) || draft.selected.length > 0 || draft.custom.trim() !== ''
               const submit = async () => {
                 if (questionSubmitting) return
-                const items = Array.isArray(q.items) ? q.items : []
-                const answers = items.map((item: any) => {
-                  const d = getDraft(item.id)
-                  const custom = d.custom.trim()
-                  return { id: item.id, selected: d.selected, ...(custom ? { custom } : {}) }
-                })
-                if (answers.some((a: any) => a.selected.length === 0 && !a.custom)) {
-                  showToast('请先回答每个问题（选择选项或填写自定义答复）')
+                const missingIdx = items.findIndex((it: any) => !isCompleted(getDraft(it.id)))
+                if (missingIdx >= 0) {
+                  setActiveIndex(missingIdx)
+                  showToast('请先回答或跳过每个问题')
                   return
                 }
+                const answers = items.map((item: any) => {
+                  const dd = getDraft(item.id)
+                  if (dd.skipped) return { id: item.id, selected: [] }
+                  const custom = dd.custom.trim()
+                  return { id: item.id, selected: [...dd.selected], ...(custom ? { custom } : {}) }
+                })
                 setQuestionSubmitting(q.id)
                 try {
                   const res = await runRpc('question/answer', { questionId: q.id, answers }, '已提交答复并继续执行')
                   if (res) {
                     setQuestionDrafts((prev: any) => {
+                      const next = { ...prev }
+                      delete next[q.id]
+                      return next
+                    })
+                    setQuestionItemIndex((prev: any) => {
                       const next = { ...prev }
                       delete next[q.id]
                       return next
@@ -5773,61 +5856,137 @@ void (function dshSuperAgentClient() {
                   setQuestionSubmitting('')
                 }
               }
+              const goNext = () => {
+                if (activeIndex >= maxIndex) return
+                if (!isCompleted(d)) {
+                  showToast('请先回答当前问题，或点击跳过')
+                  return
+                }
+                setActiveIndex(activeIndex + 1)
+              }
+              const skipCurrent = () => {
+                setDraft(item.id, () => ({ selected: [], custom: '', skipped: true }))
+                if (activeIndex < maxIndex) setActiveIndex(activeIndex + 1)
+              }
+              const headerLabel = item.header || (q.category === 'requirement' ? '需求澄清' : 'Worker 提问')
+              const ticketKey = q.ticketKey || sess?.ticketKey
+              const customPlaceholder = item.multiSelect
+                ? '补充说明（可选，与已选选项一起提交）…'
+                : (options.length > 0 ? '输入自定义答复（替代所选选项）…' : '请输入你的答复…')
               return h('div', { key: q.id, className: 'sa-issue-question-card', 'data-question-id': q.id },
-                h('div', { className: 'sa-row-title-line' },
-                  h('span', { className: 'sa-tag warn' }, q.category === 'requirement' ? '需求澄清' : (q.priority === 0 ? 'P0 待拍板' : '待回答')),
-                  q.ticketKey || sess?.ticketKey ? h('span', { className: 'sa-row-key' }, `#${q.ticketKey || sess?.ticketKey}`) : null,
-                  sess ? h('span', { className: 'sa-tag mono' }, sessionStateLabel(sess)) : null,
-                  h('span', { className: 'sa-section-sub' }, '回答后执行会话将继续'),
-                ),
-                ...(Array.isArray(q.items) ? q.items : []).map((item: any) => {
-                  const d = getDraft(item.id)
-                  const options = Array.isArray(item.options) ? item.options : []
-                  return h('div', { key: item.id, className: 'sa-issue-question-item', 'data-question-item': item.id },
-                    item.header ? h('span', { className: 'sa-tag' }, item.header) : null,
-                    h('div', { className: 'sa-issue-question-q' }, item.question),
-                    item.detail ? h('div', { className: 'sa-issue-question-detail' }, item.detail) : null,
-                    options.length > 0 ? h('div', { className: 'sa-issue-question-options' },
-                      ...options.map((opt: any) => {
-                        const picked = d.selected.includes(opt.label)
+                h('div', { className: 'sa-q-head' },
+                  h('span', { className: 'sa-q-badge' }, headerLabel),
+                  h('span', { className: 'sa-q-meta' },
+                    items.length > 1 ? h('span', { className: 'sa-q-dots' },
+                      ...items.map((it: any, idx: number) => {
+                        const done = isCompleted(getDraft(it.id))
                         return h('button', {
-                          key: opt.label,
+                          key: it.id,
                           type: 'button',
-                          className: `sa-btn sa-btn-sm ${picked ? 'sa-btn-primary' : ''}`,
-                          'data-option': opt.label,
-                          title: opt.description || '',
-                          onClick: () => setDraft(item.id, (cur) => {
-                            if (item.multiSelect) {
-                              return {
-                                ...cur,
-                                selected: cur.selected.includes(opt.label)
-                                  ? cur.selected.filter((x: string) => x !== opt.label)
-                                  : [...cur.selected, opt.label],
-                              }
-                            }
-                            return { ...cur, selected: [opt.label] }
-                          }),
-                        }, `${picked ? '✓ ' : ''}${opt.label}`,
-                        opt.description ? h('span', { style: { fontSize: 10.5, opacity: 0.8 } }, ` · ${opt.description}`) : null)
+                          className: `sa-q-dot${done ? ' answered' : ''}${idx === activeIndex ? ' active' : ''}`,
+                          title: `第 ${idx + 1} 题`,
+                          'aria-label': `第 ${idx + 1} 题`,
+                          disabled: questionSubmitting === q.id,
+                          onClick: () => setActiveIndex(idx),
+                        })
                       }),
                     ) : null,
-                    h('input', {
-                      className: 'sa-input',
-                      'data-question-custom': item.id,
-                      placeholder: item.multiSelect ? '补充说明（可选）…' : '或输入自定义答复（可替代选项）…',
-                      value: d.custom,
-                      onChange: (e: any) => setDraft(item.id, (cur) => ({ ...cur, custom: e.target.value })),
+                    items.length > 1 ? h('span', { className: 'sa-mono' }, `${activeIndex + 1} / ${items.length}`) : null,
+                    ticketKey ? h('span', { className: 'sa-mono' }, `#${ticketKey}`) : null,
+                    h('span', null, '待回答'),
+                  ),
+                ),
+                h('div', { key: item.id, className: 'sa-q-item', 'data-question-item': item.id },
+                  h('div', { className: 'sa-q-question' }, item.question),
+                  item.detail ? h('div', { className: 'sa-q-detail' }, renderMarkdown(h, item.detail)) : null,
+                  d.skipped ? h('div', { className: 'sa-q-skipped' }, '已跳过') : null,
+                  options.length > 0 ? h('div', { className: 'sa-q-options' },
+                    ...options.map((opt: any) => {
+                      const picked = d.selected.includes(opt.label)
+                      return h('button', {
+                        key: opt.label,
+                        type: 'button',
+                        className: `sa-q-option${picked ? ' sa-q-option-selected' : ''}`,
+                        'data-option': opt.label,
+                        role: item.multiSelect ? 'checkbox' : 'radio',
+                        'aria-checked': picked ? 'true' : 'false',
+                        disabled: questionSubmitting === q.id,
+                        title: opt.description || '',
+                        onClick: () => setDraft(item.id, (cur) => {
+                          if (item.multiSelect) {
+                            return {
+                              ...cur,
+                              selected: cur.selected.includes(opt.label)
+                                ? cur.selected.filter((x: string) => x !== opt.label)
+                                : [...cur.selected, opt.label],
+                              skipped: false,
+                            }
+                          }
+                          return { selected: [opt.label], custom: '', skipped: false }
+                        }),
+                      },
+                        h('span', { className: `sa-q-indicator${item.multiSelect ? ' multi' : ''}`, 'aria-hidden': 'true' }, picked ? '✓' : null),
+                        h('span', { className: 'sa-q-option-copy' },
+                          h('span', { className: 'sa-q-option-label' }, opt.label),
+                          opt.description ? h('span', { className: 'sa-q-option-desc' }, opt.description) : null,
+                        ),
+                      )
                     }),
-                  )
-                }),
-                h('div', { className: 'sa-row-actions' },
-                  h('button', {
+                  ) : null,
+                  h('div', { className: 'sa-q-custom' },
+                    options.length > 0 ? h('span', { className: 'sa-q-custom-label' }, '其他 / 补充说明') : null,
+                    h('textarea', {
+                      className: 'sa-input sa-q-custom-input',
+                      rows: 2,
+                      'data-question-custom': item.id,
+                      placeholder: customPlaceholder,
+                      value: d.custom,
+                      disabled: questionSubmitting === q.id,
+                      onChange: (e: any) => setDraft(item.id, (cur) => ({
+                        ...cur,
+                        selected: item.multiSelect ? cur.selected : [],
+                        custom: e.target.value,
+                        skipped: false,
+                      })),
+                      onKeyDown: (e: any) => {
+                        if (e.key !== 'Enter' || e.shiftKey) return
+                        e.preventDefault()
+                        void submit()
+                      },
+                    }),
+                  ),
+                ),
+                h('div', { className: 'sa-q-footer' },
+                  q.hardHumanGate ? h('span', {}) : h('button', {
                     type: 'button',
-                    className: 'sa-btn sa-btn-primary sa-btn-sm',
+                    className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                    'data-action': 'skip-question-item',
                     disabled: questionSubmitting === q.id,
-                    'data-action': 'submit-question',
-                    onClick: () => void submit(),
-                  }, questionSubmitting === q.id ? '提交中…' : '提交回答并继续执行'),
+                    onClick: skipCurrent,
+                  }, '跳过'),
+                  h('div', { className: 'sa-q-footer-actions' },
+                    items.length > 1 && activeIndex > 0 ? h('button', {
+                      type: 'button',
+                      className: 'sa-btn sa-btn-sm',
+                      'data-action': 'prev-question-item',
+                      disabled: questionSubmitting === q.id,
+                      onClick: () => setActiveIndex(activeIndex - 1),
+                    }, '上一题') : null,
+                    items.length > 1 && activeIndex < items.length - 1 ? h('button', {
+                      type: 'button',
+                      className: 'sa-btn sa-btn-sm',
+                      'data-action': 'next-question-item',
+                      disabled: questionSubmitting === q.id,
+                      onClick: goNext,
+                    }, '下一题') : null,
+                    h('button', {
+                      type: 'button',
+                      className: 'sa-btn sa-btn-primary sa-btn-sm',
+                      disabled: questionSubmitting === q.id,
+                      'data-action': 'submit-question',
+                      onClick: () => void submit(),
+                    }, questionSubmitting === q.id ? '提交中…' : '提交回答'),
+                  ),
                 ),
               )
             }),
