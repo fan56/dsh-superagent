@@ -137,7 +137,7 @@ import {
   slugifyProjectName,
   syncLocalTrackFile,
 } from './tracks.ts'
-import { cleanupWorktree, createTicketWorktree, gcWorktrees, inspectWorktree, isGitRepo } from './worktree.ts'
+import { cleanupWorktree, createTicketWorktree, ensureWorktreeExists, gcWorktrees, inspectWorktree, isGitRepo } from './worktree.ts'
 import type { WorktreeGcResult } from './worktree.ts'
 import type {
   DashboardSnapshot,
@@ -264,6 +264,30 @@ export function isAffirmativeStopIntent(text: string): boolean {
   const cn = /^(?:请|麻烦|立刻|马上|立即|现在|赶紧|快点|先|帮我|帮忙|把|将|那就|那)?(?:这个|当前|该|此|我的)?(?:任务|工单|工作|ticket|worker|会话|它)?(?:停止|停掉|停下|停了|中止|终止|取消|停)(?:掉|吧|了|一下|执行|运行|下来)?(?:(?:这个|当前|该|此|我的)?(?:任务|工单|工作|ticket|worker|会话|它))?(?:吧|了|一下|执行|运行)?$/
   const en = /^(?:(?:please|now|just|immediately|ok|okay)\s+)*(?:stop|abort|halt|cancel)(?:\s+(?:it|now|please|the\s+(?:task|ticket|worker|job|work)|this\s+(?:task|ticket)|my\s+(?:task|ticket)|task|ticket|worker|work|job))?(?:\s+(?:please|now))?$/
   return cn.test(normalized) || en.test(normalized)
+}
+
+function extractTurnEndError(data: Record<string, unknown> | undefined): { isError: boolean; message?: string; code?: string } {
+  const rawReason = data?.reason
+  if (typeof rawReason === 'string') {
+    const isError = rawReason === 'error' || rawReason === 'failed'
+    return isError ? { isError: true } : { isError: false }
+  }
+  if (!rawReason || typeof rawReason !== 'object') return { isError: false }
+  const reasonObj = rawReason as Record<string, unknown>
+  const kind = typeof reasonObj.kind === 'string' ? reasonObj.kind : ''
+  if (kind !== 'error' && kind !== 'failed') return { isError: false }
+  const errField = reasonObj.error
+  const failField = reasonObj.failure
+  const detailObj = (errField && typeof errField === 'object' ? errField
+    : failField && typeof failField === 'object' ? failField
+      : reasonObj) as Record<string, unknown>
+  const message = typeof errField === 'string'
+    ? errField.trim() || undefined
+    : typeof detailObj.message === 'string'
+      ? detailObj.message.trim() || undefined
+      : undefined
+  const code = typeof detailObj.code === 'string' ? detailObj.code.trim() || undefined : undefined
+  return { isError: true, ...(message ? { message } : {}), ...(code ? { code } : {}) }
 }
 
 /** Trim surrounding punctuation from an LLM repo-matching reason so `：${reason}，` never doubles punctuation. */
@@ -595,7 +619,7 @@ export class SuperAgentRuntime {
           // Host no longer runs this session: its remote running slot must not stay held.
           this.releaseRemoteSlotForSession(s)
           void this.syncSessionTrackAndNotify(s).catch(() => {})
-          if (s.worktree?.state === 'active' || s.worktree?.state === 'dirty_retained') {
+          if (s.state === 'aborted' && (s.worktree?.state === 'active' || s.worktree?.state === 'dirty_retained')) {
             void this.cleanupSessionWorktree(s.id, false).catch(() => {})
           }
           reconciled++
@@ -765,9 +789,6 @@ export class SuperAgentRuntime {
           })
           void this.notifyRouterWorkerFinished(managed)
           void this.syncSessionTrackAndNotify(managed).catch(() => {})
-          if (managed.worktree?.state === 'active' || managed.worktree?.state === 'dirty_retained') {
-            void this.cleanupSessionWorktree(managed.id, false).catch(() => {})
-          }
         }
       }
       managed.updatedAt = now
@@ -871,27 +892,42 @@ export class SuperAgentRuntime {
           sessionId: sid,
         })
       } else if (ev.type === 'turn/end') {
-        const reason = String(ev.data?.reason ?? '')
-        if (reason === 'error' || reason === 'failed') {
+        const turnErr = extractTurnEndError(ev.data)
+        if (turnErr.isError) {
           if (this.store.data.runtime.paused && managed.haltedForResume) return
+          const rawErr = turnErr.code && turnErr.message
+            ? `[${turnErr.code}] ${turnErr.message}`
+            : turnErr.message || turnErr.code || 'Worker 回合异常结束'
           managed.state = 'failed'
+          managed.awaitingReview = false
+          managed.error = redactText(rawErr, 400)
           managed.holdsSlot = false
           managed.endedAt = now
           managed.acceptance = this.evaluateSessionSync(managed)
           slotFreed = true
+          this.telemetry.emit({
+            event: 'session.ended',
+            requestId: managed.requestId,
+            dispatchId: managed.dispatchId,
+            workerId: managed.workspaceId,
+            sessionId: sid,
+            data: {
+              state: 'failed',
+              turns: managed.turns,
+              error: managed.error,
+              ...(turnErr.code ? { code: turnErr.code } : {}),
+            },
+          })
           this.store.pushInbox({
             id: newId('inbox'),
             kind: 'worker_failed',
             title: `✕ ${managed.ticketKey} ${managed.title}`,
-            body: managed.error || 'Worker 回合异常结束',
+            body: managed.error,
             ...(managed.requestId ? { requestId: managed.requestId } : {}),
             workspaceId: managed.workspaceId,
             sessionId: sid,
             createdAt: now,
           })
-          if (managed.worktree?.state === 'active' || managed.worktree?.state === 'dirty_retained') {
-            void this.cleanupSessionWorktree(managed.id, false).catch(() => {})
-          }
         }
         this.readTimelineProjection(session, managed)
         managed.currentTool = undefined
@@ -2327,6 +2363,22 @@ export class SuperAgentRuntime {
     const followUpPrompt = `[Follow-up Update]\n${params.message}${formatSkillRequirementHint(req?.requestedSkills ?? [])}`
     let queued = false
     if (session.state === 'running' || session.state === 'starting') {
+      const wtCheck = await this.ensureSessionWorktree(session)
+      if (!wtCheck.ok) {
+        const failNow = Date.now()
+        session.error = wtCheck.error.slice(0, 300)
+        session.updatedAt = failNow
+        this.store.upsertSession(session)
+        if (req && req.state === 'routing') {
+          req.state = 'failed'
+          req.error = session.error
+          req.updatedAt = failNow
+        }
+        this.store.data.runtime.routerState = 'idle'
+        this.store.recomputeRollups()
+        this.store.save()
+        return { ok: false, error: wtCheck.error }
+      }
       session.awaitingReview = false
       session.updatedAt = now
       this.store.upsertSession(session)
@@ -2357,12 +2409,40 @@ export class SuperAgentRuntime {
         session.state = 'starting'
         session.awaitingReview = false
         session.holdsSlot = true
+        session.error = undefined
         session.endedAt = undefined
         session.confirmedAt = undefined
         session.pendingPrompt = undefined
         session.pendingImages = undefined
         session.updatedAt = now
         this.store.upsertSession(session)
+        const wtCheck = await this.ensureSessionWorktree(session)
+        if (!wtCheck.ok) {
+          const failNow = Date.now()
+          session.state = 'failed'
+          session.holdsSlot = false
+          session.awaitingReview = false
+          session.error = wtCheck.error.slice(0, 300)
+          session.pendingPrompt = undefined
+          session.pendingImages = undefined
+          session.pendingQuestionCount = 0
+          session.currentTool = undefined
+          session.endedAt ??= failNow
+          session.updatedAt = failNow
+          session.acceptance = this.evaluateSessionSync(session)
+          this.store.upsertSession(session)
+          this.releaseRemoteSlotForSession(session)
+          if (req && req.attachedSessionId === session.id) req.attachedSessionId = undefined
+          if (req && req.state === 'routing') {
+            req.state = 'failed'
+            req.error = session.error
+            req.updatedAt = failNow
+          }
+          this.store.data.runtime.routerState = 'idle'
+          this.store.recomputeRollups()
+          this.store.save()
+          return { ok: false, error: wtCheck.error }
+        }
         const controller = this.ctx.get('sessionController')
         if (controller) {
           let resolved: { agent: Agent } | undefined
@@ -3053,6 +3133,19 @@ export class SuperAgentRuntime {
         s.updatedAt = Date.now()
         this.store.upsertSession(s)
 
+        const wtCheck = await this.ensureSessionWorktree(s)
+        if (!wtCheck.ok) {
+          const failNow = Date.now()
+          s.state = 'failed'
+          s.holdsSlot = false
+          s.error = wtCheck.error.slice(0, 300)
+          s.endedAt = failNow
+          s.updatedAt = failNow
+          this.store.upsertSession(s)
+          this.releaseRemoteSlotForSession(s)
+          continue
+        }
+
         const resolved = await controller.resolveAgent(s.id as SessionId)
         if (!('error' in resolved)) {
           this.bindWorkerTools(resolved.agent, s.id)
@@ -3087,6 +3180,11 @@ export class SuperAgentRuntime {
   }
 
   async steerSession(sessionId: string, message: string, images: readonly PromptImageRef[] = []): Promise<void> {
+    const managed = this.store.getSession(sessionId)
+    if (managed) {
+      const wtCheck = await this.ensureSessionWorktree(managed)
+      if (!wtCheck.ok) throw new Error(wtCheck.error)
+    }
     const controller = this.ctx.get('sessionController')
     if (!controller) throw new Error('sessionController unavailable')
     const resolved = await controller.resolveAgent(sessionId as SessionId)
@@ -3562,6 +3660,57 @@ export class SuperAgentRuntime {
     return next
   }
 
+  /**
+   * Ensure a managed session's git worktree directory exists on disk before
+   * sending any prompt/steer to the pinned host session.
+   */
+  private async ensureSessionWorktree(session: ManagedSession): Promise<{ ok: true } | { ok: false; error: string }> {
+    const wt = session.worktree
+    if (!wt || wt.state === 'failed' || !wt.path) return { ok: true }
+    const now = Date.now()
+    if (existsSync(wt.path)) {
+      if (wt.state === 'cleaned') {
+        const next: WorktreeInfo = { ...wt, state: 'active' }
+        delete next.cleanedAt
+        session.worktree = next
+        session.updatedAt = now
+        this.store.upsertSession(session)
+        this.syncTrackedWorktree(next, {
+          sessionId: session.id,
+          ticketKey: session.ticketKey,
+          trackId: session.trackId,
+          workspaceId: session.workspaceId,
+          now,
+        })
+      }
+      return { ok: true }
+    }
+    try {
+      const restored = await ensureWorktreeExists(wt)
+      session.worktree = restored
+      session.updatedAt = now
+      this.store.upsertSession(session)
+      this.syncTrackedWorktree(restored, {
+        sessionId: session.id,
+        ticketKey: session.ticketKey,
+        trackId: session.trackId,
+        workspaceId: session.workspaceId,
+        now,
+      })
+      this.telemetry.emit({
+        event: 'worktree.restored',
+        requestId: session.requestId,
+        workerId: session.workspaceId,
+        sessionId: session.id,
+        data: { path: restored.path, branch: restored.branch },
+      })
+      return { ok: true }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return { ok: false, error: `Worktree directory unavailable (${wt.path}): ${msg}` }
+    }
+  }
+
   async importDshWorkspaces(): Promise<WorkspaceConfig[]> {
     const wsRegistry = this.ctx.get('workspaceRegistry') as {
       list?(): Array<{ id: string; title: string; defaultEnvironmentId?: string }>
@@ -3730,6 +3879,8 @@ export class SuperAgentRuntime {
   async requestSessionProof(sessionId: string, note?: string): Promise<ManagedSession | undefined> {
     const managed = this.store.getSession(sessionId)
     if (!managed) return undefined
+    const wtCheck = await this.ensureSessionWorktree(managed)
+    if (!wtCheck.ok) throw new Error(wtCheck.error)
     const controller = this.ctx.get('sessionController')
     if (!controller) throw new Error('sessionController unavailable')
     const resolved = await controller.resolveAgent(sessionId as SessionId)
@@ -6007,6 +6158,11 @@ export class SuperAgentRuntime {
 
   private async deliverContinuedAnswer(question: QueuedQuestion, payload: QuestionAnswerPayload): Promise<boolean> {
     try {
+      const managed = this.store.getSession(question.sessionId)
+      if (managed) {
+        const wtCheck = await this.ensureSessionWorktree(managed)
+        if (!wtCheck.ok) return false
+      }
       const controller = this.ctx.get('sessionController')
       if (!controller) return false
       const resolved = await controller.resolveAgent(question.sessionId as SessionId)
@@ -7350,6 +7506,12 @@ export class SuperAgentRuntime {
       ticket.status = 'ended'
       ticket.ended = { at: now, by: 'system', outcome: ticket.ownPrs.every(p => p.state === 'merged') ? 'merged' : 'closed' }
       if (this.settings.autoCloseRemoteIssueOnComplete) this.ticketSync.queueCloseRemoteIssue(ticket.id)
+    }
+    if (ticket.status === 'ended') {
+      const targetSession = session ?? (input.sessionId ? this.store.getSession(input.sessionId) : this.findTicketWorkerSession(ticket))
+      if (targetSession?.worktree?.state === 'active' || targetSession?.worktree?.state === 'dirty_retained') {
+        void this.cleanupSessionWorktree(targetSession.id, false).catch(() => {})
+      }
     }
     this.store.upsertTicket(ticket)
     this.store.save()

@@ -9,6 +9,7 @@ import {
   createTicketWorktree,
   inspectWorktree,
   cleanupWorktree,
+  ensureWorktreeExists,
   gcWorktrees,
   gcOrphanWorktrees,
 } from '../lib/index.js'
@@ -198,6 +199,111 @@ test('gcWorktrees cleans unused worktrees, protects active ones, enforces TTL, a
     assert.equal(existsSync(wtExpired.path), false)
     assert.equal(existsSync(wtFreshOld.path), false)
     assert.equal(existsSync(wtFreshNew.path), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ensureWorktreeExists recreates cleaned worktree, re-attaches existing branch, and fails when baseRepo is missing', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-wt-restore-'))
+  try {
+    const repoDir = initTempRepo(dir)
+    const customRoot = path.join(dir, 'wt-root')
+    const wt = await createTicketWorktree({
+      repoCwd: repoDir,
+      worktreeRoot: customRoot,
+      workspaceName: 'demo-repo',
+      ticketKey: 'T-28',
+      title: 'restore check',
+    })
+
+    // Case 1: Cleanly deleted (both directory and branch removed) -> recreated from HEAD at exact path.
+    const cleaned = await cleanupWorktree(wt, { force: false })
+    assert.equal(cleaned.state, 'cleaned')
+    assert.equal(existsSync(wt.path), false)
+    const restored1 = await ensureWorktreeExists(cleaned)
+    assert.equal(restored1.path, wt.path)
+    assert.equal(restored1.branch, wt.branch)
+    assert.equal(restored1.state, 'active')
+    assert.equal(restored1.cleanedAt, undefined)
+    assert.equal(existsSync(wt.path), true)
+
+    // Case 2: Directory removed while branch still exists -> re-attaches existing branch at exact path.
+    rmSync(wt.path, { recursive: true, force: true })
+    assert.equal(existsSync(wt.path), false)
+    const restored2 = await ensureWorktreeExists(restored1)
+    assert.equal(restored2.path, wt.path)
+    assert.equal(restored2.branch, wt.branch)
+    assert.equal(restored2.state, 'active')
+    assert.equal(existsSync(wt.path), true)
+
+    // Case 3: Missing baseRepo -> rejects with descriptive error.
+    await assert.rejects(
+      () => ensureWorktreeExists({
+        path: path.join(customRoot, 'missing-wt'),
+        branch: 'sa/t-28-missing',
+        baseRepo: path.join(dir, 'does-not-exist'),
+        state: 'cleaned',
+      }),
+      /Cannot restore worktree.*base repository.*unavailable/i,
+    )
+
+    await cleanupWorktree(restored2, { force: true })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('gcWorktrees protects clean worktrees for idle sessions awaiting review', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-wt-gc-review-'))
+  try {
+    const repoDir = initTempRepo(dir)
+    const stateDir = path.join(dir, 'state')
+    const customRoot = path.join(dir, 'wt-root')
+    const now = Date.now()
+    const wtReview = await createTicketWorktree({
+      repoCwd: repoDir,
+      worktreeRoot: customRoot,
+      workspaceName: 'repo',
+      ticketKey: 'T-29',
+      title: 'awaiting review',
+    })
+    const tracked = [
+      { id: 'w_rev', ...wtReview, sessionId: 's_rev', createdAt: now, lastUsedAt: now },
+    ]
+    const sessions = [
+      {
+        id: 's_rev',
+        ticketKey: 'T-29',
+        workspaceId: 'ws',
+        title: 'awaiting review',
+        state: 'idle',
+        awaitingReview: true,
+        worktree: wtReview,
+        turns: 1,
+        inputTokens: 0,
+        outputTokens: 0,
+        pendingQuestionCount: 0,
+        holdsSlot: false,
+        orchestratorEnabled: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]
+    const res = await gcWorktrees({
+      stateDir,
+      sessions,
+      tracked,
+      repoDirs: [repoDir],
+      worktreeRoot: customRoot,
+      retentionDays: 14,
+      maxCount: 10,
+      now,
+    })
+    assert.equal(res.cleanedClean, 0)
+    assert.equal(res.remainingActive, 1)
+    assert.equal(existsSync(wtReview.path), true)
+    await cleanupWorktree(wtReview, { force: true })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

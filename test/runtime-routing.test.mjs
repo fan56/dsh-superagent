@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SuperAgentRuntime } from '../lib/index.js'
@@ -1339,6 +1339,198 @@ test('router tool lifecycle: partial registration error rolls back earlier tools
     const agent = await runtime.ensureRouterAgent()
     assert.equal(agent.id, createdId)
     assert.equal(agent.ctx.tools.tools.size, 9)
+    runtime.stop()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('worktree survives idle & turn/end error, restores on attachToSession, and fails closed if baseRepo missing', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-wt-missing-cwd-'))
+  try {
+    const repoDir = path.join(dir, 'repo')
+    const customRoot = path.join(dir, 'wt-root')
+    execFileSync('mkdir', ['-p', repoDir])
+    execFileSync('git', ['init'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir })
+    writeFileSync(path.join(repoDir, 'README.md'), 'hi\n', 'utf8')
+    execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+
+    const listeners = new Map()
+    const sentMessages = []
+    let seq = 0
+    const fakeCtx = {
+      get: (name) => {
+        if (name === 'sessionController') {
+          return {
+            create: async () => ({ sessionId: `sess_wt_${++seq}` }),
+            rename: async () => ({}),
+            selectModel: async () => ({}),
+            resolveAgent: async (id) => ({
+              agent: {
+                id: String(id),
+                steer: async (msg) => { sentMessages.push({ id: String(id), mode: 'steer', msg }) },
+                followup: async (msg) => { sentMessages.push({ id: String(id), mode: 'followup', msg }) },
+              },
+            }),
+          }
+        }
+        return undefined
+      },
+      on: (eventName, fn) => {
+        const list = listeners.get(eventName) ?? []
+        list.push(fn)
+        listeners.set(eventName, list)
+        return () => {}
+      },
+      logger: { info: () => {} },
+    }
+
+    const emit = (eventName, ...args) => {
+      for (const fn of listeners.get(eventName) ?? []) fn(...args)
+    }
+
+    const runtime = new SuperAgentRuntime(fakeCtx, {
+      stateDir: path.join(dir, 'state'),
+      defaultWorktreeIsolation: true,
+      worktreeRoot: customRoot,
+    })
+    runtime.start()
+    const ws = runtime.store.upsertWorkspace({
+      id: 'ws_wt', name: 'wt-repo', cwd: repoDir, description: '', tags: [],
+      defaultOrchestrator: false, maxConcurrency: 2, worktreeIsolation: true, createdAt: 1, updatedAt: 1,
+    })
+
+    // 1. Worker goes idle -> clean worktree stays on disk while awaitingReview; approveSession cleans it up.
+    const req1 = runtime.store.addRequest({
+      id: 'req_wt_1', text: 'initial task', mode: 'fast', state: 'routing', createdAt: 1, updatedAt: 1, dispatchIds: [],
+    })
+    const t1 = ensureTicket(runtime, req1.id, { title: 't1' })
+    const d1 = await runtime.dispatchTask({
+      requestId: req1.id, ticketId: t1.id, workspaceId: ws.id, title: 't1', mandate: 'm', mode: 'new',
+    })
+    const s1 = runtime.store.getSession(d1.sessionId)
+    const wt1Path = s1.worktree.path
+    assert.equal(existsSync(wt1Path), true)
+
+    emit('agent/status', { agent: { id: d1.sessionId }, status: 'idle' })
+    await new Promise(r => setTimeout(r, 100))
+    assert.equal(runtime.store.getSession(d1.sessionId).state, 'idle')
+    assert.equal(runtime.store.getSession(d1.sessionId).awaitingReview, true)
+    assert.equal(existsSync(wt1Path), true)
+    assert.equal(runtime.store.getSession(d1.sessionId).worktree.state, 'active')
+
+    const req1Follow = runtime.store.addRequest({
+      id: 'req_wt_1_f', text: 'follow up', mode: 'fast', state: 'routing', createdAt: 2, updatedAt: 2, dispatchIds: [],
+    })
+    const att1 = await runtime.attachToSession({
+      requestId: req1Follow.id, sessionId: d1.sessionId, message: 'follow up',
+    })
+    assert.equal(att1.ok, true)
+    assert.equal(existsSync(wt1Path), true)
+
+    runtime.approveSession(d1.sessionId)
+    const deadline1 = Date.now() + 3000
+    while (Date.now() < deadline1 && runtime.store.getWorktreeBySession(d1.sessionId)?.state !== 'cleaned') {
+      await new Promise(r => setTimeout(r, 50))
+    }
+    assert.equal(runtime.store.getWorktreeBySession(d1.sessionId).state, 'cleaned')
+
+    // 2. Already-cleaned worktree (T-28 state) is restored on attachToSession BEFORE sendToAgent.
+    const req2 = runtime.store.addRequest({
+      id: 'req_wt_2', text: 't28 task', mode: 'fast', state: 'routing', createdAt: 3, updatedAt: 3, dispatchIds: [],
+    })
+    const t2 = ensureTicket(runtime, req2.id, { title: 't28' })
+    const d2 = await runtime.dispatchTask({
+      requestId: req2.id, ticketId: t2.id, workspaceId: ws.id, title: 't28', mandate: 'm', mode: 'new',
+    })
+    const wt2Path = runtime.store.getSession(d2.sessionId).worktree.path
+    await runtime.cleanupSessionWorktree(d2.sessionId, true)
+    assert.equal(existsSync(wt2Path), false)
+    assert.equal(runtime.store.getSession(d2.sessionId).worktree.state, 'cleaned')
+    const s2 = runtime.store.getSession(d2.sessionId)
+    s2.state = 'idle'
+    s2.holdsSlot = false
+    runtime.store.upsertSession(s2)
+
+    const beforeRestoreSends = sentMessages.length
+    const req2Follow = runtime.store.addRequest({
+      id: 'req_wt_2_f', text: 'retry after cleanup', mode: 'fast', state: 'routing', createdAt: 4, updatedAt: 4, dispatchIds: [],
+    })
+    const att2 = await runtime.attachToSession({
+      requestId: req2Follow.id, sessionId: d2.sessionId, message: 'retry after cleanup',
+    })
+    assert.equal(att2.ok, true)
+    assert.equal(existsSync(wt2Path), true)
+    assert.equal(runtime.store.getSession(d2.sessionId).worktree.state, 'active')
+    assert.equal(sentMessages.length, beforeRestoreSends + 1)
+
+    // 3. Missing baseRepo -> attachToSession fails closed and NEVER calls sendToAgent.
+    const s2Missing = runtime.store.getSession(d2.sessionId)
+    s2Missing.state = 'idle'
+    s2Missing.holdsSlot = false
+    s2Missing.worktree = {
+      path: path.join(customRoot, 'gone-worktree'),
+      branch: 'sa/t-28-gone',
+      baseRepo: path.join(dir, 'gone-repo'),
+      state: 'cleaned',
+    }
+    runtime.store.upsertSession(s2Missing)
+    const beforeBlockedSends = sentMessages.length
+    const req2Fail = runtime.store.addRequest({
+      id: 'req_wt_2_fail', text: 'blocked retry', mode: 'fast', state: 'routing', createdAt: 5, updatedAt: 5, dispatchIds: [],
+    })
+    const attFail = await runtime.attachToSession({
+      requestId: req2Fail.id, sessionId: d2.sessionId, message: 'blocked retry',
+    })
+    assert.equal(attFail.ok, false)
+    assert.match(String(attFail.error), /Worktree directory unavailable/i)
+    assert.equal(sentMessages.length, beforeBlockedSends)
+    assert.equal(runtime.store.getSession(d2.sessionId).state, 'failed')
+
+    // 4. Structured turn/end error marks failed, stores error, keeps worktree, and ignores trailing idle.
+    const req3 = runtime.store.addRequest({
+      id: 'req_wt_3', text: 'model error task', mode: 'fast', state: 'routing', createdAt: 6, updatedAt: 6, dispatchIds: [],
+    })
+    const t3 = ensureTicket(runtime, req3.id, { title: 't3' })
+    const d3 = await runtime.dispatchTask({
+      requestId: req3.id, ticketId: t3.id, workspaceId: ws.id, title: 't3', mandate: 'm', mode: 'new',
+    })
+    const wt3Path = runtime.store.getSession(d3.sessionId).worktree.path
+    const doneInboxBefore = runtime.store.data.routerInbox.filter(i => i.kind === 'worker_done' && i.sessionId === d3.sessionId).length
+
+    emit('session/event', { id: d3.sessionId }, {
+      type: 'turn/end',
+      data: {
+        turn: 1,
+        reason: {
+          kind: 'error',
+          error: {
+            message: 'provider "opencode-go-chat" model "kimi-k3.2-flash" does not support reasoning effort "xhigh"',
+            code: 'UNSUPPORTED_REASONING_EFFORT',
+          },
+        },
+      },
+    })
+    emit('agent/status', { agent: { id: d3.sessionId }, status: 'idle' })
+    await new Promise(r => setTimeout(r, 100))
+
+    const s3 = runtime.store.getSession(d3.sessionId)
+    assert.equal(s3.state, 'failed')
+    assert.match(String(s3.error), /UNSUPPORTED_REASONING_EFFORT/)
+    assert.match(String(s3.error), /xhigh/)
+    assert.equal(existsSync(wt3Path), true)
+    assert.equal(
+      runtime.store.data.routerInbox.filter(i => i.kind === 'worker_done' && i.sessionId === d3.sessionId).length,
+      doneInboxBefore,
+    )
+    assert.equal(
+      runtime.store.data.routerInbox.filter(i => i.kind === 'worker_failed' && i.sessionId === d3.sessionId).length,
+      1,
+    )
+
     runtime.stop()
   } finally {
     rmSync(dir, { recursive: true, force: true })
