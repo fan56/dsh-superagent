@@ -223,5 +223,5 @@ export function apply(ctx: Context, config?: Partial<SuperAgentSettings>): void 
   })
 }
 
-export { TicketRemoteSync, createSourceOutboxTransport, ticketMayWritePublicly, ticketRemoteIssueTarget, observeOpenPulls } from './remote-sync.ts'
+export { TicketRemoteSync, createSourceOutboxTransport, ticketMayWritePublicly, ticketRemoteIssueTarget, ticketRemoteTargets, observeOpenPulls } from './remote-sync.ts'
 export type { SourceClientOptions, TicketSyncDeps } from './remote-sync.ts'

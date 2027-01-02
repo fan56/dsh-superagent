@@ -1044,6 +1044,7 @@ export async function pollGitLabRepo(
     watchIssueComment: boolean
     requireLabelOrMention: boolean
     globalLabels: string
+    trustedLabels?: string
     username?: string
     allowedAccounts?: readonly string[] | string
     isThreadSubscribed?: (repo: string, number: number, kind: 'issue') => boolean
@@ -1066,12 +1067,17 @@ export async function pollGitLabRepo(
     .split(',')
     .map(l => l.trim().toLowerCase())
     .filter(Boolean)
+  const trustedLabelsList = String(rules.trustedLabels ?? '')
+    .split(',')
+    .map(l => l.trim().toLowerCase())
+    .filter(Boolean)
+  const matchLabels = [...new Set([...effectiveLabels, ...trustedLabelsList])]
   const ownerLower = String(rules.username ?? '').trim().replace(/^@/, '').toLowerCase()
   const mentionToken = ownerLower ? `@${ownerLower}` : ''
   const trustBase = {
     selfLogin: ownerLower || undefined,
     allowedAccounts: rules.allowedAccounts ?? [],
-    allowedLabels: effectiveLabels,
+    allowedLabels: matchLabels,
   }
   const accepted: GitLabPolledTrigger[] = []
   const filtered: GitLabPolledFiltered[] = []
@@ -1087,30 +1093,35 @@ export async function pollGitLabRepo(
     const issueUrl = iss.web_url ?? `${normalizeGitLabHost(opts.host)}/${monitor.repo}/-/issues/${iss.iid}`
     const rawLabels = (iss.labels ?? []).map(l => String(l ?? '').trim()).filter(Boolean)
     const issueLabels = rawLabels.map(l => l.toLowerCase())
-    const hasLabel = effectiveLabels.length > 0 && effectiveLabels.some(l => issueLabels.includes(l))
+    const hasLabel = matchLabels.length > 0 && matchLabels.some(l => issueLabels.includes(l))
     const desc = String(iss.description ?? '')
     const hasMentionInDesc = Boolean(mentionToken && desc.toLowerCase().includes(mentionToken))
     const authorName = iss.author?.username ?? 'unknown'
+    const isSubscribed = rules.isThreadSubscribed?.(monitor.repo, iss.iid, 'issue') === true
     const trustFor = (author: string) => evaluateTrust({
       ...trustBase,
       author,
       labels: issueLabels,
-      threadSubscribed: rules.isThreadSubscribed?.(monitor.repo, iss.iid, 'issue') === true,
+      threadSubscribed: isSubscribed,
     })
     const trust = trustFor(authorName)
+    const isSelfAuthor = trust.authorRole === 'self_user'
     const bodyHasTicketMarker = parseTicketIdFromBody(desc) !== undefined
     const bodyHasOwnBotMarker = desc.includes(BOT_MARKER)
 
     if (rules.watchIssueCreate && !hasSeenNote(issueKey)) {
-      seenKeysToMark.push(issueKey)
       if (bodyHasOwnBotMarker || bodyHasTicketMarker) {
         // Already tracked locally: never create a second Ticket from our own issue.
+        seenKeysToMark.push(issueKey)
         filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} ${iss.title}`, reason: '已带本地 Ticket marker，跳过建单' })
       } else if (iss.author?.bot && !trust.allowedAccount) {
+        seenKeysToMark.push(issueKey)
         filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} ${iss.title}`, reason: '忽略机器人创建' })
-      } else if (rules.requireLabelOrMention && !hasLabel && !hasMentionInDesc) {
+      } else if (rules.requireLabelOrMention && !isSelfAuthor && !hasLabel && !hasMentionInDesc) {
+        // Do NOT mark issueKey seen when filtered only by label/@ rule so later rule/label changes can re-intake it.
         filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} ${iss.title}`, reason: '未命中 label 或 @提及' })
       } else {
+        seenKeysToMark.push(issueKey)
         accepted.push({
           kind: 'issue_created',
           repo: monitor.repo,
@@ -1150,7 +1161,7 @@ export async function pollGitLabRepo(
         const commentAuthor = note.author?.username ?? 'unknown'
         const commentTrust = trustFor(commentAuthor)
         const mentioned = Boolean(mentionToken && body.toLowerCase().includes(mentionToken))
-        if (rules.requireLabelOrMention && !hasLabel && !mentioned) {
+        if (rules.requireLabelOrMention && commentTrust.authorRole !== 'self_user' && !isSubscribed && !hasLabel && !mentioned) {
           filtered.push({ repo: monitor.repo, title: `Issue #${iss.iid} 评论 #${note.id}`, reason: '未命中 label 或 @提及' })
           continue
         }

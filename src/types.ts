@@ -440,7 +440,11 @@ export interface TicketRecord {
   mergeAuthorization?: MergeAuthorization
   remoteIssue?: TicketRelatedRef
   remoteStatusCommentId?: string
+  /** Per-thread status card comment IDs keyed by `threadKey(ref)` for Issue ↔ PR sync. */
+  remoteStatusCommentIds?: Record<string, string>
   remoteAskComments?: Record<string, { commentId: string; state: 'open' | 'answered'; updatedAt: number; answeredBy?: string }>
+  /** Per-thread ask comment IDs: `askId -> threadKey(ref) -> commentId`. */
+  remoteAskThreadCommentIds?: Record<string, Record<string, string>>
   consumedCommentIds?: string[]
   inputs?: TicketInputRecord[]
   lastReport?: TicketAssignmentReport
@@ -465,7 +469,7 @@ export interface RemoteQueueState {
 
 export interface OutboundMessage {
   id: string
-  op: 'createComment' | 'updateComment' | 'createIssue' | 'closeIssue'
+  op: 'createComment' | 'updateComment' | 'createIssue' | 'closeIssue' | 'addLabels'
   provider: SourceProvider
   host: string
   repo: string
@@ -956,6 +960,7 @@ export interface SuperAgentSettings {
   gitlabWatchIssueComment: boolean
   gitlabRequireLabelOrMention: boolean
   gitlabIssueLabels: string
+  gitlabTrustedLabels: string
   gitlabGroupScope: string
   githubEnabled: boolean
   githubHost: string
@@ -969,6 +974,7 @@ export interface SuperAgentSettings {
   githubWatchPrCreate: boolean
   githubRequireLabelOrMention: boolean
   githubIssueLabels: string
+  githubTrustedLabels: string
   githubPrLabel: string
   newProjectRoot: string
   scratchRoot: string

@@ -335,8 +335,11 @@ test('runtime remote intake deterministically creates Tickets, applies trust wri
     while (runtime.store.data.tickets.some(t => t.assignments.length === 0) && Date.now() < waitDeadline) {
       await new Promise(r => setTimeout(r, 10))
     }
-    assert.equal(mock.state.addedLabels.length, 0, 'never writes track:* / issue:#* labels')
-    assert.equal(mock.state.postedComments.length, 0, 'strangers get no public comments')
+    await runtime.flushOutbox()
+    assert.equal(mock.state.addedLabels.some(l => l.labels.some(x => /^(track:|issue:#)/i.test(x))), false, 'never writes track:* / issue:#* labels')
+    assert.equal(mock.state.addedLabels.some(l => l.number === 10), false, 'stranger #10 never gets labels')
+    assert.ok(mock.state.addedLabels.some(l => l.number === 20 && l.labels.every(x => x === 'superagent')), 'self #20 stamped with static superagent label')
+    assert.equal(mock.state.postedComments.some(c => c.number === 10), false, 'strangers get no public comments')
     // Remote queue: three started (max 5 default), each linked to a Worker session assignment.
     assert.equal(runtime.store.data.remoteQueue.running.length, 3)
     const workerSessions = runtime.store.data.sessions.filter(s => s.ticketId)

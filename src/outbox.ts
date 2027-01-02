@@ -28,6 +28,8 @@ export interface OutboxTransport {
   closeIssue(message: OutboundMessage): Promise<void>
   /** Optional: create/fill an issue label; implementation may no-op. */
   ensureLabel?(message: OutboundMessage): Promise<void>
+  /** Optional: stamp labels onto an existing remote Issue or PR; implementation may no-op. */
+  addLabels?(message: OutboundMessage): Promise<void>
 }
 
 export interface OutboxOptions {
@@ -181,6 +183,13 @@ export class Outbox {
     }
     if (msg.op === 'closeIssue') {
       await this.transport.closeIssue(msg)
+      msg.state = 'sent'
+      msg.attempts += 1
+      msg.updatedAt = this.now()
+      return true
+    }
+    if (msg.op === 'addLabels') {
+      await this.transport.addLabels?.(msg)
       msg.state = 'sent'
       msg.attempts += 1
       msg.updatedAt = this.now()

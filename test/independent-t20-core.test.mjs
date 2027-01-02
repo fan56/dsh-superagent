@@ -284,7 +284,10 @@ test('two-condition whitelist intake: muse label write, muse no-label read-only,
     assert.equal(t52.writeAccess, false, 'stranger => read-only')
     assert.equal(t52.kindHint, 'inquiry')
     await waitFor(() => runtime.store.data.sessions.filter(s => s.ticketId).length >= 3, 2000, 'workers started')
-    // Stranger gets no public comments; all tickets are remote-issued so no createIssue calls either.
+    await runtime.flushOutbox()
+    // Stranger and unlabeled muse get no public comments or labels; all tickets are remote-issued so no createIssue calls either.
+    assert.equal(mock.state.postedComments.some(c => c.number === 51 || c.number === 52), false, 'unlabeled muse and stranger get no intake comments')
+    assert.equal(mock.state.addedLabels.some(l => l.number === 51 || l.number === 52), false, 'unlabeled muse and stranger get no labels')
     const before = mock.state.postedComments.length
     await runtime.reportTicketProgress({ ticketId: t52.id, state: 'waiting', summary: '只读分析报告：未执行任何写操作' })
     assert.equal(mock.state.postedComments.length, before, 'stranger report posts no public comment')
@@ -308,9 +311,9 @@ test('two-condition whitelist intake: muse label write, muse no-label read-only,
     assert.equal(guard50({ name: 'bash', arguments: { command: 'gh pr checks 1' } }), undefined)
     assert.match(String(guard50({ name: 'bash', arguments: { command: 'gh pr merge 13' } }) ?? ''), /SuperAgent/)
     assert.equal(guard50({ name: 'write', arguments: { path: '/tmp/x', content: 'y' } }), undefined)
-    // Poller never wrote labels itself.
-    assert.equal(mock.state.addedLabels.length, 0)
-    assert.equal(mock.state.createdLabels.length, 0)
+    // Only trusted #50 receives the static handling label (`superagent`); unlabeled muse #51 and stranger #52 get none.
+    assert.ok(mock.state.addedLabels.every(l => l.number === 50 && l.labels.every(x => x === 'superagent')))
+    assert.ok(mock.state.createdLabels.every(l => l.name === 'superagent'))
   } finally {
     runtime.stop(); await close(mock.server); rmSync(stateDir, { recursive: true, force: true })
   }

@@ -112,9 +112,10 @@ SuperAgent 以 **Ticket** 为唯一工作单元，代替旧的「Track + Session
 
 ## 6. 远端准入：两条件白名单 + 队列
 
-- **受信任（`trustedHumanInstruction`）** = 账号命中白名单（`githubAllowedAccounts` / `gitlabAllowedAccounts`，默认 `muse`；仓库 owner login 视为本人）**且** 命中允许 label（`githubIssueLabels` / `gitlabIssueLabels`，默认 `superagent`）或该 Thread 已被 Ticket 正式订阅；并且**不是 SuperAgent 自回声**（隐藏 marker + Outbox 拦截，不按本人账号一刀切）。纯本人账号（self）不要求 label。
-- 非受信任来源的 Issue/PR 仍可建 Ticket（`kindHint=inquiry`、`writeAccess=false`）：只读分析、不公开发言、不能解锁或 resume ended/stopped Ticket。
-- `githubRequireLabelOrMention` / `gitlabRequireLabelOrMention` 默认 `false`；设为 `true` 时真正过滤无 label / @提及 的新 Issue/PR（并持久化到 `<stateDir>/settings.json`，后续轮询生效）。
+- **受信任（`trustedHumanInstruction`）** = 账号命中白名单（`githubAllowedAccounts` / `gitlabAllowedAccounts`，默认 `muse`；仓库 owner login 视为本人）**且** 命中受信任来源 label（`githubTrustedLabels` / `gitlabTrustedLabels`，默认 `muse`）或处理标识 label（`githubIssueLabels` / `gitlabIssueLabels`，默认 `superagent`）或该 Thread 已被 Ticket 正式订阅；并且**不是 SuperAgent 自回声**（隐藏 marker + Outbox 拦截，不按本人账号一刀切）。纯本人账号（self）始终直通、不要求 label。
+- 接管受信任入站 Issue/PR 时自动通过 Outbox 打上 `superagent` 处理标识 label（含 `<!-- dsh-superagent:ticket=T-n -->` 状态卡）；陌生人/非受信任来源的 Issue/PR 仍只读分析、不公开发言、不改 label。
+- `githubRequireLabelOrMention` / `gitlabRequireLabelOrMention` 默认 `false`；设为 `true` 时仅过滤**非本人**且无 label / @提及 的新 Issue/PR（且不将其永久标记 seen，便于改规则或补标签后重新接入）。
+- **Issue ↔ PR 双向同步与本人 PR 远程合并**：Status 卡、Ask 评论、Ask 已答横幅与里程碑同步写入同一 Ticket 下所有非 `context` 的 Issue 与 PR 线程（任一线程回复即可驱动同一 Ticket）。本人账号创建的入站 PR 在无跨 Ticket 冲突前提下记录为可受控合并目标，Worker 调研汇报 `ready`（并可报 `linkedIssues` 关联 Issue）后等待用户显式「合并」授权；外部 PR 仍受 `claimPull`（`incoming-pr`）保护。
 - 远端队列：`maxConcurrentRemoteTickets=5`（按正在运行的 Worker turn 计数；等待用户回答不占名额）、`maxRemoteIntakeQueue=50`（`0` 合法：不排队，仅在有空闲名额时放行）、`maxRemoteTicketStartsPerHour=30`（`0` 不限）。FIFO；满时记录 `remote_queue_full` 并拦截、**不建 Ticket、零 LLM**；面板可从「已过滤的触发」放行（重建 Request/Ticket 入队）或清理。聊天来源不占配额。
 - 名额随 Worker turn 结束、`ask_user` 等待、`report` 终态（非 `progress`）释放并自动补位；重启按持久化队列/会话状态 reconcile。`startTicketWorker` 在全局 Worker 槽满时回滚 pending 会话并将远端 Ticket 放回队首重试。
 
