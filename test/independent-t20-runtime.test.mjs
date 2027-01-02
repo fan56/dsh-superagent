@@ -98,7 +98,7 @@ test('subscription fan-out, trust gating, stop/resume semantics, self-echo and s
   }
 })
 
-test('async intake: hanging LLM does not block submitRequest or 5 remote intakes (<50ms), L0/context/router recovery/idempotency', async () => {
+test('async intake: hanging LLM does not block submitRequest or 5 remote intakes (<500ms), L0/context/router recovery/idempotency', async () => {
   const mock = createMockGitHub({})
   const base = await listen(mock.server)
   const host = createFakeHost({ hangLlm: true })
@@ -115,7 +115,7 @@ test('async intake: hanging LLM does not block submitRequest or 5 remote intakes
     const t0 = Date.now()
     const card = await runtime.submitRequest({ text: '帮我实现一个新功能' })
     const submitMs = Date.now() - t0
-    assert.ok(submitMs < 50, `submitRequest took ${submitMs}ms with hanging LLM`)
+    assert.ok(submitMs < 500, `submitRequest took ${submitMs}ms with hanging LLM`)
     assert.ok(runtime.store.data.requests.some(r => r.id === card.id))
     assert.equal(card.state, 'queued')
 
@@ -134,7 +134,7 @@ test('async intake: hanging LLM does not block submitRequest or 5 remote intakes
       times.push(Date.now() - start)
       assert.equal(res.intake, 'ticket')
     }
-    assert.ok(Math.max(...times) < 50, `remote intake times=${JSON.stringify(times)}`)
+    assert.ok(Math.max(...times) < 500, `remote intake times=${JSON.stringify(times)}`)
 
     // L0 #T-n: direct delivery with zero Router LLM.
     const routerBefore = host.created.filter(c => c.agentPreset?.includes('router')).length

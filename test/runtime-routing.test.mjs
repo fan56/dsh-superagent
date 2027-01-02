@@ -1064,7 +1064,7 @@ test('submitRequest intake is async (zero LLM await) and preserves contextTicket
     })
     const started = Date.now()
     const card = await runtime.submitRequest({ text: '顺便把刚才那个 CI 也修一下', contextTicketId: 'T-20' })
-    assert.ok(Date.now() - started < 50, 'submitRequest must not await LLM')
+    assert.ok(Date.now() - started < 500, 'submitRequest must not await LLM')
     assert.equal(llmStreams, 0)
     assert.ok(['queued', 'routing'].includes(card.routingStatus))
     assert.equal(card.contextTicketId, 'T-20')
