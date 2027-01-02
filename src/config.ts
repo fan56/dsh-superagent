@@ -162,6 +162,7 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   gitlabUsername: '',
   gitlabAllowInsecureTls: false,
   gitlabPollIntervalSec: 30,
+  gitlabPollConcurrency: 5,
   gitlabWatchIssueCreate: true,
   gitlabWatchIssueComment: true,
   gitlabRequireLabelOrMention: false,
@@ -173,6 +174,7 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   githubScope: '',
   githubAllowInsecureTls: false,
   githubPollIntervalSec: 30,
+  githubPollConcurrency: 5,
   githubWatchIssueCreate: true,
   githubWatchIssueComment: true,
   githubWatchPrCreate: true,
@@ -242,6 +244,7 @@ export const Config = z.object({
   gitlabUsername: z.string().default(''),
   gitlabAllowInsecureTls: z.boolean().default(false),
   gitlabPollIntervalSec: z.number().default(30),
+  gitlabPollConcurrency: z.number().default(5),
   gitlabWatchIssueCreate: z.boolean().default(true),
   gitlabWatchIssueComment: z.boolean().default(true),
   gitlabRequireLabelOrMention: z.boolean().default(false),
@@ -253,6 +256,7 @@ export const Config = z.object({
   githubScope: z.string().default(''),
   githubAllowInsecureTls: z.boolean().default(false),
   githubPollIntervalSec: z.number().default(30),
+  githubPollConcurrency: z.number().default(5),
   githubWatchIssueCreate: z.boolean().default(true),
   githubWatchIssueComment: z.boolean().default(true),
   githubWatchPrCreate: z.boolean().default(true),
@@ -344,6 +348,8 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.maxConcurrentRemoteTickets = Math.max(1, Math.min(64, numOr(merged.maxConcurrentRemoteTickets, 5)))
   merged.maxRemoteIntakeQueue = Math.max(0, Math.min(1000, numOr(merged.maxRemoteIntakeQueue, 50)))
   merged.maxRemoteTicketStartsPerHour = Math.max(0, Math.min(10_000, numOr(merged.maxRemoteTicketStartsPerHour, 30)))
+  merged.gitlabPollConcurrency = Math.max(1, Math.min(50, numOr(merged.gitlabPollConcurrency, 5)))
+  merged.githubPollConcurrency = Math.max(1, Math.min(50, numOr(merged.githubPollConcurrency, 5)))
   merged.githubAllowedAccounts = normalizeAccountList(merged.githubAllowedAccounts)
   merged.gitlabAllowedAccounts = normalizeAccountList(merged.gitlabAllowedAccounts)
   merged.routerContextAwareAttach = merged.routerContextAwareAttach !== false

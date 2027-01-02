@@ -5577,6 +5577,8 @@ void (function dshSuperAgentClient() {
           const labelsVal = isGitHub ? (d.githubIssueLabels || 'superagent') : (d.gitlabIssueLabels || 'superagent')
           const pollKey = isGitHub ? 'githubPollIntervalSec' : 'gitlabPollIntervalSec'
           const pollVal = isGitHub ? (d.githubPollIntervalSec ?? 30) : (d.gitlabPollIntervalSec ?? 30)
+          const pollConcurrencyKey = isGitHub ? 'githubPollConcurrency' : 'gitlabPollConcurrency'
+          const pollConcurrencyVal = isGitHub ? (d.githubPollConcurrency ?? 5) : (d.gitlabPollConcurrency ?? 5)
           const scopeKey = isGitHub ? 'githubScope' : 'gitlabGroupScope'
           const scopeVal = isGitHub ? (d.githubScope || '') : (d.gitlabGroupScope || '')
           const insecureKey = isGitHub ? 'githubAllowInsecureTls' : 'gitlabAllowInsecureTls'
@@ -5693,6 +5695,10 @@ void (function dshSuperAgentClient() {
                 h('div', { className: 'sa-src-mini-field' },
                   h('label', { className: 'sa-src-label' }, '轮询间隔（秒）'),
                   h('input', { type: 'number', min: 10, max: 600, className: 'sa-input sa-inline-num', 'data-testid': 'source-poll-interval', value: pollVal, onChange: (e: any) => setField(pollKey, Number(e.target.value)) }),
+                ),
+                h('div', { className: 'sa-src-mini-field' },
+                  h('label', { className: 'sa-src-label' }, '轮询并发数（1–50）'),
+                  h('input', { type: 'number', min: 1, max: 50, className: 'sa-input sa-inline-num', 'data-testid': 'source-poll-concurrency', value: pollConcurrencyVal, onChange: (e: any) => setField(pollConcurrencyKey, Number(e.target.value)) }),
                 ),
                 isGitHub ? h('div', { className: 'sa-src-mini-field' },
                   h('label', { className: 'sa-src-label' }, 'PR 标识 Label'),

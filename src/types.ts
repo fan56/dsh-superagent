@@ -906,6 +906,7 @@ export interface SuperAgentSettings {
   gitlabUsername: string
   gitlabAllowInsecureTls: boolean
   gitlabPollIntervalSec: number
+  gitlabPollConcurrency: number
   gitlabWatchIssueCreate: boolean
   gitlabWatchIssueComment: boolean
   gitlabRequireLabelOrMention: boolean
@@ -917,6 +918,7 @@ export interface SuperAgentSettings {
   githubScope: string
   githubAllowInsecureTls: boolean
   githubPollIntervalSec: number
+  githubPollConcurrency: number
   githubWatchIssueCreate: boolean
   githubWatchIssueComment: boolean
   githubWatchPrCreate: boolean

@@ -139,6 +139,7 @@ The plugin's Cordis `Config` schema has 77 keys. UI edits are persisted to
 | `gitlabUsername` | `""` | GitLab username used for `@mention` matching. |
 | `gitlabAllowInsecureTls` | `false` | Allow insecure TLS for GitLab requests only. |
 | `gitlabPollIntervalSec` | `30` | GitLab poll interval in seconds (clamped 10–600). |
+| `gitlabPollConcurrency` | `5` | Max repositories polled concurrently within the GitLab source (clamped 1–50). |
 | `gitlabWatchIssueCreate` | `true` | React to newly created GitLab issues. |
 | `gitlabWatchIssueComment` | `true` | React to new GitLab issue comments. |
 | `gitlabRequireLabelOrMention` | `false` | Only trigger when the issue/comment has the label or mentions the username. Truly enforced when true; the toggle persists to `<stateDir>/settings.json` and applies to subsequent polls. |
@@ -151,6 +152,7 @@ The plugin's Cordis `Config` schema has 77 keys. UI edits are persisted to
 | `githubScope` | `""` | Optional owner/org scope for repository discovery. |
 | `githubAllowInsecureTls` | `false` | Allow insecure TLS for GitHub requests only. |
 | `githubPollIntervalSec` | `30` | GitHub poll interval in seconds (clamped 10–600). |
+| `githubPollConcurrency` | `5` | Max repositories polled concurrently within the GitHub source (clamped 1–50). |
 | `githubWatchIssueCreate` | `true` | React to newly created GitHub issues. |
 | `githubWatchIssueComment` | `true` | React to new GitHub issue comments. |
 | `githubWatchPrCreate` | `true` | React to newly opened GitHub PRs. |

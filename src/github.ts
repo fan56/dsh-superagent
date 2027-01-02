@@ -124,6 +124,50 @@ function redactSecret(text: string, token?: string): string {
   return text.split(token).join('***')
 }
 
+type GitHubRawResponse = { status: number; statusMessage: string; headers: http.IncomingHttpHeaders; data: string }
+
+const githubRateLimitCooldown = new Map<string, number>()
+
+/** Test hook: clear provider-level rate-limit cooldowns. */
+export function resetGitHubRateLimitCooldown(): void {
+  githubRateLimitCooldown.clear()
+}
+
+function headerValue(value: string | string[] | undefined): string {
+  if (Array.isArray(value)) return value[0] ?? ''
+  return value ?? ''
+}
+
+function parseGitHubRetryDelayMs(headers: http.IncomingHttpHeaders, now = Date.now()): number {
+  const clamp = (ms: number) => Math.max(0, Math.min(60_000, Math.floor(ms)))
+  const retryAfter = headerValue(headers['retry-after']).trim()
+  if (retryAfter !== '') {
+    const secs = Number(retryAfter)
+    if (Number.isFinite(secs)) return clamp(secs * 1000)
+    const at = Date.parse(retryAfter)
+    if (Number.isFinite(at)) return clamp(at - now)
+  }
+  const reset = Number(headerValue(headers['x-ratelimit-reset']).trim())
+  if (Number.isFinite(reset) && reset > 0) return clamp(reset * 1000 - now)
+  return 60_000
+}
+
+function isGitHubRateLimitResponse(status: number, headers: http.IncomingHttpHeaders, body: string): boolean {
+  if (status === 429) return true
+  if (status !== 403) return false
+  if (headerValue(headers['retry-after']).trim() !== '') return true
+  if (headerValue(headers['x-ratelimit-remaining']).trim() === '0') return true
+  return /rate limit/i.test(body)
+}
+
+async function waitForRateLimitCooldown(cooldown: Map<string, number>, key: string): Promise<void> {
+  for (let guard = 0; guard < 4; guard++) {
+    const wait = (cooldown.get(key) ?? 0) - Date.now()
+    if (wait <= 0) return
+    await new Promise(resolve => setTimeout(resolve, Math.min(60_000, wait)))
+  }
+}
+
 export async function githubApiRequest<T>(
   opts: GitHubClientOptions,
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
@@ -150,7 +194,7 @@ export async function githubApiRequest<T>(
   const isHttps = url.protocol === 'https:'
   const transport = isHttps ? https : http
 
-  return await new Promise<T>((resolve, reject) => {
+  const doRequest = (): Promise<GitHubRawResponse> => new Promise<GitHubRawResponse>((resolve, reject) => {
     const req = transport.request(url, {
       method,
       headers,
@@ -161,22 +205,7 @@ export async function githubApiRequest<T>(
       res.setEncoding('utf8')
       res.on('data', (chunk) => { data += chunk })
       res.on('end', () => {
-        const status = res.statusCode ?? 0
-        if (status >= 200 && status < 300) {
-          try {
-            resolve((data.trim() ? JSON.parse(data) : {}) as T)
-          } catch (err) {
-            reject(new Error(`Invalid JSON from GitHub API: ${err instanceof Error ? err.message : String(err)}`))
-          }
-          return
-        }
-        let message = data.trim().slice(0, 220)
-        try {
-          const parsed = JSON.parse(data) as { message?: string }
-          if (typeof parsed.message === 'string' && parsed.message.trim()) message = parsed.message.slice(0, 220)
-        } catch { /* raw body */ }
-        const safe = redactSecret(message, opts.token)
-        reject(new Error(`GitHub API HTTP ${status}: ${safe || res.statusMessage || 'error'}`))
+        resolve({ status: res.statusCode ?? 0, statusMessage: res.statusMessage ?? '', headers: res.headers, data })
       })
     })
     req.on('timeout', () => { req.destroy(new Error(`GitHub API timed out after ${Math.round(timeoutMs / 1000)}s`)) })
@@ -184,6 +213,33 @@ export async function githubApiRequest<T>(
     if (payload !== undefined) req.write(payload)
     req.end()
   })
+
+  const maxAttempts = method === 'GET' ? 3 : 1
+  let lastError: Error | undefined
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    await waitForRateLimitCooldown(githubRateLimitCooldown, apiBase)
+    const res = await doRequest()
+    if (res.status >= 200 && res.status < 300) {
+      try {
+        return (res.data.trim() ? JSON.parse(res.data) : {}) as T
+      } catch (err) {
+        throw new Error(`Invalid JSON from GitHub API: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    let message = res.data.trim().slice(0, 220)
+    try {
+      const parsed = JSON.parse(res.data) as { message?: string }
+      if (typeof parsed.message === 'string' && parsed.message.trim()) message = parsed.message.slice(0, 220)
+    } catch { /* raw body */ }
+    const safe = redactSecret(message, opts.token)
+    const error = new Error(`GitHub API HTTP ${res.status}: ${safe || res.statusMessage || 'error'}`)
+    if (!isGitHubRateLimitResponse(res.status, res.headers, res.data)) throw error
+    const delayMs = parseGitHubRetryDelayMs(res.headers)
+    githubRateLimitCooldown.set(apiBase, Math.max(githubRateLimitCooldown.get(apiBase) ?? 0, Date.now() + delayMs))
+    lastError = error
+    if (attempt < maxAttempts - 1) continue
+  }
+  throw lastError ?? new Error('GitHub API request failed')
 }
 
 export async function testGitHubConnection(opts: GitHubClientOptions): Promise<GitHubConnectionResult> {
