@@ -1,0 +1,14 @@
+✔ poll concurrency defaults to 5 and clamps to 1-50 per source (0.634875ms)
+✔ poll concurrency settings are accepted by config/update and persist across restart (20.637542ms)
+✔ GitHub poll worker pool bounds concurrency, keeps single-flight, and isolates repo errors (612.95125ms)
+✔ GitLab poll worker pool bounds concurrency and defaults to 5 (264.90675ms)
+✔ GitHub/GitLab rate-limit responses honor Retry-After, share cooldown, and retry GET only (1003.986333ms)
+✔ built client bundle exposes the poll concurrency input and settings keys (0.677916ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1993.782333
