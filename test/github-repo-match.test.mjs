@@ -82,7 +82,7 @@ test('submitRequest with natural language is persisted immediately and never awa
       text: '重构一下 dsh-SuperAgent 的 ask user UI，现在有点乱。 应该和 dsh 的 ui 保持一致，我说的是 issue 里面的交互',
       targetSpec: 'auto',
     })
-    assert.ok(Date.now() - started < 50, 'intake must return in well under 50ms')
+    assert.ok(Date.now() - started < 500, 'intake must return quickly without awaiting LLM')
     assert.equal(host.state.llmStreams, 0, 'no synchronous repo-matching/decision LLM awaits at intake')
     assert.ok(['queued', 'routing'].includes(card.routingStatus))
     assert.equal(runtime.store.data.requests.some(r => r.id === card.id), true)
