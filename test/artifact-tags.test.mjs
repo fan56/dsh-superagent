@@ -92,6 +92,12 @@ test('pure artifact extraction: PR/MR/Release URLs, punctuation, dedupe and orde
   assert.equal(slashTag.length, 1)
   assert.equal(slashTag[0].tag, 'release/1.0')
 
+  const cjkAfterLink = extractArtifactRefsFromText('[v0.3.29](https://github.com/o/r/releases/tag/v0.3.29)，发布于 2027-01-02')
+  assert.equal(cjkAfterLink.length, 1)
+  assert.equal(cjkAfterLink[0].tag, 'v0.3.29')
+  assert.equal(cjkAfterLink[0].label, 'Release v0.3.29')
+  assert.equal(cjkAfterLink[0].url, 'https://github.com/o/r/releases/tag/v0.3.29')
+
   const merged = extractArtifactRefsFromTexts([
     'https://github.com/o/r/pull/2',
     'https://github.com/o/r/pull/1 https://github.com/o/r/pull/2',
@@ -276,23 +282,60 @@ function createProviderServer() {
 }
 
 function seedArtifactRuntime(runtime, stateDir, base) {
+  const host = new URL(base).host.toLowerCase()
   const reportPath = writeSessionReport(stateDir, 'T-101', [
     'Implemented artifact tags.',
-    `PR open: ${base}/fan56/dsh-superagent/pull/101`,
-    `PR merged: [PR #102](${base}/fan56/dsh-superagent/pull/102)`,
-    `PR draft: ${base}/fan56/dsh-superagent/pull/103/files`,
-    `PR closed: ${base}/fan56/dsh-superagent/pull/104。`,
-    `Release: ${base}/fan56/dsh-superagent/releases/tag/v0.1.2`,
-    `Duplicate: ${base}/fan56/dsh-superagent/pull/101`,
+    `Historical PR mentioned in report (must NOT become tag): ${base}/fan56/dsh-superagent/pull/999`,
+    `Old release mentioned in report (must NOT become tag): ${base}/fan56/dsh-superagent/releases/tag/v0.3.29`,
+    `Old release with CJK punct: [v0.3.29](${base}/fan56/dsh-superagent/releases/tag/v0.3.29)，发布于 2027-01-02`,
     `Issue link (ignored): ${base}/gl/repo/-/issues/9`,
   ].join('\n'))
   const now = Date.now()
+  runtime.store.upsertTicket({
+    id: 'T-101',
+    legacyTrackIds: ['TRK-T15'],
+    title: 'Artifact labels',
+    requirement: 'Show authoritative artifacts only',
+    repos: ['fan56/dsh-superagent', 'gl/repo'],
+    writeAccess: true,
+    origin: { requestId: 'req_101', provider: 'chat' },
+    threads: [
+      { ref: { provider: 'github', host, repo: 'fan56/dsh-superagent', number: 103, kind: 'pr' }, mode: 'incoming', addedAt: now },
+      { ref: { provider: 'github', host, repo: 'fan56/dsh-superagent', number: 104, kind: 'pr' }, mode: 'incoming', addedAt: now },
+      { ref: { provider: 'github', host, repo: 'fan56/dsh-superagent', number: 998, kind: 'pr' }, mode: 'context', addedAt: now },
+    ],
+    ownPrs: [
+      { provider: 'github', host, repo: 'fan56/dsh-superagent', number: 101, url: `${base}/fan56/dsh-superagent/pull/101`, branch: 'sa/t-101-open', state: 'open', draft: false, claimedAt: now },
+      { provider: 'github', host, repo: 'fan56/dsh-superagent', number: 102, url: `${base}/fan56/dsh-superagent/pull/102`, branch: 'sa/t-101-merged', state: 'merged', claimedAt: now },
+    ],
+    relatedRefs: [],
+    assignments: [{ id: 'asg_101', sessionId: 'sess_a', startedAt: now }],
+    mergeAuthorization: {
+      id: 'auth_101',
+      grantedBy: 'user',
+      grantedAt: now,
+      quote: 'merge and release',
+      scope: 'merge_and_release',
+      targetPrs: [{ repo: 'fan56/dsh-superagent', number: 102 }],
+      consumedPrs: [{ repo: 'fan56/dsh-superagent', number: 102 }],
+      releaseProgress: {
+        'fan56/dsh-superagent#102': { tag: 'v0.1.2', status: 'released', updatedAt: now },
+        'fan56/dsh-superagent#101': { tag: 'v0.1.3', status: 'pending', updatedAt: now },
+        'fan56/dsh-superagent#103': { tag: 'v0.1.4', status: 'blocked', reason: 'not ready', updatedAt: now },
+        'fan56/dsh-superagent#104': { tag: 'v0.1.5', status: 'failed', reason: 'err', updatedAt: now },
+      },
+    },
+    status: 'open',
+    createdAt: now,
+    updatedAt: now,
+  })
   runtime.store.upsertSession({
-    id: 'sess_a', ticketKey: 'T-101', workspaceId: 'ws_a', title: 'Artifact session A',
+    id: 'sess_a', ticketKey: 'T-101', ticketId: 'T-101', workspaceId: 'ws_a', title: 'Artifact session A',
     state: 'idle', orchestratorEnabled: false, turns: 1, inputTokens: 0, outputTokens: 0,
     pendingQuestionCount: 0, holdsSlot: false, createdAt: now, updatedAt: now,
     trackId: 'TRK-T15', reportFile: reportPath,
-    lastSummary: `Summary not showing issue ${base}/gl/repo/-/issues/9`,
+    lastSummary: `Summary mentioning ${base}/fan56/dsh-superagent/pull/997 and ${base}/fan56/dsh-superagent/releases/tag/v0.3.28 and issue ${base}/gl/repo/-/issues/9`,
+    artifactUrls: [`${base}/fan56/dsh-superagent/pull/996`],
     issue: { repo: 'gl/repo', iid: 9, title: 'GL issue', url: `${base}/gl/repo/-/issues/9`, provider: 'gitlab' },
   })
   runtime.store.upsertSession({
@@ -300,14 +343,14 @@ function seedArtifactRuntime(runtime, stateDir, base) {
     state: 'idle', orchestratorEnabled: false, turns: 1, inputTokens: 0, outputTokens: 0,
     pendingQuestionCount: 0, holdsSlot: false, createdAt: now, updatedAt: now,
     trackId: 'TRK-T15',
-    lastSummary: `MR ready: ${base}/gl/repo/-/merge_requests/77 and again ${base}/fan56/dsh-superagent/pull/101`,
+    lastSummary: `MR text only (ignored): ${base}/gl/repo/-/merge_requests/777`,
     deliverables: {
-      mrs: [{ iid: '!88', title: 'Legacy deliverable MR', status: 'Open', commits: 2, url: `${base}/gl/repo/-/merge_requests/88` }],
+      mrs: [{ iid: '!88', title: 'Explicit deliverable MR', status: 'Open', commits: 2, url: `${base}/gl/repo/-/merge_requests/88` }],
       commitCount: 2,
     },
   })
   runtime.store.upsertTrack({
-    id: 'TRK-T15', title: 'Artifact labels', requirement: 'Show tags', mode: 'single',
+    id: 'TRK-T15', ticketId: 'T-101', title: 'Artifact labels', requirement: 'Show tags', mode: 'single',
     trackDir: path.join(stateDir, 'tracks', 'TRK-T15'),
     trackFile: path.join(stateDir, 'tracks', 'TRK-T15', 'TRACK.md'),
     repos: [], sessionIds: ['sess_a', 'sess_b'], issues: [], state: 'active',
@@ -315,7 +358,7 @@ function seedArtifactRuntime(runtime, stateDir, base) {
   })
 }
 
-test('runtime snapshot exposes PR/MR/Release artifacts with TTL-cached live status enrichment and event capture', async () => {
+test('runtime snapshot exposes authoritative Ticket/PR/MR/Release artifacts only (no report/summary/event scraping)', async () => {
   const stateDir = mkdtempSync(path.join(tmpdir(), 'sa-artifacts-'))
   const mock = createProviderServer()
   await new Promise(resolve => mock.server.listen(0, '127.0.0.1', resolve))
@@ -341,20 +384,33 @@ test('runtime snapshot exposes PR/MR/Release artifacts with TTL-cached live stat
     seedArtifactRuntime(runtime, stateDir, base)
 
     const snap0 = runtime.snapshot()
+    const tk0 = snap0.tickets.find(t => t.id === 'T-101')
+    assert.ok(tk0.artifacts)
+    assert.deepEqual(
+      tk0.artifacts.map(a => a.label),
+      ['PR #101', 'PR #102', 'PR #103', 'PR #104', 'Release v0.1.2'],
+      'only ownPrs, non-context PR threads, and released releaseProgress appear',
+    )
+    assert.equal(tk0.artifacts.some(a => a.label.includes('998')), false, 'context PR thread must not appear')
+    assert.equal(tk0.artifacts.some(a => a.label.includes('v0.1.3') || a.label.includes('v0.1.4') || a.label.includes('v0.1.5')), false, 'pending/blocked/failed releases must not appear')
+
     const sa0 = snap0.sessions.find(s => s.id === 'sess_a')
     assert.ok(sa0.artifacts)
     assert.deepEqual(
       sa0.artifacts.map(a => a.label),
       ['PR #101', 'PR #102', 'PR #103', 'PR #104', 'Release v0.1.2'],
     )
-    assert.equal(sa0.artifacts[0].status, 'Unknown')
+    assert.equal(sa0.artifacts[0].status, 'Open')
+    assert.equal(sa0.artifacts[1].status, 'Merged')
+    assert.equal(sa0.artifacts[2].status, 'Unknown')
     assert.equal(sa0.artifacts[0].url, `${base}/fan56/dsh-superagent/pull/101`)
     assert.equal(sa0.artifacts[4].status, 'Released')
-    assert.equal(sa0.artifacts.some(a => a.label.includes('issue') || a.label.includes('#9')), false)
+    assert.equal(sa0.artifacts.some(a => a.label.includes('999') || a.label.includes('997') || a.label.includes('996') || a.label.includes('v0.3.29') || a.label.includes('v0.3.28') || a.label.includes('#9')), false)
+
     const trk0 = snap0.tracks.find(t => t.id === 'TRK-T15')
     assert.deepEqual(
       trk0.artifacts.map(a => a.label),
-      ['PR #101', 'PR #102', 'PR #103', 'PR #104', 'MR !77', 'MR !88', 'Release v0.1.2'],
+      ['PR #101', 'PR #102', 'PR #103', 'PR #104', 'MR !88', 'Release v0.1.2'],
     )
 
     await runtime.refreshArtifactsNow()
@@ -366,8 +422,6 @@ test('runtime snapshot exposes PR/MR/Release artifacts with TTL-cached live stat
     assert.equal(byLabel['PR #102'].status, 'Merged')
     assert.equal(byLabel['PR #103'].status, 'Draft')
     assert.equal(byLabel['PR #104'].status, 'Closed')
-    assert.equal(byLabel['MR !77'].status, 'Draft')
-    assert.equal(byLabel['MR !77'].title, 'Draft MR')
     assert.equal(byLabel['MR !88'].status, 'Open')
     assert.equal(byLabel['Release v0.1.2'].status, 'Released')
     const sa1 = snap1.sessions.find(s => s.id === 'sess_a')
@@ -391,12 +445,10 @@ test('runtime snapshot exposes PR/MR/Release artifacts with TTL-cached live stat
         },
       },
     })
-    assert.ok((runtime.store.getSession('sess_a').artifactUrls ?? []).includes(`${base}/fan56/dsh-superagent/pull/777`))
+    assert.equal((runtime.store.getSession('sess_a').artifactUrls ?? []).includes(`${base}/fan56/dsh-superagent/pull/777`), false, 'session/event must NOT scrape URLs into artifactUrls')
     const snap2 = runtime.snapshot()
-    const eventArtifact = snap2.sessions.find(s => s.id === 'sess_a').artifacts.find(a => a.label === 'PR #777')
-    assert.ok(eventArtifact)
-    assert.equal(eventArtifact.url, `${base}/fan56/dsh-superagent/pull/777`)
-    assert.ok(snap2.tracks.find(t => t.id === 'TRK-T15').artifacts.some(a => a.label === 'PR #777'))
+    assert.equal(snap2.sessions.find(s => s.id === 'sess_a').artifacts.some(a => a.label === 'PR #777'), false)
+    assert.equal(snap2.tracks.find(t => t.id === 'TRK-T15').artifacts.some(a => a.label === 'PR #777'), false)
   } finally {
     runtime.stop()
     await new Promise(resolve => mock.server.close(resolve))
@@ -424,17 +476,17 @@ test('runtime artifact tags stay clickable when provider APIs fail or are unconf
     // No token configured: no network call, tags still accurate & clickable.
     await runtime.refreshArtifactsNow()
     assert.equal(mock.requests.length, 0)
-    const unconfigured = runtime.snapshot().sessions.find(s => s.id === 'sess_a').artifacts.find(a => a.label === 'PR #101')
+    const unconfigured = runtime.snapshot().sessions.find(s => s.id === 'sess_a').artifacts.find(a => a.label === 'PR #103')
     assert.equal(unconfigured.status, 'Unknown')
-    assert.equal(unconfigured.url, `${base}/fan56/dsh-superagent/pull/101`)
+    assert.equal(unconfigured.url, `${base}/fan56/dsh-superagent/pull/103`)
 
-    // Token configured but provider rejects every request (401): unknown status, never throws, negative cache holds.
+    // Token configured but provider rejects every request: unknown status, never throws, negative cache holds.
     runtime.setGitHubToken('gh-test-token')
     mock.setFailAll(true)
     await runtime.refreshArtifactsNow()
-    const failed = runtime.snapshot().sessions.find(s => s.id === 'sess_a').artifacts.find(a => a.label === 'PR #101')
+    const failed = runtime.snapshot().sessions.find(s => s.id === 'sess_a').artifacts.find(a => a.label === 'PR #103')
     assert.equal(failed.status, 'Unknown')
-    assert.equal(failed.url, `${base}/fan56/dsh-superagent/pull/101`)
+    assert.equal(failed.url, `${base}/fan56/dsh-superagent/pull/103`)
     const requestsAfterFailure = mock.requests.length
     assert.ok(requestsAfterFailure > 0)
     await runtime.refreshArtifactsNow()
@@ -446,35 +498,40 @@ test('runtime artifact tags stay clickable when provider APIs fail or are unconf
   }
 })
 
-test('client artifactTagView maps statuses to tag tones and CSS wraps compactly', () => {
+test('client artifactTagView renders explicit status text with uniform neutral PR style and CSS wraps compactly', () => {
   const code = readFileSync(path.join(root, 'lib', 'client.js'), 'utf8')
   const view = new Function(`${extractFunctionSource(code, 'artifactTagView')}; return artifactTagView;`)()
 
   const open = view({ kind: 'pr', status: 'Open', label: 'PR #123', repo: 'o/r', number: 123 })
   assert.equal(open.label, 'PR #123')
-  assert.match(open.cls, /\bok\b/)
+  assert.equal(open.statusText, 'Open')
+  assert.equal(open.cls, 'sa-tag sa-artifact-tag mono')
   assert.equal(open.isDraft, false)
   assert.match(open.title, /Open/)
   assert.match(open.title, /o\/r/)
   assert.match(open.title, /点击在新窗口打开/)
 
   const merged = view({ kind: 'pr', status: 'Merged', label: 'PR #124' })
-  assert.match(merged.cls, /\bpurple\b/)
+  assert.equal(merged.statusText, 'Merged')
+  assert.equal(merged.cls, 'sa-tag sa-artifact-tag mono')
 
   const draft = view({ kind: 'mr', status: 'Draft', label: 'MR !45' })
-  assert.match(draft.cls, /\bwarn\b/)
+  assert.equal(draft.statusText, 'Draft')
+  assert.equal(draft.cls, 'sa-tag sa-artifact-tag mono')
   assert.equal(draft.isDraft, true)
 
   const closed = view({ kind: 'pr', status: 'Closed', label: 'PR #125' })
+  assert.equal(closed.statusText, 'Closed')
   assert.equal(closed.cls, 'sa-tag sa-artifact-tag mono')
-  assert.equal(/\b(ok|purple|warn|teal|accent)\b/.test(closed.cls), false)
 
   const release = view({ kind: 'release', status: 'Released', label: 'Release v0.1.2' })
+  assert.equal(release.statusText, '')
   assert.match(release.cls, /\bteal\b/)
   assert.equal(release.isDraft, false)
 
   const unknown = view({ kind: 'pr', status: 'Unknown', label: 'PR #126' })
-  assert.match(unknown.cls, /\baccent\b/)
+  assert.equal(unknown.statusText, '未知')
+  assert.equal(unknown.cls, 'sa-tag sa-artifact-tag mono')
 
   assert.ok(code.includes('.sa-artifact-tags'))
   const block = code.match(/\.sa-artifact-tags\s*\{[^}]*\}/)?.[0] ?? ''

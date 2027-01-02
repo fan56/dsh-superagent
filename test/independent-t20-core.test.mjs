@@ -182,7 +182,7 @@ test('de-label poller: track/issue labels never influence hint/linkage; superage
   }
 })
 
-test('URL anti-pollution: session event URLs are display-only, never ownPrs and no 127.0.0.1 in artifacts', async () => {
+test('URL anti-pollution: session event URLs never populate ownPrs, relatedRefs, artifactUrls, or snapshot artifacts', async () => {
   const host = createFakeHost()
   const { runtime, stateDir } = await bootRuntime(host, { settings: { githubHost: 'https://github.com', githubEnabled: true, gitlabEnabled: false, githubUsername: 'fan56' } })
   try {
@@ -201,8 +201,9 @@ test('URL anti-pollution: session event URLs are display-only, never ownPrs and 
     assert.equal(ticket.ownPrs.length, 0, 'no PR ownership from scraped URLs')
     assert.equal(ticket.relatedRefs.length, 0)
     const sess = runtime.store.getSession('sess_url')
-    assert.ok((sess.artifactUrls ?? []).includes('https://github.com/fan56/dsh-superagent/pull/10'))
-    assert.equal((sess.artifactUrls ?? []).some(u => u.includes('127.0.0.1')), false, 'loopback artifact must not be displayed')
+    assert.equal((sess.artifactUrls ?? []).length, 0, 'session/event must not scrape URLs into artifactUrls')
+    const snapSess = runtime.snapshot().sessions.find(s => s.id === 'sess_url')
+    assert.equal((snapSess?.artifacts ?? []).length, 0, 'scraped URLs must not appear in snapshot artifacts')
   } finally {
     runtime.stop(); rmSync(stateDir, { recursive: true, force: true })
   }

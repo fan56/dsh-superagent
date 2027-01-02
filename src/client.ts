@@ -482,12 +482,12 @@ void (function dshSuperAgentClient() {
 
     .sa-artifact-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%; }
     a.sa-artifact-tag {
-      text-decoration: none; cursor: pointer; border: 1px solid transparent; max-width: 100%;
+      text-decoration: none; cursor: pointer; border: 1px solid var(--sa-border); max-width: 100%;
       overflow: hidden; text-overflow: ellipsis; transition: box-shadow 0.12s ease, filter 0.12s ease;
     }
     a.sa-artifact-tag:hover { text-decoration: none; filter: brightness(0.96); box-shadow: 0 0 0 1px currentColor inset; }
     body[data-ds-dark-theme] .sa-root a.sa-artifact-tag:hover { filter: brightness(1.18); }
-    .sa-artifact-tag .sa-artifact-draft { font-size: 10px; opacity: 0.88; margin-left: 3px; font-family: inherit; }
+    .sa-artifact-tag .sa-artifact-status { font-size: 10.5px; opacity: 0.85; font-family: inherit; }
 
     .sa-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .sa-pill {
@@ -1931,7 +1931,7 @@ void (function dshSuperAgentClient() {
     return state
   }
 
-  function artifactTagView(a: any): { label: string; cls: string; isDraft: boolean; title: string; status: string } {
+  function artifactTagView(a: any): { label: string; statusText: string; cls: string; isDraft: boolean; title: string; status: string } {
     const kind = String(a?.kind ?? '')
     const status = String(a?.status ?? 'Unknown')
     let label = String(a?.label ?? '')
@@ -1940,21 +1940,21 @@ void (function dshSuperAgentClient() {
       else if (kind === 'mr') label = `MR !${Number(a?.number ?? 0)}`
       else label = `PR #${Number(a?.number ?? 0)}`
     }
-    let tone = ''
+    let statusText = ''
+    let cls = 'sa-tag sa-artifact-tag mono'
     if (kind === 'release') {
-      tone = 'teal'
+      cls = 'sa-tag sa-artifact-tag mono teal'
     } else if (status === 'Open') {
-      tone = 'ok'
+      statusText = 'Open'
     } else if (status === 'Merged') {
-      tone = 'purple'
+      statusText = 'Merged'
     } else if (status === 'Draft') {
-      tone = 'warn'
+      statusText = 'Draft'
     } else if (status === 'Closed') {
-      tone = ''
+      statusText = 'Closed'
     } else {
-      tone = 'accent'
+      statusText = '未知'
     }
-    const cls = ['sa-tag', 'sa-artifact-tag', 'mono', tone].filter(Boolean).join(' ')
     const isDraft = kind !== 'release' && status === 'Draft'
     const kindLabel = kind === 'release' ? 'Release' : (kind === 'mr' ? 'MR' : 'PR')
     const statusLabel = kind === 'release'
@@ -1962,14 +1962,94 @@ void (function dshSuperAgentClient() {
       : (status === 'Open' ? 'Open'
         : (status === 'Merged' ? 'Merged'
           : (status === 'Draft' ? 'Draft'
-            : (status === 'Closed' ? 'Closed' : '状态未知或查询中'))))
+            : (status === 'Closed' ? 'Closed' : '状态未知'))))
     const title = [
       `${kindLabel} · ${statusLabel}`,
       a?.repo ? String(a.repo) : '',
       a?.title ? String(a.title) : '',
       '点击在新窗口打开',
     ].filter(Boolean).join(' · ')
-    return { label, cls, isDraft, title, status }
+    return { label, statusText, cls, isDraft, title, status }
+  }
+
+  function collectTicketThreads(
+    ticket: any,
+    session: any,
+    settings: any,
+  ): Array<{ key: string; label: string; url: string; mode?: string; kind: 'issue' | 'pr' }> {
+    const out: Array<{ key: string; label: string; url: string; mode?: string; kind: 'issue' | 'pr' }> = []
+    const seen = new Set<string>()
+    const resolveOrigin = (provider: string, rawHost?: string): { origin: string; host: string } | undefined => {
+      const candidate = String(rawHost ?? '').trim()
+      if (candidate) {
+        try {
+          const u = new URL(candidate)
+          if (u.protocol === 'http:' || u.protocol === 'https:') {
+            return { origin: u.origin, host: u.host.toLowerCase() }
+          }
+        } catch { /* bare host or empty */ }
+      }
+      const cfg = provider === 'gitlab'
+        ? String(settings?.gitlabHost ?? '').trim()
+        : (String(settings?.githubHost ?? '').trim() || 'https://github.com')
+      if (cfg) {
+        const withScheme = /^https?:\/\//i.test(cfg) ? cfg : `https://${cfg}`
+        try {
+          const u = new URL(withScheme)
+          return { origin: u.origin, host: u.host.toLowerCase() }
+        } catch { /* ignore */ }
+      }
+      if (candidate) {
+        const clean = candidate.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase()
+        if (clean) return { origin: `https://${clean}`, host: clean }
+      }
+      return undefined
+    }
+    const push = (raw: any, mode?: string) => {
+      if (!raw || !raw.repo || !raw.number) return
+      const num = Number(raw.number)
+      if (!Number.isFinite(num) || num <= 0) return
+      const repo = String(raw.repo).trim()
+      const kind: 'issue' | 'pr' = raw.kind === 'pr' ? 'pr' : 'issue'
+      const provider = raw.provider === 'gitlab' ? 'gitlab' : 'github'
+      const loc = resolveOrigin(provider, raw.url || raw.host)
+      const hostKey = loc?.host ?? String(raw.host ?? '').toLowerCase()
+      const key = `${provider}:${hostKey}:${repo.toLowerCase()}:${kind}:${num}`
+      if (seen.has(key)) return
+      let url = String(raw.url ?? '').trim()
+      if (!url && loc) {
+        url = provider === 'gitlab'
+          ? `${loc.origin}/${repo}/-/${kind === 'pr' ? 'merge_requests' : 'issues'}/${num}`
+          : `${loc.origin}/${repo}/${kind === 'pr' ? 'pull' : 'issues'}/${num}`
+      }
+      if (!url) return
+      seen.add(key)
+      const baseLabel = kind === 'pr'
+        ? (provider === 'gitlab' ? `MR ${repo}!${num}` : `PR ${repo}#${num}`)
+        : `Issue ${repo}#${num}`
+      const label = mode === 'incoming' ? `${baseLabel} · incoming` : baseLabel
+      out.push({ key, label, url, ...(mode ? { mode } : {}), kind })
+    }
+    for (const th of Array.isArray(ticket?.threads) ? ticket.threads : []) {
+      if (th?.mode === 'context') continue
+      push(th?.ref, th?.mode)
+    }
+    if (ticket?.origin?.thread) push(ticket.origin.thread, 'origin')
+    if (ticket?.remoteIssue) push(ticket.remoteIssue, 'own')
+    if (session?.issue && session.issue.repo && session.issue.iid) {
+      const iss = session.issue
+      const inferredProvider = iss.provider === 'github'
+        ? 'github'
+        : (iss.provider === 'gitlab' ? 'gitlab' : (String(iss.url ?? '').includes('github') ? 'github' : 'gitlab'))
+      push({
+        provider: inferredProvider,
+        repo: iss.repo,
+        number: iss.iid,
+        kind: iss.kind === 'pr' ? 'pr' : 'issue',
+        url: iss.url,
+      }, 'own')
+    }
+    return out
   }
 
   function avoidTopLabelAngle(rad: number): number {
@@ -3641,7 +3721,7 @@ void (function dshSuperAgentClient() {
                 'data-artifact-key': a.key || `${keyPrefix}-${idx}`,
                 'data-artifact-kind': a.kind || '',
                 onClick: (e: any) => e.stopPropagation(),
-              }, h('span', null, v.label), v.isDraft ? h('span', { className: 'sa-artifact-draft' }, 'Draft') : null)
+              }, h('span', null, v.label), v.statusText ? h('span', { className: 'sa-artifact-status' }, ` · ${v.statusText}`) : null)
             }),
           )
         }
@@ -6074,6 +6154,7 @@ void (function dshSuperAgentClient() {
               )
             })(),
             ownPrs.length ? h('div', { className: 'sa-row-desc' }, `自有 PR：${ownPrs.map((pr: any) => `${pr.repo}#${pr.number}[${pr.state ?? 'open'}/${pr.ciState ?? 'unknown'}]`).join(' · ')}`) : null,
+            t.artifacts?.length ? renderArtifactTags(t.artifacts, 'ticket-detail-' + t.id) : null,
             t.lastReport ? h('div', { className: 'sa-row-desc', 'data-testid': 'ticket-detail-report' }, `最近报告 [${t.lastReport.state}] ${t.lastReport.summary}${t.lastReport.evidence ? ` · 证据：${t.lastReport.evidence}` : ''}`) : null,
             t.mergeAuthorization ? h('div', { className: 'sa-row-desc' }, `合并授权：${t.mergeAuthorization.scope ?? 'merge'} · 授权人 ${t.mergeAuthorization.grantedBy ?? 'user'} · 目标 ${ticketPrRefs(t.mergeAuthorization.targetPrs) || '无（未覆盖任何 PR）'} · 已消费 ${ticketPrRefs(t.mergeAuthorization.consumedPrs) || '无'}`) : h('div', { className: 'sa-row-desc' }, '合并授权：未授权（默认停在等待审阅，等待用户决定）'),
             h('div', { className: 'sa-row-title-line' }, h('strong', { style: { fontSize: 12 } }, `入站输入（${inputs.length}）`)),
@@ -6835,6 +6916,22 @@ void (function dshSuperAgentClient() {
                       rep?.summaryModel ? h('span', { className: 'sa-tag mono' }, rep.summaryModel) : null,
                     ),
                     renderArtifactTags(track.artifacts, 'track-detail-' + track.id),
+                    (() => {
+                      const trTicket = tickets.find((tk: any) => tk.id === track.ticketId || (Array.isArray(tk.legacyTrackIds) && tk.legacyTrackIds.includes(track.id)))
+                      const trThreads = collectTicketThreads(trTicket, null, settings)
+                      if (trThreads.length === 0) return null
+                      return h('div', { className: 'sa-artifact-tags', 'data-testid': 'track-threads-strip', style: { marginTop: 4 } },
+                        h('span', { className: 'sa-row-key' }, '关联 Thread:'),
+                        ...trThreads.map((th) => h('a', {
+                          key: th.key,
+                          href: th.url,
+                          target: '_blank',
+                          rel: 'noopener noreferrer',
+                          className: 'sa-tag mono sa-artifact-tag',
+                          title: th.label,
+                        }, th.label)),
+                      )
+                    })(),
                     h('h2', { style: { margin: '4px 0 0', fontSize: 17 } }, track.title),
                   ),
                   h('div', { className: 'sa-row-actions' },
@@ -7020,6 +7117,15 @@ void (function dshSuperAgentClient() {
               const activeAcc = sRep?.acceptance ?? s.acceptance
               const activeMd = sRep?.markdown || s.lastSummary || ''
               const isSoloBusy = !isChildTask && (s.state === 'running' || s.state === 'starting' || s.state === 'queued' || s.state === 'pending')
+              const ticket = tickets.find((x: any) => x.id === (s.ticketId || s.ticketKey))
+              const ticketThreadLinks = collectTicketThreads(ticket, s, settings)
+              const ticketSessionIds = Array.from(new Set([
+                s.id,
+                ...sessions
+                  .filter((x: any) => ticket && (x.ticketId === ticket.id || x.ticketKey === ticket.id))
+                  .map((x: any) => x.id),
+                ...(Array.isArray(ticket?.assignments) ? ticket.assignments.map((a: any) => a?.sessionId).filter(Boolean) : []),
+              ])) as string[]
               return h('div', { className: 'sa-section', style: { gap: 16 } },
                 h('div', { className: 'sa-level-bar' },
                   h('button', {
@@ -7102,14 +7208,41 @@ void (function dshSuperAgentClient() {
                   h('div', null,
                     h('span', { className: 'sa-kv-k' }, 'Ticket / Session'),
                     h('span', { className: 'sa-kv-v sa-mono', style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-                      `#${s.ticketKey}`,
-                      h('button', {
-                        type: 'button',
-                        className: 'sa-tag mono',
-                        style: { cursor: 'pointer', border: '1px solid var(--sa-border)' },
-                        title: '点击复制 Session ID',
-                        onClick: () => void copyText(s.id, '已复制 Session ID'),
-                      }, s.id),
+                      `#${ticket?.id || s.ticketKey}`,
+                      ...ticketSessionIds.map((sid: string) => {
+                        const sObj = sessions.find((x: any) => x.id === sid)
+                        const asg = Array.isArray(ticket?.assignments) ? ticket.assignments.find((a: any) => a?.sessionId === sid) : null
+                        const isChild = sObj?.ticketRole === 'worker' || asg?.role === 'worker'
+                        const rolePrefix = ticketSessionIds.length > 1 ? `${isChild ? '子' : '主'} · ` : ''
+                        return h('button', {
+                          key: sid,
+                          type: 'button',
+                          className: 'sa-tag mono',
+                          style: { cursor: 'pointer', border: `1px solid ${sid === s.id ? 'var(--sa-accent)' : 'var(--sa-border)'}` },
+                          title: sid === s.id ? '点击复制 Session ID' : '点击切换到该会话详情',
+                          onClick: () => {
+                            if (sid === s.id) void copyText(sid, '已复制 Session ID')
+                            else setSelectedSessionId(sid)
+                          },
+                        }, `${rolePrefix}${sid}`)
+                      }),
+                    ),
+                  ),
+                  h('div', { 'data-testid': 'session-threads-kv' },
+                    h('span', { className: 'sa-kv-k' }, '关联 Thread'),
+                    h('span', { className: 'sa-kv-v' },
+                      ticketThreadLinks.length === 0
+                        ? '无（聊天发起）'
+                        : h('span', { className: 'sa-artifact-tags' },
+                          ...ticketThreadLinks.map((th) => h('a', {
+                            key: th.key,
+                            href: th.url,
+                            target: '_blank',
+                            rel: 'noopener noreferrer',
+                            className: 'sa-tag mono sa-artifact-tag',
+                            title: th.label,
+                          }, th.label)),
+                        ),
                     ),
                   ),
                   h('div', null,

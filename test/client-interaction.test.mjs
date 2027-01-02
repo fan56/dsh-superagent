@@ -499,34 +499,83 @@ test('artifact tags: task and issue cards render no tag when there are no PR/MR/
   }
 })
 
-test('artifact tags: multi-tag issue and session cards show status tones, open in new tab and stop card bubbling; overview review card shows tags', async () => {
+test('artifact tags: multi-tag issue and session cards show explicit PR number + status, open in new tab and stop card bubbling; overview review card shows tags', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-artifacts-'))
   let ui
   try {
     const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir, defaultWorktreeIsolation: false })
     const now = Date.now()
+    runtime.store.upsertTicket({
+      id: 'T-M1',
+      legacyTrackIds: ['TRK-M1'],
+      title: 'Multi artifact issue',
+      requirement: 'Show authoritative tags',
+      repos: ['fan56/dsh-superagent'],
+      writeAccess: true,
+      origin: { requestId: 'req_m1', provider: 'chat' },
+      threads: [],
+      ownPrs: [
+        { provider: 'github', host: 'github.com', repo: 'fan56/dsh-superagent', number: 101, url: 'https://github.com/fan56/dsh-superagent/pull/101', branch: 'sa/t-m1-a', state: 'merged', claimedAt: now },
+        { provider: 'github', host: 'github.com', repo: 'fan56/dsh-superagent', number: 102, url: 'https://github.com/fan56/dsh-superagent/pull/102', branch: 'sa/t-m1-b', state: 'open', draft: false, claimedAt: now },
+      ],
+      relatedRefs: [],
+      assignments: [{ id: 'asg_m1', sessionId: 'sess_m1', startedAt: now }],
+      mergeAuthorization: {
+        id: 'auth_m1',
+        grantedBy: 'user',
+        grantedAt: now,
+        quote: 'merge and release',
+        scope: 'merge_and_release',
+        targetPrs: [{ repo: 'fan56/dsh-superagent', number: 101 }],
+        consumedPrs: [{ repo: 'fan56/dsh-superagent', number: 101 }],
+        releaseProgress: {
+          'fan56/dsh-superagent#101': { tag: 'v0.1.2', status: 'released', updatedAt: now },
+        },
+      },
+      status: 'open',
+      createdAt: now,
+      updatedAt: now,
+    })
+    runtime.store.upsertTicket({
+      id: 'T-R1',
+      title: 'Single review worker',
+      requirement: 'Review PR',
+      repos: ['fan56/dsh-superagent'],
+      writeAccess: true,
+      origin: { requestId: 'req_r1', provider: 'chat' },
+      threads: [],
+      ownPrs: [
+        { provider: 'github', host: 'github.com', repo: 'fan56/dsh-superagent', number: 303, url: 'https://github.com/fan56/dsh-superagent/pull/303', branch: 'sa/t-r1', state: 'open', draft: false, claimedAt: now },
+      ],
+      relatedRefs: [],
+      assignments: [{ id: 'asg_r1', sessionId: 'sess_r', startedAt: now }],
+      status: 'open',
+      createdAt: now,
+      updatedAt: now,
+    })
     seedStore(runtime, dir, {
       sessions: [
         session({
-          id: 'sess_m1', ticketKey: 'T-M1', title: 'Multi artifact worker', state: 'running', trackId: 'TRK-M1',
+          id: 'sess_m1', ticketKey: 'T-M1', ticketId: 'T-M1', title: 'Multi artifact worker', state: 'running', trackId: 'TRK-M1',
           updatedAt: now,
-          lastSummary: 'Done: https://github.com/fan56/dsh-superagent/pull/101 https://github.com/fan56/dsh-superagent/pull/101 '
-            + 'plus https://github.com/fan56/dsh-superagent/pull/102 and release https://github.com/fan56/dsh-superagent/releases/tag/v0.1.2',
+          lastSummary: 'Text mentioning https://github.com/fan56/dsh-superagent/pull/999 must be ignored',
         }),
         session({
           id: 'sess_m2', ticketKey: 'T-M2', title: 'Multi artifact worker 2', state: 'idle', awaitingReview: true,
           trackId: 'TRK-M1', updatedAt: now,
-          lastSummary: 'MR: https://gitlab.example.com/group/sub/proj/-/merge_requests/7',
+          deliverables: {
+            mrs: [{ iid: '!7', title: 'Draft MR', status: 'Draft', commits: 1, url: 'https://gitlab.example.com/group/sub/proj/-/merge_requests/7' }],
+            commitCount: 1,
+          },
         }),
         session({
-          id: 'sess_r', ticketKey: 'T-R1', title: 'Single review worker', state: 'idle', awaitingReview: true,
+          id: 'sess_r', ticketKey: 'T-R1', ticketId: 'T-R1', title: 'Single review worker', state: 'idle', awaitingReview: true,
           updatedAt: now,
-          lastSummary: 'Review PR https://github.com/fan56/dsh-superagent/pull/303',
         }),
       ],
       tracks: [
         track({
-          id: 'TRK-M1', title: 'Multi artifact issue', trackDir: path.join(dir, 'tracks', 'TRK-M1'),
+          id: 'TRK-M1', ticketId: 'T-M1', title: 'Multi artifact issue', trackDir: path.join(dir, 'tracks', 'TRK-M1'),
           sessionIds: ['sess_m1', 'sess_m2'], primarySessionId: 'sess_m1',
         }),
       ],
@@ -551,7 +600,7 @@ test('artifact tags: multi-tag issue and session cards show status tones, open i
     ui = mountClient(runtime)
     await ui.settle()
 
-    // Overview "需要我处理" review card shows the artifact tag and stops card bubbling on click.
+    // Overview "需要我处理" review card shows the artifact tag with explicit status text and stops card bubbling on click.
     const needs = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'needs-list')[0]
     assert.ok(needs)
     const reviewCard = findAll(needs, n => n.props && typeof n.props.onClick === 'function' && textOf(n).includes('Single review worker'))
@@ -559,14 +608,14 @@ test('artifact tags: multi-tag issue and session cards show status tones, open i
     assert.ok(reviewCard)
     const reviewTag = findAll(reviewCard, n => n.type === 'a' && n.props && n.props['data-artifact-key'])[0]
     assert.ok(reviewTag)
-    assert.ok(textOf(reviewTag).includes('PR #303'))
+    assert.equal(textOf(reviewTag), 'PR #303 · Open')
     const reviewClick = clickBubbling(reviewTag)
     assert.equal(reviewClick.stopped, true)
     await ui.settle()
     assert.equal(ui.tree.props['data-tab'], 'overview')
     assert.ok(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'needs-list').length > 0)
 
-    // Execution tab: Issue card aggregates artifacts across its linked sessions without duplicates.
+    // Execution tab: Issue card aggregates artifacts across its linked ticket/sessions without duplicates.
     const execTab = findAll(ui.tree, n => n.props && n.props['data-tab'] === 'execution' && typeof n.props.onClick === 'function')[0]
     assert.ok(execTab)
     await click(execTab)
@@ -582,7 +631,12 @@ test('artifact tags: multi-tag issue and session cards show status tones, open i
       'mr:gitlab.example.com/group/sub/proj!7',
       'release:github.com/fan56/dsh-superagent:v0.1.2',
     ])
-    assert.deepEqual(tags.map(t => textOf(t).replace('Draft', '')), ['PR #101', 'PR #102', 'MR !7', 'Release v0.1.2'])
+    assert.deepEqual(tags.map(t => textOf(t)), [
+      'PR #101 · Merged',
+      'PR #102 · Open',
+      'MR !7 · Draft',
+      'Release v0.1.2',
+    ])
     for (const tag of tags) {
       assert.equal(tag.props.target, '_blank')
       assert.match(tag.props.rel, /noopener/)
@@ -595,10 +649,10 @@ test('artifact tags: multi-tag issue and session cards show status tones, open i
       'https://gitlab.example.com/group/sub/proj/-/merge_requests/7',
       'https://github.com/fan56/dsh-superagent/releases/tag/v0.1.2',
     ])
-    assert.match(tags[0].className, /\bpurple\b/)
-    assert.match(tags[1].className, /\bok\b/)
-    assert.match(tags[2].className, /\bwarn\b/)
-    assert.ok(textOf(tags[2]).includes('Draft'))
+    // PR/MR tags use neutral class without rainbow status colors; Release uses teal.
+    assert.equal(tags[0].className, 'sa-tag sa-artifact-tag mono')
+    assert.equal(tags[1].className, 'sa-tag sa-artifact-tag mono')
+    assert.equal(tags[2].className, 'sa-tag sa-artifact-tag mono')
     assert.match(tags[3].className, /\bteal\b/)
     assert.match(tags[0].props.title, /Merged/)
     assert.match(tags[0].props.title, /Merged PR/)
@@ -629,6 +683,102 @@ test('artifact tags: multi-tag issue and session cards show status tones, open i
     assert.match(block, /flex-wrap:\s*wrap/)
     assert.match(block, /min-width:\s*0/)
     assert.match(block, /max-width:\s*100%/)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('inquiry ticket session detail renders zero scraped PR/Release tags and shows authoritative 关联 Thread info', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-inquiry-threads-'))
+  let ui
+  try {
+    const runtime = new SuperAgentRuntime(makeFakeCtx(), { stateDir: dir, defaultWorktreeIsolation: false })
+    const now = Date.now()
+    runtime.store.upsertTicket({
+      id: 'T-32',
+      title: '调查已合入 main 的 PR 数量及是否适合发布新版本',
+      requirement: '调查一下',
+      kindHint: 'inquiry',
+      repos: ['fan56/dsh-superagent'],
+      writeAccess: false,
+      origin: { requestId: 'req_32', provider: 'chat' },
+      threads: [],
+      ownPrs: [],
+      relatedRefs: [],
+      assignments: [{ id: 'asg_32', sessionId: 'sess_32', startedAt: now }],
+      status: 'open',
+      createdAt: now,
+      updatedAt: now,
+    })
+    runtime.store.upsertTicket({
+      id: 'T-33',
+      title: 'Remote thread ticket',
+      requirement: 'Check issue',
+      kindHint: 'inquiry',
+      repos: ['fan56/dsh-superagent'],
+      writeAccess: false,
+      origin: {
+        requestId: 'req_33',
+        provider: 'github',
+        thread: { provider: 'github', host: 'github.com', repo: 'fan56/dsh-superagent', number: 42, kind: 'issue' },
+      },
+      threads: [
+        { ref: { provider: 'github', host: 'github.com', repo: 'fan56/dsh-superagent', number: 42, kind: 'issue' }, mode: 'incoming', addedAt: now },
+        { ref: { provider: 'github', host: 'github.com', repo: 'fan56/dsh-superagent', number: 99, kind: 'pr' }, mode: 'context', addedAt: now },
+      ],
+      ownPrs: [],
+      relatedRefs: [],
+      assignments: [{ id: 'asg_33', sessionId: 'sess_33', startedAt: now }],
+      status: 'open',
+      createdAt: now,
+      updatedAt: now,
+    })
+    seedStore(runtime, dir, {
+      sessions: [
+        session({
+          id: 'sess_32', ticketKey: 'T-32', ticketId: 'T-32', title: '调查 PR 数量', state: 'idle', awaitingReview: true,
+          updatedAt: now,
+          lastSummary: '历史 PR https://github.com/fan56/dsh-superagent/pull/20 以及旧版 [v0.3.29](https://github.com/fan56/dsh-superagent/releases/tag/v0.3.29)，发布于今天',
+          artifactUrls: ['https://github.com/fan56/dsh-superagent/pull/1', 'https://github.com/fan56/dsh-superagent/releases/tag/v0.3.29'],
+        }),
+        session({
+          id: 'sess_33', ticketKey: 'T-33', ticketId: 'T-33', title: 'Remote thread worker', state: 'idle', awaitingReview: true,
+          updatedAt: now,
+        }),
+      ],
+    })
+
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    // Click T-32 review card in Overview to open its detail view
+    const needs = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'needs-list')[0]
+    assert.ok(needs)
+    const t32Card = findAll(needs, n => n.props && typeof n.props.onClick === 'function' && String(n.className || '').includes('sa-task-card') && textOf(n).includes('调查 PR 数量'))[0]
+    assert.ok(t32Card)
+    await click(t32Card)
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-artifact-key']).length, 0, 'T-32 must render zero PR/Release artifact tags')
+    const threadsKv = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'session-threads-kv')[0]
+    assert.ok(threadsKv)
+    assert.ok(textOf(threadsKv).includes('无（聊天发起）'))
+
+    // Go back to execution list and open T-33
+    const backBtn = findAll(ui.tree, n => n.type === 'button' && textOf(n).includes('← 执行列表'))[0]
+    assert.ok(backBtn)
+    await click(backBtn)
+    await ui.settle()
+    const t33Card = findAll(ui.tree, n => n.props && n.props['data-session-card'] === 'sess_33')[0]
+    assert.ok(t33Card)
+    await click(t33Card)
+    await ui.settle()
+    const threadsKv33 = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'session-threads-kv')[0]
+    assert.ok(threadsKv33)
+    const threadLinks = findAll(threadsKv33, n => n.type === 'a')
+    assert.equal(threadLinks.length, 1, 'context PR #99 must be excluded; origin/incoming Issue #42 deduped to 1 link')
+    assert.match(textOf(threadLinks[0]), /Issue fan56\/dsh-superagent#42/)
+    assert.equal(threadLinks[0].props.href, 'https://github.com/fan56/dsh-superagent/issues/42')
   } finally {
     ui?.unmount()
     rmSync(dir, { recursive: true, force: true })

@@ -402,7 +402,7 @@ export interface MergeAuthorization {
   /** Head sha per target captured at grant time (key: lowercase `repo#number`); merge refuses on drift. */
   authorizedHeadShas?: Record<string, string>
   /** Release progress per merged target (key: lowercase `repo#number`); enables idempotent compensation. */
-  releaseProgress?: Record<string, { tag?: string; status: 'pending' | 'released' | 'blocked' | 'failed'; reason?: string; updatedAt: number }>
+  releaseProgress?: Record<string, { tag?: string; status: 'pending' | 'released' | 'blocked' | 'failed'; url?: string; reason?: string; updatedAt: number }>
 }
 
 export interface TicketInputRecord {
@@ -975,7 +975,7 @@ export interface SuperAgentStateData {
   evals: EvalRecord[]
   completions: CompletionNotice[]
   runtime: RuntimeMeta
-  tickets: Array<TicketRecord & { stage?: TicketStage; activeSessionId?: string; activeSessionState?: SessionState; leadSessionId?: string; activeSessionCount?: number; queuedSessionCount?: number }>
+  tickets: Array<TicketRecord & { stage?: TicketStage; activeSessionId?: string; activeSessionState?: SessionState; leadSessionId?: string; activeSessionCount?: number; queuedSessionCount?: number; artifacts?: TaskArtifact[] }>
   outbox: OutboundMessage[]
   remoteQueue: RemoteQueueState
   schemaVersion?: number
@@ -1057,7 +1057,7 @@ export interface DashboardSnapshot {
   orchestratorCombos?: OrchestratorComboOption[]
   orchestratorAvailable?: boolean
   llmCatalog?: LlmCatalogProvider[]
-  tickets: Array<TicketRecord & { stage?: TicketStage; activeSessionId?: string; activeSessionState?: SessionState; leadSessionId?: string; activeSessionCount?: number; queuedSessionCount?: number }>
+  tickets: Array<TicketRecord & { stage?: TicketStage; activeSessionId?: string; activeSessionState?: SessionState; leadSessionId?: string; activeSessionCount?: number; queuedSessionCount?: number; artifacts?: TaskArtifact[] }>
   outbox: OutboundMessage[]
   remoteQueue: RemoteQueueState
   pendingRouting: UserRequestCard[]
