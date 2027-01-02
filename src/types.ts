@@ -396,6 +396,8 @@ export interface MergeAuthorization {
   grantedAt: number
   quote: string
   scope: 'merge' | 'merge_and_release'
+  /** true when the user authorized release only: never merge an open PR, only release merged targets. */
+  releaseOnly?: boolean
   /** Targets snapshotted at grant time. Absent/empty means the grant covers nothing (never unbounded). */
   targetPrs?: Array<{ repo: string; number: number }>
   consumedPrs?: Array<{ repo: string; number: number }>

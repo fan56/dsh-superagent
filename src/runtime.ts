@@ -41,8 +41,10 @@ import {
   cloneGitLabRepo,
   detectGlab,
   fetchGitLabMergeRequestPipelineState,
+  fetchGitLabMergeRequestSnapshot,
   fetchIssueRelatedMrs,
   fetchMergeRequest,
+  gitlabApiRequest,
   hostKeyOfHost,
   installGlab,
   isLocalCandidateForProvider,
@@ -113,7 +115,7 @@ import { checkWorkerCommandWithAccess } from './command-guard.ts'
 import { authorizationCovers, consumeMergeAuthorization, evaluateMerge, grantMergeAuthorization, mergeTargetKey, nextPatchVersion, parseMergeAuthorizationIntent } from './merge-release.ts'
 import { RemoteTicketQueue } from './remote-queue.ts'
 import { RouterPump } from './router-pump.ts'
-import { TicketRemoteSync, fetchPullCiState, fetchPullSnapshotForOpportunity, mergeProviderPull, observeOpenPulls, releaseProviderTag, ticketMayWritePublicly, ticketRemoteIssueTarget } from './remote-sync.ts'
+import { TicketRemoteSync, fetchPullCiState, fetchPullSnapshotForOpportunity, fetchRemotePackageJsonVersion, mergeProviderPull, observeOpenPulls, releaseProviderTag, remoteTagExists, ticketMayWritePublicly, ticketRemoteIssueTarget } from './remote-sync.ts'
 import type { SourceClientOptions } from './remote-sync.ts'
 import {
   deriveTicketStage,
@@ -8061,6 +8063,7 @@ export class SuperAgentRuntime {
         grantedBy: opts.by ?? 'user',
         quote: text,
         scope: mergeIntent.scope,
+        ...(mergeIntent.releaseOnly ? { releaseOnly: true } : {}),
         ...(mergeIntent.explicitTargets ? { targetPrs: mergeIntent.explicitTargets } : {}),
         now,
       })
@@ -9010,8 +9013,7 @@ export class SuperAgentRuntime {
     const isConsumed = (pr: import('./types.ts').TicketPrRecord) => Boolean(auth.consumedPrs?.some(c => mergeTargetKey(c) === mergeTargetKey(pr)))
     const hasPendingRelease = (pr: import('./types.ts').TicketPrRecord) => {
       if (auth.scope !== 'merge_and_release' || !isConsumed(pr)) return false
-      const progress = auth.releaseProgress?.[mergeTargetKey(pr)]
-      return Boolean(progress && progress.status !== 'released')
+      return auth.releaseProgress?.[mergeTargetKey(pr)]?.status !== 'released'
     }
     const onlyMatches = (pr: import('./types.ts').TicketPrRecord) => !opts.onlyPrs
       || opts.onlyPrs.some(o => o.number === pr.number && String(o.repo).toLowerCase() === pr.repo.toLowerCase())
@@ -9027,24 +9029,28 @@ export class SuperAgentRuntime {
       github: () => this.isGitHubConfigured() ? this.getGitHubClientOptions() : undefined,
       gitlab: () => this.isGitLabConfigured() ? this.getGitLabClientOptions() : undefined,
     }
+    const attemptRelease = async (pr: import('./types.ts').TicketPrRecord, compensate = false): Promise<void> => {
+      try {
+        const rel = await this.releaseMergedPull(ticket, auth, pr, clients)
+        if (rel.ok) {
+          if (rel.tag) released.push(rel.tag)
+          const message = rel.milestone ?? (compensate ? `🚀 已发布 ${rel.tag ?? ''}（幂等补偿）。` : undefined)
+          if (message) this.ticketSync.queueMilestone(ticket.id, message)
+        } else if (rel.reason) {
+          blocked.push(rel.reason)
+        }
+      } catch (err) {
+        blocked.push(`PR #${pr.number}: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      this.store.upsertTicket(ticket)
+      this.store.save()
+    }
     for (const pr of candidates) {
       if (isConsumed(pr)) {
         if (hasPendingRelease(pr)) {
           // The PR was already merged by this authorization but the release did not finish;
           // compensate idempotently without merging again.
-          try {
-            const rel = await this.releaseMergedPull(ticket, auth, pr, clients)
-            if (rel.ok) {
-              if (rel.tag) released.push(rel.tag)
-              this.ticketSync.queueMilestone(ticket.id, rel.milestone ?? `🚀 已发布 ${rel.tag ?? ''}（幂等补偿）。`)
-            } else if (rel.reason) {
-              blocked.push(rel.reason)
-            }
-          } catch (err) {
-            blocked.push(`PR #${pr.number}: ${err instanceof Error ? err.message : String(err)}`)
-          }
-          this.store.upsertTicket(ticket)
-          this.store.save()
+          await attemptRelease(pr, true)
         }
         continue
       }
@@ -9093,11 +9099,24 @@ export class SuperAgentRuntime {
         }
         // Never inherit the stale CI cache: the live lookup result (or explicit failure) wins.
         pr.ciState = ciState
+        // A pure-release authorization never merges an open PR.
+        if (auth.releaseOnly === true && pr.state !== 'merged') {
+          blocked.push(`PR #${pr.number}: releaseOnly 授权只对已合并 PR 发版，拒绝合并 open PR`)
+          continue
+        }
         // A PR merged outside the controlled path is reflected, not merged again.
         if (pr.state === 'merged') {
+          const key = mergeTargetKey(pr)
           consumeMergeAuthorization(ticket, pr, Date.now())
           this.store.upsertTicket(ticket)
           this.store.save()
+          if (auth.scope === 'merge_and_release' && opts.releaseOverride !== false) {
+            await attemptRelease(pr)
+          } else if (auth.scope === 'merge_and_release' && opts.releaseOverride === false) {
+            auth.releaseProgress = auth.releaseProgress ?? {}
+            auth.releaseProgress[key] = { status: 'pending', updatedAt: Date.now() }
+            this.store.save()
+          }
           continue
         }
         const decision = evaluateMerge({
@@ -9123,19 +9142,7 @@ export class SuperAgentRuntime {
         this.store.upsertTicket(ticket)
         this.store.save()
         if (decision.release && opts.releaseOverride !== false) {
-          try {
-            const rel = await this.releaseMergedPull(ticket, auth, pr, clients)
-            if (rel.ok) {
-              if (rel.tag) released.push(rel.tag)
-              if (rel.milestone) this.ticketSync.queueMilestone(ticket.id, rel.milestone)
-            } else if (rel.reason) {
-              blocked.push(rel.reason)
-            }
-          } catch (err) {
-            blocked.push(`PR #${pr.number}: ${err instanceof Error ? err.message : String(err)}`)
-          }
-          this.store.upsertTicket(ticket)
-          this.store.save()
+          await attemptRelease(pr)
         } else if (decision.release && opts.releaseOverride === false) {
           // Release explicitly suppressed for this call: leave a pending marker so a later
           // processMergeAuthorization (no suppression) can compensate without merging again.
@@ -9165,12 +9172,32 @@ export class SuperAgentRuntime {
     return { ok: blocked.length === 0, merged, released, blocked, ...(blocked.length ? { error: blocked.join('; ') } : {}) }
   }
 
+  /** Picks an unused `v<version>` tag for the repo, starting from `v<remoteVersion>` (patch-bumps on collision). */
+  private async pickReleaseTag(
+    clients: SourceClientOptions,
+    provider: 'github' | 'gitlab',
+    repo: string,
+    remoteVersion: string,
+  ): Promise<string> {
+    const version = String(remoteVersion ?? '').trim()
+    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+      throw new Error(`invalid remote package.json version "${version}" on ${repo}`)
+    }
+    let tag = `v${version}`
+    for (let i = 0; i < 50; i++) {
+      if (!(await remoteTagExists(clients, provider, repo, tag))) return tag
+      tag = `v${nextPatchVersion(tag)}`
+    }
+    throw new Error(`unable to find an unused tag for ${repo} (starting at v${version})`)
+  }
+
   /**
-   * Executes the authorized patch release for one already-merged PR.
+   * Executes the authorized release for one merged PR.
    * - Controlled stateDir path (tests/scratch): patch-bump package.json inside stateDir,
    *   then create the tag/release idempotently (existing tag => skipped).
-   * - Real workspace: fail-closed blocked. Never rewrites the user's package.json and never
-   *   tags a HEAD that lacks the controlled version bump / bump PR / workflow.
+   * - Real workspace: reads package.json at the merged commit via provider API and creates
+   *   the tag + release at that commit (triggering the target repo's release workflow). Never
+   *   rewrites the user's local package.json.
    * Progress is persisted per target so retries compensate without bumping twice.
    */
   private async releaseMergedPull(
@@ -9200,46 +9227,103 @@ export class SuperAgentRuntime {
     const stateRoot = path.resolve(this.settings.stateDir)
     const resolvedPkg = pkgPath ? path.resolve(pkgPath) : undefined
     const controlled = Boolean(resolvedPkg && (resolvedPkg === stateRoot || resolvedPkg.startsWith(`${stateRoot}${path.sep}`)))
-    if (!controlled) {
-      const reason = `PR #${pr.number}: release blocked — 真实仓库发布需要对包含正确版本 bump 的受控提交（bump 分支/PR、测试与发布 workflow）执行，当前未满足；已拒绝直接打 v<next> tag/Release 以避免错版（未修改真实工作区 package.json）`
-      mark('blocked', undefined, reason)
-      this.store.upsertTicket(ticket)
-      this.store.save()
-      return { ok: false, reason }
-    }
     let tag = prev?.tag
-    if (!tag) {
-      let current = '0.3.25'
+    let targetCommitish: string | undefined
+    let body = `Release ${tag ?? ''}`
+    if (controlled) {
+      if (!tag) {
+        let current = '0.3.25'
+        try {
+          const pkg = JSON.parse(readFileSync(pkgPath!, 'utf8')) as { version?: string }
+          if (pkg.version) current = pkg.version
+        } catch { /* default seed */ }
+        const nextVersion = nextPatchVersion(current)
+        tag = `v${nextVersion}`
+        mark('pending', tag)
+        this.store.upsertTicket(ticket)
+        this.store.save()
+        try {
+          const pkg = JSON.parse(readFileSync(pkgPath!, 'utf8')) as Record<string, unknown>
+          pkg.version = nextVersion
+          writeFileSync(pkgPath!, `${JSON.stringify(pkg, null, 2)}\n`)
+        } catch { /* non-fatal for the stateDir scratch package.json */ }
+      }
+      body = `Release ${tag}`
+    } else {
       try {
-        const pkg = JSON.parse(readFileSync(pkgPath!, 'utf8')) as { version?: string }
-        if (pkg.version) current = pkg.version
-      } catch { /* default seed */ }
-      const nextVersion = nextPatchVersion(current)
-      tag = `v${nextVersion}`
-      mark('pending', tag)
-      this.store.upsertTicket(ticket)
-      this.store.save()
-      try {
-        const pkg = JSON.parse(readFileSync(pkgPath!, 'utf8')) as Record<string, unknown>
-        pkg.version = nextVersion
-        writeFileSync(pkgPath!, `${JSON.stringify(pkg, null, 2)}\n`)
-      } catch { /* non-fatal for the stateDir scratch package.json */ }
+        if (pr.provider === 'github') {
+          const ghOpts = clients.github()
+          if (!ghOpts) throw new Error('GitHub is not configured')
+          const live = await fetchGitHubPull(ghOpts, pr.repo, pr.number)
+          if (live.status !== 'Merged') {
+            const reason = `PR #${pr.number}: release blocked — real-repository release only targets merged PRs (status=${live.status})`
+            mark('blocked', prev?.tag, reason)
+            this.store.upsertTicket(ticket)
+            this.store.save()
+            return { ok: false, reason }
+          }
+          targetCommitish = live.mergeCommitSha
+          const versionRef = live.mergeCommitSha ?? live.baseRef ?? 'main'
+          if (!tag) {
+            const remoteVersion = await fetchRemotePackageJsonVersion(clients, 'github', pr.repo, versionRef)
+            tag = await this.pickReleaseTag(clients, 'github', pr.repo, remoteVersion)
+            mark('pending', tag)
+            this.store.upsertTicket(ticket)
+            this.store.save()
+          }
+        } else {
+          const glOpts = clients.gitlab()
+          if (!glOpts) throw new Error('GitLab is not configured')
+          const live = await fetchGitLabMergeRequestSnapshot(glOpts, pr.repo, pr.number)
+          if (live.state !== 'merged') {
+            const reason = `MR !${pr.number}: release blocked — real-repository release only targets merged merge requests (state=${live.state})`
+            mark('blocked', prev?.tag, reason)
+            this.store.upsertTicket(ticket)
+            this.store.save()
+            return { ok: false, reason }
+          }
+          targetCommitish = live.mergeCommitSha
+          let defaultBranch = 'main'
+          try {
+            const project = await gitlabApiRequest<{ default_branch?: string }>(glOpts, 'GET', `projects/${encodeURIComponent(pr.repo)}`)
+            if (project?.default_branch) defaultBranch = project.default_branch
+          } catch { /* fall back to main */ }
+          const versionRef = live.mergeCommitSha ?? defaultBranch
+          if (!tag) {
+            const remoteVersion = await fetchRemotePackageJsonVersion(clients, 'gitlab', pr.repo, versionRef)
+            tag = await this.pickReleaseTag(clients, 'gitlab', pr.repo, remoteVersion)
+            mark('pending', tag)
+            this.store.upsertTicket(ticket)
+            this.store.save()
+          }
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err)
+        mark('failed', tag, detail)
+        this.store.upsertTicket(ticket)
+        this.store.save()
+        return { ok: false, ...(tag ? { tag } : {}), reason: `PR #${pr.number}: release ${tag ?? ''} 失败：${detail}` }
+      }
+      body = `${tag}\n\nPR #${pr.number}${pr.title ? `: ${pr.title}` : ''}\n`
     }
     try {
-      const rel = await releaseProviderTag(clients, pr.provider, pr.repo, tag, `Release ${tag}`)
-      mark('released', tag)
+      const rel = await releaseProviderTag(clients, pr.provider, pr.repo, tag!, body, targetCommitish)
+      mark('released', rel.tag)
       this.store.upsertTicket(ticket)
       this.store.save()
       if (rel.skipped) {
-        return { ok: true, tag, milestone: `ℹ️ 标签/发布 ${tag} 已存在，跳过重复发布（幂等）。` }
+        return { ok: true, tag: rel.tag, milestone: `ℹ️ 标签/发布 ${rel.tag} 已存在，跳过重复发布（幂等）。` }
       }
-      return { ok: true, tag, milestone: `🚀 已发布 ${tag}。版本号仅在 SuperAgent 状态目录写入；真实仓库的 bump 分支/发布 workflow 留待人工确认，本流程通过 provider release API 幂等执行。` }
+      if (controlled) {
+        return { ok: true, tag: rel.tag, milestone: `🚀 已发布 ${rel.tag}。版本号仅在 SuperAgent 状态目录写入；真实仓库的 bump 分支/发布 workflow 留待人工确认，本流程通过 provider release API 幂等执行。` }
+      }
+      return { ok: true, tag: rel.tag, milestone: `🚀 已创建发布 ${rel.tag}（已触发目标仓 release workflow，npm 上架以其 CI 为准）。` }
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err)
       mark('failed', tag, detail)
       this.store.upsertTicket(ticket)
       this.store.save()
-      return { ok: false, tag, reason: `PR #${pr.number}: release ${tag} 失败：${detail}` }
+      return { ok: false, ...(tag ? { tag } : {}), reason: `PR #${pr.number}: release ${tag ?? ''} 失败：${detail}` }
     }
   }
 
@@ -9402,7 +9486,10 @@ export class SuperAgentRuntime {
           if (args.release === true && auth.scope !== 'merge_and_release') {
             return { ok: false, error: 'release is not authorized: the persisted user authorization scope is merge only; a release needs a new explicit user authorization' }
           }
-          if (!authorizationCovers(own, auth)) {
+          const releaseOnConsumedTarget = args.release === true
+            && auth.scope === 'merge_and_release'
+            && (auth.targetPrs ?? []).some(t => t.repo.toLowerCase() === own.repo.toLowerCase() && t.number === own.number)
+          if (!authorizationCovers(own, auth) && !releaseOnConsumedTarget) {
             return { ok: false, error: `PR ${own.repo}#${own.number} is not covered by the current merge authorization (not a target, or already consumed)` }
           }
           const result = await this.processMergeAuthorization(t.id, {

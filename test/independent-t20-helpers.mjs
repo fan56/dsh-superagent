@@ -102,6 +102,8 @@ export function createMockGitHub(initial = {}) {
     comments: { ...(initial.commentsByNumber ?? {}) },
     checks: { ...(initial.checks ?? {}) },
     tags: new Set(initial.tags ?? []),
+    packageVersion: initial.packageVersion ?? '1.2.3',
+    packageVersions: { ...(initial.packageVersions ?? {}) },
     nextCommentId: 9000,
     nextIssueNumber: initial.nextIssueNumber ?? 500,
     requests: [],
@@ -186,12 +188,16 @@ export function createMockGitHub(initial = {}) {
         const num = Number(m[2])
         const pull = state.pulls[num]
         if (!pull) return json({ message: 'Not Found' }, 404)
+        const mergeCommitSha = pull.mergeCommitSha ?? pull.merge_commit_sha
+          ?? ((pull.merged || pull.merged_at || pull.state === 'merged') ? `merge_sha_${num}` : null)
         return json({
           number: num,
           title: pull.title ?? `PR #${num}`,
           state: pull.state ?? 'open',
           draft: Boolean(pull.draft),
           merged_at: pull.merged_at ?? null,
+          merge_commit_sha: mergeCommitSha,
+          base: { ref: pull.baseRef ?? pull.base_ref ?? 'main' },
           mergeable: pull.mergeable !== false,
           html_url: pull.html_url ?? `http://mock/${m[1]}/pull/${num}`,
           head: {
@@ -218,8 +224,21 @@ export function createMockGitHub(initial = {}) {
         const num = Number(m[2])
         state.merges.push({ repo: m[1], number: num, body })
         const pull = state.pulls[num]
-        if (pull) { pull.state = 'closed'; pull.merged_at = new Date().toISOString(); pull.merged = true }
+        if (pull) {
+          pull.state = 'closed'
+          pull.merged_at = new Date().toISOString()
+          pull.merged = true
+          pull.merge_commit_sha = pull.merge_commit_sha ?? `merge_sha_${num}`
+        }
         return json({ merged: true, message: 'merged' })
+      }
+      m = /^\/api\/v3\/repos\/([^/]+\/[^/]+)\/contents\/package\.json$/.exec(p)
+      if (m && req.method === 'GET') {
+        const version = state.packageVersions[m[1]] ?? state.packageVersion
+        return json({
+          encoding: 'base64',
+          content: Buffer.from(JSON.stringify({ name: 'mock-pkg', version })).toString('base64'),
+        })
       }
       m = /^\/api\/v3\/repos\/([^/]+\/[^/]+)\/commits\/([^/]+)\/check-runs$/.exec(p)
       if (m && req.method === 'GET') {
@@ -235,7 +254,7 @@ export function createMockGitHub(initial = {}) {
       }
       m = /^\/api\/v3\/repos\/([^/]+\/[^/]+)\/releases$/.exec(p)
       if (m && req.method === 'POST') {
-        state.releases.push({ repo: m[1], tag: body.tag_name, body: body.body })
+        state.releases.push({ repo: m[1], tag: body.tag_name, body: body.body, targetCommitish: body.target_commitish })
         state.tags.add(body.tag_name)
         return json({ id: 8000 + state.releases.length, html_url: `http://mock/${m[1]}/releases/${body.tag_name}` }, 201)
       }
@@ -260,6 +279,9 @@ export function createMockGitLab(initial = {}) {
     issues: [...(initial.issues ?? [])],
     notes: { ...(initial.notes ?? {}) },
     mrs: { ...(initial.mrs ?? {}) },
+    tags: new Set(initial.tags ?? []),
+    releases: [],
+    packageVersion: initial.packageVersion ?? '0.2.0',
     requests: [],
     postedNotes: [],
     updatedNotes: [],
@@ -280,7 +302,32 @@ export function createMockGitLab(initial = {}) {
         res.end(JSON.stringify(obj))
       }
       if (p === '/api/v4/user' && req.method === 'GET') return json({ username: 'fan56', name: 'Owner' })
-      let m = /^\/api\/v4\/projects\/([^/]+)\/issues$/.exec(p)
+      let m = /^\/api\/v4\/projects\/([^/]+)$/.exec(p)
+      if (m && req.method === 'GET') {
+        const repo = decodeURIComponent(m[1])
+        return json({ id: 1, default_branch: 'main', path_with_namespace: repo })
+      }
+      m = /^\/api\/v4\/projects\/([^/]+)\/repository\/files\/package\.json$/.exec(p)
+      if (m && req.method === 'GET') {
+        return json({
+          encoding: 'base64',
+          content: Buffer.from(JSON.stringify({ name: 'gl-pkg', version: state.packageVersion })).toString('base64'),
+        })
+      }
+      m = /^\/api\/v4\/projects\/([^/]+)\/repository\/tags\/(.+)$/.exec(p)
+      if (m && req.method === 'GET') {
+        const tag = decodeURIComponent(m[2])
+        if (state.tags.has(tag)) return json({ name: tag })
+        return json({ message: '404 Not found' }, 404)
+      }
+      m = /^\/api\/v4\/projects\/([^/]+)\/releases$/.exec(p)
+      if (m && req.method === 'POST') {
+        const repo = decodeURIComponent(m[1])
+        state.releases.push({ repo, tag: body.tag_name, ref: body.ref })
+        state.tags.add(body.tag_name)
+        return json({ tag_name: body.tag_name, _links: { self: `http://mock/release/${body.tag_name}` } }, 201)
+      }
+      m = /^\/api\/v4\/projects\/([^/]+)\/issues$/.exec(p)
       if (m) {
         if (req.method === 'GET') return json(state.issues)
         if (req.method === 'POST') {
@@ -318,7 +365,9 @@ export function createMockGitLab(initial = {}) {
       if (m && req.method === 'GET') {
         const iid = Number(m[2]); const mr = state.mrs[iid]
         if (!mr) return json({ message: '404 Not found' }, 404)
-        return json({ iid, ...mr })
+        const payload = { iid, state: 'opened', sha: `mr_sha_${iid}`, ...mr }
+        if (payload.state === 'merged') payload.merge_commit_sha = payload.merge_commit_sha ?? `gl_merge_sha_${iid}`
+        return json(payload)
       }
       if (/\/merge_requests\/\d+\/pipelines$/.test(p) && req.method === 'GET') return json([])
       return json({ message: `unhandled ${req.method} ${p}` }, 404)

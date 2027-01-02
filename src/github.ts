@@ -568,6 +568,8 @@ export interface GitHubPullSummary {
   headBranch?: string
   headSha?: string
   headRepo?: string
+  mergeCommitSha?: string
+  baseRef?: string
   body?: string
   labels?: string[]
   author?: string
@@ -591,6 +593,8 @@ export async function fetchGitHubPull(
     draft?: boolean
     mergeable?: boolean | null
     body?: string | null
+    merge_commit_sha?: string | null
+    base?: { ref?: string }
     head?: { ref?: string; sha?: string; repo?: { full_name?: string } | null }
     labels?: Array<string | { name?: string }>
     user?: { login?: string; type?: string }
@@ -610,6 +614,8 @@ export async function fetchGitHubPull(
   const author = typeof raw?.user?.login === 'string' && raw.user.login.trim() ? raw.user.login.trim() : undefined
   const headRepo = typeof raw?.head?.repo?.full_name === 'string' ? raw.head.repo.full_name : undefined
   const headSha = typeof raw?.head?.sha === 'string' ? raw.head.sha : undefined
+  const mergeCommitSha = typeof raw?.merge_commit_sha === 'string' && raw.merge_commit_sha.trim() ? raw.merge_commit_sha.trim() : undefined
+  const baseRef = typeof raw?.base?.ref === 'string' && raw.base.ref.trim() ? raw.base.ref.trim() : undefined
   return {
     number: Number(raw?.number ?? number),
     title: raw?.title ?? '',
@@ -618,6 +624,8 @@ export async function fetchGitHubPull(
     ...(headBranch ? { headBranch } : {}),
     ...(headSha ? { headSha } : {}),
     ...(headRepo ? { headRepo } : {}),
+    ...(mergeCommitSha ? { mergeCommitSha } : {}),
+    ...(baseRef ? { baseRef } : {}),
     ...(body !== undefined ? { body } : {}),
     ...(labels ? { labels } : {}),
     ...(author ? { author } : {}),
@@ -1051,12 +1059,13 @@ export async function githubRefExists(opts: GitHubClientOptions, repo: string, r
 export async function createGitHubRelease(
   opts: GitHubClientOptions,
   repo: string,
-  params: { tag: string; name?: string; body?: string },
+  params: { tag: string; name?: string; body?: string; targetCommitish?: string },
 ): Promise<{ id?: number; url?: string }> {
   const raw = await githubApiRequest<{ id?: number; html_url?: string }>(opts, 'POST', `/repos/${repo}/releases`, {
     tag_name: params.tag,
     name: params.name ?? params.tag,
     body: params.body ?? '',
+    ...(params.targetCommitish ? { target_commitish: params.targetCommitish } : {}),
   })
   return { ...(raw?.id ? { id: raw.id } : {}), ...(raw?.html_url ? { url: raw.html_url } : {}) }
 }
