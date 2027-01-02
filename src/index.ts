@@ -77,6 +77,15 @@ export { admitPromptImages, buildPromptContent } from './images.ts'
 export { TelemetryCollector, redactText } from './telemetry.ts'
 export { DecisionClient, extractConfidenceAndMargin, resolveDecisionCallConfig, normalizeOpenAiAnswers } from './decision.ts'
 export { QuestionQueue } from './question-queue.ts'
+export {
+  SubagentTracker,
+  MAX_SUBAGENTS_PER_SESSION,
+  SUBAGENT_DONE_TTL_MS,
+  mapSubagentStopReason,
+  extractSubagentSummary,
+  sortSubagentSnapshots,
+} from './subagents.ts'
+export type { SubagentStartPayload, SubagentEndPayload, SubagentCatalogMeta, SubagentTimingHint } from './subagents.ts'
 export { extractExplicitTicketKey, extractEntities, extractTouchedPath, extractRemoteIssuePrRefs, rankSessionCandidates } from './matcher.ts'
 export { isGitRepo, createTicketWorktree, inspectWorktree, cleanupWorktree, ensureWorktreeExists, gcWorktrees, gcOrphanWorktrees } from './worktree.ts'
 export type { WorktreeGcResult } from './worktree.ts'
