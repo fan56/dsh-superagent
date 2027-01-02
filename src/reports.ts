@@ -3,10 +3,11 @@
  * safe artifact reading, and talk-like-human Track summary synthesis.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { expandHome } from './config.ts'
 import type {
   IssueQaTurn,
   LocalTrackRecord,
@@ -437,6 +438,273 @@ export function readProofArtifactFile(
     content += `\n\n_(文件共 ${Math.round(rawBuf.length / 1024)} KB，已截取前 120 KB)_`
   }
   return { kind, name, content }
+}
+
+export type ReportArtifactKind = 'image' | 'html' | 'markdown' | 'text' | 'binary'
+
+export interface ReportArtifactPayload {
+  kind: ReportArtifactKind
+  name: string
+  resolvedPath: string
+  sizeBytes: number
+  mimeType?: string
+  dataUrl?: string
+  content?: string
+  truncated?: boolean
+}
+
+const REPORT_IMAGE_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+  '.avif': 'image/avif',
+}
+
+const REPORT_TEXT_EXTS = new Set([
+  '.txt', '.log', '.out', '.err', '.json', '.jsonl', '.ndjson',
+  '.yaml', '.yml', '.toml', '.ini', '.conf', '.cfg', '.env',
+  '.csv', '.tsv', '.xml', '.css', '.scss', '.less',
+  '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx',
+  '.py', '.rb', '.go', '.rs', '.java', '.kt', '.swift', '.c', '.h', '.cpp', '.hpp', '.cs', '.php',
+  '.sh', '.bash', '.zsh', '.fish', '.ps1', '.sql', '.graphql', '.gql',
+  '.diff', '.patch', '.lock', '.sum', '.mod',
+])
+
+const REPORT_EXTENSIONLESS_TEXT_NAMES = new Set([
+  'makefile', 'dockerfile', 'license', 'readme', 'changelog', 'contributing',
+  'procfile', 'gemfile', 'rakefile', 'justfile', 'vagrantfile', 'notice', 'authors',
+])
+
+const MAX_REPORT_IMAGE_BYTES = 10 * 1024 * 1024
+const MAX_REPORT_HTML_BYTES = 5 * 1024 * 1024
+const MAX_REPORT_TEXT_BYTES = 512 * 1024
+const MAX_UNKNOWN_TEXT_SNIFF_BYTES = 256 * 1024
+
+function isContainedIn(target: string, root: string): boolean {
+  return target === root || target.startsWith(root + path.sep)
+}
+
+function stripUrlQueryAndHash(raw: string): string {
+  const hashIdx = raw.indexOf('#')
+  const noHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw
+  const queryIdx = noHash.indexOf('?')
+  return queryIdx >= 0 ? noHash.slice(0, queryIdx) : noHash
+}
+
+function safeDecodeUriComponent(raw: string): string | undefined {
+  if (!raw.includes('%')) return undefined
+  try {
+    const decoded = decodeURIComponent(raw)
+    return decoded !== raw ? decoded : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function canonicalizeRoots(roots: string[]): { lexical: string[]; real: string[] } {
+  const lexicalSet = new Set<string>()
+  const realSet = new Set<string>()
+  for (const raw of roots) {
+    if (!raw || !raw.trim()) continue
+    const lex = path.resolve(raw)
+    lexicalSet.add(lex)
+    try {
+      if (existsSync(lex)) realSet.add(realpathSync(lex))
+      else realSet.add(lex)
+    } catch {
+      realSet.add(lex)
+    }
+  }
+  return { lexical: [...lexicalSet], real: [...realSet] }
+}
+
+export function resolveReportArtifactPath(
+  allowedRoots: string[],
+  targetPath: string,
+  baseDirs: string[] = [],
+): string {
+  const raw = String(targetPath ?? '').trim()
+  if (!raw) throw new Error('Artifact path is empty')
+  if (raw.includes('\0')) throw new Error('Artifact path contains null byte')
+
+  let cleaned = stripUrlQueryAndHash(raw)
+  if (!cleaned) throw new Error('Artifact path is empty')
+
+  if (/^file:\/\//i.test(cleaned)) {
+    try {
+      // Preserve fileURLToPath handling of percent-encoding and localhost URLs
+      const fileUrl = new URL(cleaned)
+      fileUrl.search = ''
+      fileUrl.hash = ''
+      cleaned = fileURLToPath(fileUrl)
+    } catch (err) {
+      throw new Error(`Invalid file URL: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  cleaned = expandHome(cleaned)
+  if (cleaned.includes('\0')) throw new Error('Artifact path contains null byte')
+
+  const { lexical: lexRoots, real: realRoots } = canonicalizeRoots(allowedRoots)
+  const decodedCleaned = safeDecodeUriComponent(cleaned)
+  const variants = decodedCleaned ? [cleaned, decodedCleaned] : [cleaned]
+
+  const isWithinAllowedLexOrReal = (p: string): boolean => (
+    lexRoots.some(r => isContainedIn(p, r)) || realRoots.some(r => isContainedIn(p, r))
+  )
+
+  let chosen: string
+  if (path.isAbsolute(cleaned) || (decodedCleaned && path.isAbsolute(decodedCleaned))) {
+    const absCandidates = variants.map(v => path.resolve(v))
+    chosen = absCandidates.find(c => existsSync(c)) ?? absCandidates[0]
+  } else {
+    const relBases = baseDirs.filter(b => Boolean(b && b.trim())).map(b => path.resolve(b))
+    let matched: string | undefined
+    for (const base of relBases) {
+      for (const v of variants) {
+        const cand = path.resolve(base, v)
+        if (existsSync(cand) && isWithinAllowedLexOrReal(cand)) {
+          matched = cand
+          break
+        }
+      }
+      if (matched) break
+    }
+    chosen = matched ?? (relBases[0] ? path.resolve(relBases[0], cleaned) : path.resolve(cleaned))
+  }
+
+  // Check containment (lexical or canonical root) before checking existence to avoid
+  // leaking file existence outside allowed roots while supporting symlinked roots (e.g. macOS /var -> /private/var).
+  if (!isWithinAllowedLexOrReal(chosen)) {
+    throw new Error('Access denied: file is outside allowed workspace directories')
+  }
+
+  if (!existsSync(chosen)) {
+    throw new Error(`Artifact not found: ${path.basename(chosen)}`)
+  }
+
+  const realTarget = realpathSync(chosen)
+  if (!realRoots.some(r => isContainedIn(realTarget, r))) {
+    throw new Error('Access denied: file is outside allowed workspace directories')
+  }
+
+  const st = statSync(realTarget)
+  if (!st.isFile()) {
+    throw new Error('Artifact path is not a regular file')
+  }
+  return realTarget
+}
+
+export function readReportArtifactFile(
+  allowedRoots: string[],
+  targetPath: string,
+  baseDirs: string[] = [],
+): ReportArtifactPayload {
+  const resolvedPath = resolveReportArtifactPath(allowedRoots, targetPath, baseDirs)
+  const st = statSync(resolvedPath)
+  const name = path.basename(resolvedPath)
+  const ext = path.extname(name).toLowerCase()
+
+  if (ext in REPORT_IMAGE_MIME) {
+    if (st.size > MAX_REPORT_IMAGE_BYTES) {
+      throw new Error(`Image too large (${Math.round(st.size / 1024)} KB, limit 10 MB)`)
+    }
+    const buf = readFileSync(resolvedPath)
+    const mimeType = REPORT_IMAGE_MIME[ext]
+    return {
+      kind: 'image',
+      name,
+      resolvedPath,
+      sizeBytes: st.size,
+      mimeType,
+      dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+    }
+  }
+
+  if (ext === '.html' || ext === '.htm') {
+    if (st.size > MAX_REPORT_HTML_BYTES) {
+      throw new Error(`HTML file too large (${Math.round(st.size / 1024)} KB, limit 5 MB)`)
+    }
+    const content = readFileSync(resolvedPath, 'utf8')
+    return {
+      kind: 'html',
+      name,
+      resolvedPath,
+      sizeBytes: st.size,
+      mimeType: 'text/html; charset=utf-8',
+      content,
+    }
+  }
+
+  if (ext === '.md' || ext === '.markdown' || ext === '.mdx') {
+    const rawBuf = readFileSync(resolvedPath)
+    const truncated = rawBuf.length > MAX_REPORT_TEXT_BYTES
+    const slice = truncated ? rawBuf.subarray(0, MAX_REPORT_TEXT_BYTES) : rawBuf
+    let content = redactMarkdownSecrets(slice.toString('utf8'), MAX_REPORT_TEXT_BYTES)
+    if (truncated) {
+      content += `\n\n_(文件共 ${Math.round(rawBuf.length / 1024)} KB，已截取前 512 KB)_`
+    }
+    return {
+      kind: 'markdown',
+      name,
+      resolvedPath,
+      sizeBytes: st.size,
+      mimeType: 'text/markdown; charset=utf-8',
+      content,
+      ...(truncated ? { truncated: true } : {}),
+    }
+  }
+
+  const lowerName = name.toLowerCase()
+  const isKnownText = REPORT_TEXT_EXTS.has(ext)
+    || (!ext && REPORT_EXTENSIONLESS_TEXT_NAMES.has(lowerName))
+
+  if (isKnownText) {
+    const rawBuf = readFileSync(resolvedPath)
+    const truncated = rawBuf.length > MAX_REPORT_TEXT_BYTES
+    const slice = truncated ? rawBuf.subarray(0, MAX_REPORT_TEXT_BYTES) : rawBuf
+    let content = redactMarkdownSecrets(slice.toString('utf8'), MAX_REPORT_TEXT_BYTES)
+    if (truncated) {
+      content += `\n\n_(文件共 ${Math.round(rawBuf.length / 1024)} KB，已截取前 512 KB)_`
+    }
+    return {
+      kind: 'text',
+      name,
+      resolvedPath,
+      sizeBytes: st.size,
+      mimeType: 'text/plain; charset=utf-8',
+      content,
+      ...(truncated ? { truncated: true } : {}),
+    }
+  }
+
+  if (st.size <= MAX_UNKNOWN_TEXT_SNIFF_BYTES) {
+    const rawBuf = readFileSync(resolvedPath)
+    if (!rawBuf.includes(0)) {
+      const content = redactMarkdownSecrets(rawBuf.toString('utf8'), MAX_REPORT_TEXT_BYTES)
+      return {
+        kind: 'text',
+        name,
+        resolvedPath,
+        sizeBytes: st.size,
+        mimeType: 'text/plain; charset=utf-8',
+        content,
+      }
+    }
+  }
+
+  return {
+    kind: 'binary',
+    name,
+    resolvedPath,
+    sizeBytes: st.size,
+    mimeType: 'application/octet-stream',
+  }
 }
 
 export interface TrackSubReportInput {

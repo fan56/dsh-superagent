@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SuperAgentRuntime, dispatchRpc } from '../lib/index.js'
@@ -512,5 +512,99 @@ test('panel rpc covers retry, ticket, session, worktree, runtime, remote-queue e
   } finally {
     runtime.stop()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('panel rpc artifact/read and artifact/open-external serve allowed files and enforce containment', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-rpc-art-'))
+  const wsDir = path.join(dir, 'workspace')
+  const outsideDir = mkdtempSync(path.join(tmpdir(), 'sa-rpc-outside-'))
+  mkdirSync(path.join(wsDir, 'design'), { recursive: true })
+  mkdirSync(path.join(wsDir, '.proof', 't-33'), { recursive: true })
+
+  const pngPath = path.join(wsDir, '.proof', 't-33', '01.png')
+  writeFileSync(pngPath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+  const htmlPath = path.join(wsDir, 'design', 'proto.html')
+  writeFileSync(htmlPath, '<h1>Prototype</h1><script>const token = "keepme123456";</script>', 'utf8')
+  const mdPath = path.join(wsDir, '.proof', 't-33', 'report.md')
+  writeFileSync(mdPath, '# Proof\n\n![img](./01.png)\n', 'utf8')
+  const outsideFile = path.join(outsideDir, 'outside.txt')
+  writeFileSync(outsideFile, 'secret', 'utf8')
+
+  const host = createMockRuntimeHost()
+  const runtime = new SuperAgentRuntime(host.ctx, { stateDir: path.join(dir, 'state') })
+  const opened = []
+  runtime.openExternalHandler = async (p) => { opened.push(p) }
+  try {
+    runtime.store.upsertWorkspace({
+      id: 'ws_art', name: 'art', cwd: wsDir, description: '', tags: [],
+      defaultOrchestrator: true, maxConcurrency: 2, createdAt: 1, updatedAt: 1,
+    })
+    runtime.store.upsertSession(makeTestSession({
+      id: 'sess_art', ticketKey: 'T-33', workspaceId: 'ws_art', state: 'idle',
+    }))
+
+    const imgRes = await dispatchRpc(runtime, 'artifact/read', { sessionId: 'sess_art', filePath: pngPath })
+    assert.equal(imgRes.kind, 'image')
+    assert.ok(imgRes.dataUrl.startsWith('data:image/png;base64,'))
+
+    const htmlRes = await dispatchRpc(runtime, 'artifact/read', { sessionId: 'sess_art', filePath: htmlPath })
+    assert.equal(htmlRes.kind, 'html')
+    assert.ok(htmlRes.content.includes('keepme123456'))
+
+    const relRes = await dispatchRpc(runtime, 'artifact/read', {
+      sessionId: 'sess_art',
+      filePath: './01.png',
+      baseDir: path.join(wsDir, '.proof', 't-33'),
+    })
+    assert.equal(relRes.kind, 'image')
+    assert.equal(relRes.resolvedPath, realpathSync(pngPath))
+
+    // Client-supplied baseDir outside allowed roots must NOT bypass containment
+    await assert.rejects(
+      () => dispatchRpc(runtime, 'artifact/read', {
+        sessionId: 'sess_art',
+        filePath: './outside.txt',
+        baseDir: outsideDir,
+      }),
+      /(Access denied|Artifact not found)/,
+    )
+    await assert.rejects(
+      () => dispatchRpc(runtime, 'artifact/read', {
+        sessionId: 'sess_art',
+        filePath: path.relative(path.join(wsDir, '.proof', 't-33'), outsideFile),
+        baseDir: path.join(wsDir, '.proof', 't-33'),
+      }),
+      /Access denied/,
+    )
+    await assert.rejects(
+      () => dispatchRpc(runtime, 'artifact/read', {
+        sessionId: 'sess_art',
+        filePath: outsideFile,
+      }),
+      /Access denied/,
+    )
+
+    // External open calls handler for allowed path and rejects outside path
+    const openRes = await dispatchRpc(runtime, 'artifact/open-external', {
+      sessionId: 'sess_art',
+      filePath: htmlPath,
+    })
+    assert.equal(openRes.ok, true)
+    assert.equal(openRes.resolvedPath, realpathSync(htmlPath))
+    assert.deepEqual(opened, [realpathSync(htmlPath)])
+
+    await assert.rejects(
+      () => dispatchRpc(runtime, 'artifact/open-external', {
+        sessionId: 'sess_art',
+        filePath: outsideFile,
+      }),
+      /Access denied/,
+    )
+    assert.equal(opened.length, 1)
+  } finally {
+    runtime.stop()
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(outsideDir, { recursive: true, force: true })
   }
 })

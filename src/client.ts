@@ -1002,6 +1002,112 @@ void (function dshSuperAgentClient() {
       background: var(--sa-accent-soft); color: var(--sa-accent); cursor: pointer;
     }
     .sa-md-link-btn:hover { background: var(--sa-accent); color: #FFFFFF; }
+    .sa-md-file-chip {
+      display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+      padding: 1px 7px; margin: 1px 2px; border-radius: 6px;
+      font-size: 12px; font-weight: 500; line-height: 1.45; vertical-align: baseline;
+      border: 1px solid var(--sa-border); background: var(--sa-surface-2); color: var(--sa-accent);
+      cursor: pointer; transition: border-color 0.14s, background 0.14s;
+      text-align: left; word-break: break-all;
+    }
+    .sa-md-file-chip:hover { border-color: var(--sa-accent); background: var(--sa-accent-soft); }
+    .sa-md-file-chip.kind-html { border-color: var(--sa-ok-border, var(--sa-border)); color: var(--sa-ok-fg, var(--sa-accent)); }
+    .sa-md-file-chip.kind-html:hover { background: var(--sa-ok-bg, var(--sa-accent-soft)); }
+    .sa-md-file-chip.is-code { font-family: var(--sa-mono); font-size: 11.5px; padding: 0 6px; }
+    .sa-md-file-icon { font-size: 11.5px; flex-shrink: 0; opacity: 0.9; }
+    .sa-md-file-badge {
+      font-family: var(--sa-mono); font-size: 9.5px; font-weight: 700; letter-spacing: 0.02em;
+      padding: 0 4px; border-radius: 4px; line-height: 1.45; flex-shrink: 0;
+      background: var(--sa-surface); border: 1px solid var(--sa-border-l4); color: var(--sa-fg-2);
+    }
+    .sa-md-gallery {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px; margin: 10px 0;
+    }
+    .sa-md-gallery.is-single { grid-template-columns: minmax(0, 1fr); }
+    .sa-md-figure {
+      margin: 0; border: 1px solid var(--sa-border-l4); border-radius: 10px;
+      background: var(--sa-surface-2); overflow: hidden;
+      display: flex; flex-direction: column;
+    }
+    .sa-md-figure.is-inline { margin: 8px 0; max-width: 100%; }
+    .sa-md-img-btn {
+      position: relative; display: flex; align-items: center; justify-content: center;
+      width: 100%; padding: 6px; border: 0; background: var(--sa-surface-2);
+      cursor: zoom-in; overflow: hidden;
+    }
+    .sa-md-img-btn:hover .sa-md-img-zoom-hint { opacity: 1; }
+    .sa-md-img {
+      display: block; max-width: 100%; max-height: 360px; width: auto; height: auto;
+      object-fit: contain; border-radius: 6px;
+    }
+    .sa-md-gallery.is-single .sa-md-img { max-height: 460px; }
+    .sa-md-img-zoom-hint {
+      position: absolute; right: 10px; bottom: 10px;
+      padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500;
+      background: rgba(15, 23, 42, 0.72); color: #FFFFFF;
+      opacity: 0; transition: opacity 0.15s; pointer-events: none;
+    }
+    .sa-md-figcaption {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 10px; border-top: 1px solid var(--sa-border-l4);
+      background: var(--sa-surface); font-size: 11.5px; color: var(--sa-fg-2);
+    }
+    .sa-md-figcaption-alt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sa-md-figcaption-name {
+      flex-shrink: 0; border: 0; background: transparent; padding: 0;
+      font-family: var(--sa-mono); font-size: 11px; color: var(--sa-accent); cursor: pointer;
+    }
+    .sa-md-figcaption-name:hover { text-decoration: underline; }
+    .sa-md-img-placeholder {
+      padding: 18px 12px; font-size: 12px; color: var(--sa-muted);
+      border: 1px dashed var(--sa-border); border-radius: 10px;
+      background: var(--sa-surface-2); text-align: center;
+    }
+    .sa-md-img-error {
+      padding: 10px 12px; border-radius: 10px; font-size: 12px;
+      border: 1px solid var(--sa-err-border); background: var(--sa-err-bg); color: var(--sa-err-fg);
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .sa-md-img-error-path { font-family: var(--sa-mono); font-size: 11px; color: var(--sa-fg-2); word-break: break-all; }
+    .sa-preview-modal {
+      width: min(980px, 94vw); max-height: 90vh; padding: 0; overflow: hidden;
+      background: var(--sa-elevated); border: 1px solid var(--sa-border); border-radius: 14px;
+      box-shadow: var(--sa-shadow-pop); display: flex; flex-direction: column;
+    }
+    .sa-preview-modal.is-wide { width: min(1220px, 95vw); height: min(88vh, 900px); }
+    .sa-preview-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 10px 14px; border-bottom: 1px solid var(--sa-border-l4);
+      background: var(--sa-surface-2); flex-shrink: 0;
+    }
+    .sa-preview-title-wrap { min-width: 0; flex: 1 1 260px; display: flex; flex-direction: column; gap: 2px; }
+    .sa-preview-title-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .sa-preview-path {
+      font-family: var(--sa-mono); font-size: 11px; color: var(--sa-muted);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .sa-preview-body {
+      flex: 1 1 auto; min-height: 220px; overflow: auto;
+      padding: 14px 16px; background: var(--sa-surface);
+    }
+    .sa-preview-body.is-iframe { padding: 0; overflow: hidden; display: flex; background: #FFFFFF; }
+    .sa-preview-body.is-image {
+      display: flex; align-items: flex-start; justify-content: center;
+      background: var(--sa-surface-2); padding: 16px;
+    }
+    .sa-preview-iframe { width: 100%; height: 100%; border: 0; background: #FFFFFF; flex: 1 1 auto; }
+    .sa-preview-img {
+      display: block; max-width: 100%; max-height: calc(88vh - 110px);
+      width: auto; height: auto; object-fit: contain; border-radius: 6px;
+      cursor: zoom-in; box-shadow: var(--sa-shadow-pop);
+    }
+    .sa-preview-img.is-full { max-width: none; max-height: none; cursor: zoom-out; }
+    .sa-preview-code { margin: 0; max-height: calc(88vh - 120px); overflow: auto; }
+    .sa-preview-binary {
+      padding: 28px 18px; display: flex; flex-direction: column; align-items: center; gap: 12px;
+      text-align: center; color: var(--sa-fg-2);
+    }
     .sa-subreport-card {
       border: 1px solid var(--sa-border-l4); border-radius: 10px;
       background: var(--sa-surface); overflow: hidden;
@@ -1346,14 +1452,118 @@ void (function dshSuperAgentClient() {
     return 'attention'
   }
 
+  const REPORT_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i
+  const REPORT_HTML_EXT_RE = /\.html?$/i
+  const REPORT_MD_EXT_RE = /\.(?:md|markdown|mdx)$/i
+  const REPORT_CODE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif|html?|md|markdown|mdx|txt|log|out|err|json|jsonl|ndjson|ya?ml|toml|ini|conf|cfg|csv|tsv|xml|css|scss|less|js|mjs|cjs|jsx|ts|mts|cts|tsx|py|rb|go|rs|java|kt|swift|c|h|cpp|hpp|cs|php|sh|bash|zsh|sql|graphql|diff|patch|pdf)$/i
+
+  function pathDirname(raw: string): string {
+    const cleaned = String(raw ?? '').split('#')[0].split('?')[0].replace(/\\/g, '/')
+    const idx = cleaned.lastIndexOf('/')
+    if (idx <= 0) return ''
+    return cleaned.slice(0, idx)
+  }
+
+  function fmtBytes(bytes?: number): string {
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return ''
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  }
+
+  function stripHrefQueryHash(raw: string): string {
+    return String(raw ?? '').split('#')[0].split('?')[0]
+  }
+
+  function hrefDisplayName(href: string): string {
+    const cleaned = stripHrefQueryHash(href).replace(/\\/g, '/')
+    const seg = cleaned.split('/').filter(Boolean).pop() || cleaned
+    try { return decodeURIComponent(seg) } catch { return seg }
+  }
+
+  function isRemoteUrl(href: string): boolean {
+    return /^https?:\/\//i.test(String(href ?? '').trim())
+  }
+
+  function isDataImageUrl(href: string): boolean {
+    return /^data:image\/(?:png|jpe?g|webp|gif|svg\+xml|bmp|avif);base64,/i.test(String(href ?? '').trim())
+  }
+
+  function isLocalFileHref(href: string): boolean {
+    const trimmed = String(href ?? '').trim()
+    if (!trimmed || trimmed.startsWith('#')) return false
+    if (/^(?:javascript|vbscript|mailto|tel|data|proof|session|https?):/i.test(trimmed)) return false
+    if (/^file:\/\//i.test(trimmed)) return true
+    const cleaned = stripHrefQueryHash(trimmed)
+    if (!cleaned) return false
+    if (cleaned.startsWith('/') || cleaned.startsWith('~/') || cleaned.startsWith('～/') || cleaned.startsWith('./') || cleaned.startsWith('../')) return true
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned)) return false
+    if (/\s/.test(cleaned)) return false
+    return REPORT_CODE_EXT_RE.test(cleaned) || (cleaned.includes('/') && /\.[a-zA-Z0-9]{1,10}$/.test(cleaned))
+  }
+
+  function classifyHrefKind(href: string): 'image' | 'html' | 'markdown' | 'file' {
+    const cleaned = stripHrefQueryHash(href)
+    if (REPORT_IMAGE_EXT_RE.test(cleaned)) return 'image'
+    if (REPORT_HTML_EXT_RE.test(cleaned)) return 'html'
+    if (REPORT_MD_EXT_RE.test(cleaned)) return 'markdown'
+    return 'file'
+  }
+
+  function hrefKindIcon(kind: string): string {
+    if (kind === 'html') return '🌐'
+    if (kind === 'image') return '🖼'
+    if (kind === 'markdown') return '📝'
+    return '📄'
+  }
+
+  function hrefKindBadge(kind: string, href?: string): string {
+    if (kind === 'html') return 'HTML'
+    if (kind === 'image') return '图'
+    if (kind === 'markdown') return 'MD'
+    const cleaned = stripHrefQueryHash(href || '')
+    const m = cleaned.match(/\.([a-zA-Z0-9]{1,6})$/)
+    return m ? m[1].toUpperCase() : ''
+  }
+
+  function isClickableInlineCodePath(text: string): boolean {
+    const trimmed = String(text ?? '').trim()
+    if (!trimmed || trimmed.length > 500) return false
+    if (/[\s|&;$><'"`*?[\]{}()!]/.test(trimmed)) return false
+    if (trimmed.startsWith('-')) return false
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) && !/^file:\/\//i.test(trimmed)) return false
+    const cleaned = stripHrefQueryHash(trimmed)
+    if (!REPORT_CODE_EXT_RE.test(cleaned)) return false
+    return cleaned.startsWith('/')
+      || cleaned.startsWith('~/')
+      || cleaned.startsWith('～/')
+      || cleaned.startsWith('./')
+      || cleaned.startsWith('../')
+      || /^file:\/\//i.test(cleaned)
+      || cleaned.includes('/')
+  }
+
+  type RenderMdOpts = {
+    onOpenProof?: (sid: string) => void
+    onOpenSession?: (sid: string) => void
+    MdImageComp?: any
+    sessionId?: string
+    trackId?: string
+    ticketId?: string
+    baseDir?: string
+    fetchArtifact?: (filePath: string, ctx?: any) => Promise<any>
+    onOpenFile?: (href: string) => void
+    onOpenImage?: (info: any) => void
+  }
+
   function renderInlineMd(
     h: any,
     text: string,
-    opts: { onOpenProof?: (sid: string) => void; onOpenSession?: (sid: string) => void },
+    opts: RenderMdOpts,
     keyPrefix: string,
   ): any[] {
     const out: any[] = []
-    const regex = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\((?:https?:\/\/|proof:\/\/|session:\/\/)[^)\s]+\))/g
+    const regex = /(`[^`\n]+`|!\[[^\]\n]*\]\((?:<[^>\n]+>|[^)\s]+)\)|\[[^\]\n]+\]\((?:<[^>\n]+>|[^)\s]+)\)|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g
     let last = 0
     let idx = 0
     let m: RegExpExecArray | null
@@ -1362,16 +1572,58 @@ void (function dshSuperAgentClient() {
       const tok = m[0]
       const k = `${keyPrefix}_${idx++}`
       if (tok.startsWith('`') && tok.endsWith('`')) {
-        out.push(h('code', { key: k }, tok.slice(1, -1)))
+        const codeText = tok.slice(1, -1)
+        if (opts.onOpenFile && isClickableInlineCodePath(codeText)) {
+          const kind = classifyHrefKind(codeText)
+          out.push(h('button', {
+            key: k, type: 'button',
+            className: `sa-md-file-chip is-code kind-${kind}`,
+            'data-file-href': codeText,
+            title: `点击预览：${codeText}`,
+            onClick: (e: any) => { e.stopPropagation(); opts.onOpenFile?.(codeText) },
+          },
+          h('span', { className: 'sa-md-file-icon' }, hrefKindIcon(kind)),
+          h('span', null, codeText),
+          ))
+        } else {
+          out.push(h('code', { key: k }, codeText))
+        }
+      } else if (tok.startsWith('![')) {
+        const im = tok.match(/^!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))\)$/)
+        if (im) {
+          const alt = im[1] || ''
+          const src = (im[2] || im[3] || '').trim()
+          if (isRemoteUrl(src) || isDataImageUrl(src) || isLocalFileHref(src)) {
+            if (opts.MdImageComp) {
+              out.push(h(opts.MdImageComp, {
+                key: k, src, alt, inline: true,
+                sessionId: opts.sessionId, trackId: opts.trackId, ticketId: opts.ticketId, baseDir: opts.baseDir,
+                fetchArtifact: opts.fetchArtifact, onOpenImage: opts.onOpenImage, onOpenFile: opts.onOpenFile,
+              }))
+            } else if (opts.onOpenFile && isLocalFileHref(src)) {
+              out.push(h('button', {
+                key: k, type: 'button', className: 'sa-md-file-chip kind-image',
+                'data-file-href': src, title: src,
+                onClick: (e: any) => { e.stopPropagation(); opts.onOpenFile?.(src) },
+              }, h('span', { className: 'sa-md-file-icon' }, '🖼'), h('span', null, alt || hrefDisplayName(src))))
+            } else {
+              out.push(tok)
+            }
+          } else {
+            out.push(tok)
+          }
+        } else {
+          out.push(tok)
+        }
       } else if (tok.startsWith('**') && tok.endsWith('**')) {
         out.push(h('strong', { key: k }, tok.slice(2, -2)))
       } else if (tok.startsWith('*') && tok.endsWith('*')) {
         out.push(h('em', { key: k }, tok.slice(1, -1)))
       } else if (tok.startsWith('[')) {
-        const lm = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/)
+        const lm = tok.match(/^\[([^\]]+)\]\((?:<([^>\n]+)>|([^)\s]+))\)$/)
         if (lm) {
           const label = lm[1]
-          const href = lm[2]
+          const href = (lm[2] || lm[3] || '').trim()
           if (href.startsWith('proof://')) {
             const sid = href.slice('proof://'.length)
             out.push(h('button', {
@@ -1384,10 +1636,26 @@ void (function dshSuperAgentClient() {
               key: k, type: 'button', className: 'sa-md-link-btn',
               onClick: (e: any) => { e.stopPropagation(); opts.onOpenSession?.(sid) },
             }, label))
-          } else {
+          } else if (isRemoteUrl(href)) {
             out.push(h('a', {
               key: k, href, target: '_blank', rel: 'noopener noreferrer', className: 'sa-md-link',
             }, label))
+          } else if (isLocalFileHref(href) && opts.onOpenFile) {
+            const kind = classifyHrefKind(href)
+            const badge = hrefKindBadge(kind, href)
+            out.push(h('button', {
+              key: k, type: 'button',
+              className: `sa-md-file-chip kind-${kind}`,
+              'data-file-href': href,
+              title: `点击预览：${href}`,
+              onClick: (e: any) => { e.stopPropagation(); opts.onOpenFile?.(href) },
+            },
+            h('span', { className: 'sa-md-file-icon' }, hrefKindIcon(kind)),
+            h('span', null, label),
+            badge ? h('span', { className: 'sa-md-file-badge' }, badge) : null,
+            ))
+          } else {
+            out.push(tok)
           }
         } else {
           out.push(tok)
@@ -1399,10 +1667,20 @@ void (function dshSuperAgentClient() {
     return out
   }
 
+  const STANDALONE_IMG_RE = /^!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^)\s]+))\)$/
+
+  function matchStandaloneImage(line: string): { alt: string; src: string } | null {
+    const m = line.trim().match(STANDALONE_IMG_RE)
+    if (!m) return null
+    const src = (m[2] || m[3] || '').trim()
+    if (!isRemoteUrl(src) && !isDataImageUrl(src) && !isLocalFileHref(src)) return null
+    return { alt: m[1] || '', src }
+  }
+
   function renderMarkdown(
     h: any,
     md: string,
-    opts: { onOpenProof?: (sid: string) => void; onOpenSession?: (sid: string) => void } = {},
+    opts: RenderMdOpts = {},
   ): any {
     const lines = String(md ?? '').replace(/\r\n/g, '\n').split('\n')
     const blocks: any[] = []
@@ -1521,6 +1799,46 @@ void (function dshSuperAgentClient() {
         continue
       }
 
+      const firstImg = matchStandaloneImage(line)
+      if (firstImg && opts.MdImageComp) {
+        const imgs: Array<{ alt: string; src: string }> = [firstImg]
+        i++
+        while (i < lines.length) {
+          if (!lines[i].trim()) {
+            let peek = i
+            while (peek < lines.length && !lines[peek].trim()) peek++
+            if (peek < lines.length && matchStandaloneImage(lines[peek])) {
+              i = peek
+              continue
+            }
+            break
+          }
+          const nextImg = matchStandaloneImage(lines[i])
+          if (!nextImg) break
+          imgs.push(nextImg)
+          i++
+        }
+        const gk = bKey++
+        blocks.push(h('div', {
+          key: `b${gk}`,
+          className: `sa-md-gallery${imgs.length === 1 ? ' is-single' : ''}`,
+          'data-testid': 'md-image-gallery',
+        }, ...imgs.map((img, ii) => h(opts.MdImageComp, {
+          key: `img_${gk}_${ii}`,
+          src: img.src,
+          alt: img.alt,
+          single: imgs.length === 1,
+          sessionId: opts.sessionId,
+          trackId: opts.trackId,
+          ticketId: opts.ticketId,
+          baseDir: opts.baseDir,
+          fetchArtifact: opts.fetchArtifact,
+          onOpenImage: opts.onOpenImage,
+          onOpenFile: opts.onOpenFile,
+        }))))
+        continue
+      }
+
       const pLines: string[] = []
       while (
         i < lines.length
@@ -1530,6 +1848,7 @@ void (function dshSuperAgentClient() {
         && !/^>\s?/.test(lines[i])
         && !/^\s*[-*]\s+/.test(lines[i])
         && !/^\s*\d+\.\s+/.test(lines[i])
+        && !(opts.MdImageComp && matchStandaloneImage(lines[i]))
         && !(lines[i].includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1]))
       ) {
         pLines.push(lines[i])
@@ -2082,6 +2401,168 @@ void (function dshSuperAgentClient() {
           h('circle', { cx: 18, cy: 6, r: 2.5 }),
           h('circle', { cx: 18, cy: 18, r: 2.5 }),
           h('path', { d: 'M8.5 11L15.5 7M8.5 13L15.5 17' }),
+        )
+      }
+
+      const artifactImageCache = new Map<string, any>()
+      const ARTIFACT_IMAGE_CACHE_MAX = 80
+      function cacheArtifactImage(key: string, val: any): void {
+        if (artifactImageCache.has(key)) artifactImageCache.delete(key)
+        artifactImageCache.set(key, val)
+        while (artifactImageCache.size > ARTIFACT_IMAGE_CACHE_MAX) {
+          const oldest = artifactImageCache.keys().next().value
+          if (oldest === undefined) break
+          artifactImageCache.delete(oldest)
+        }
+      }
+
+      function MdLocalImage(props: {
+        src: string
+        alt?: string
+        inline?: boolean
+        single?: boolean
+        sessionId?: string
+        trackId?: string
+        ticketId?: string
+        baseDir?: string
+        fetchArtifact?: (filePath: string, ctx?: any) => Promise<any>
+        onOpenImage?: (info: any) => void
+        onOpenFile?: (href: string) => void
+      }) {
+        const { src, alt = '', inline = false, sessionId, trackId, ticketId, baseDir, fetchArtifact, onOpenImage, onOpenFile } = props
+        const isDirect = isRemoteUrl(src) || isDataImageUrl(src)
+        const cacheKey = `${sessionId || ''}|${trackId || ''}|${ticketId || ''}|${baseDir || ''}|${src}`
+        const [retrySeq, setRetrySeq] = useState(0)
+        const [state, setState] = useState(() => {
+          if (isDirect) return { loading: false, dataUrl: src, resolvedPath: src, name: hrefDisplayName(src), kind: 'image', error: '' }
+          const cached = artifactImageCache.get(cacheKey)
+          if (cached) return { loading: false, ...cached, error: '' }
+          return { loading: true, dataUrl: '', resolvedPath: '', name: hrefDisplayName(src), kind: 'image', error: '' }
+        })
+
+        useEffect(() => {
+          if (isDirect) {
+            setState({ loading: false, dataUrl: src, resolvedPath: src, name: hrefDisplayName(src), kind: 'image', error: '' })
+            return
+          }
+          if (!fetchArtifact) {
+            setState({ loading: false, dataUrl: '', resolvedPath: '', name: hrefDisplayName(src), kind: 'image', error: '图片加载服务不可用' })
+            return
+          }
+          if (retrySeq === 0) {
+            const cached = artifactImageCache.get(cacheKey)
+            if (cached) {
+              setState({ loading: false, ...cached, error: '' })
+              return
+            }
+          }
+          let cancelled = false
+          setState({ loading: true, dataUrl: '', resolvedPath: '', name: hrefDisplayName(src), kind: 'image', error: '' })
+          fetchArtifact(src, { sessionId, trackId, ticketId, baseDir }).then((res: any) => {
+            if (cancelled) return
+            const entry = {
+              kind: res?.kind || 'binary',
+              dataUrl: res?.dataUrl || '',
+              resolvedPath: res?.resolvedPath || src,
+              name: res?.name || hrefDisplayName(src),
+              mimeType: res?.mimeType,
+              sizeBytes: res?.sizeBytes,
+            }
+            if (entry.kind === 'image' && entry.dataUrl) {
+              cacheArtifactImage(cacheKey, entry)
+            }
+            setState({ loading: false, ...entry, error: '' })
+          }).catch((err: any) => {
+            if (cancelled) return
+            setState({
+              loading: false,
+              dataUrl: '',
+              resolvedPath: '',
+              name: hrefDisplayName(src),
+              kind: 'image',
+              error: err instanceof Error ? err.message : String(err),
+            })
+          })
+          return () => { cancelled = true }
+        }, [src, isDirect, cacheKey, sessionId, trackId, ticketId, baseDir, fetchArtifact, retrySeq])
+
+        const label = alt || state.name || hrefDisplayName(src)
+        if (state.loading) {
+          return h('div', {
+            className: 'sa-md-img-placeholder',
+            'data-testid': 'md-image-loading',
+            'data-image-src': src,
+          }, `🖼 正在加载图片：${label}`)
+        }
+        if (state.error) {
+          return h('div', {
+            className: 'sa-md-img-error',
+            'data-testid': 'md-image-error',
+            'data-image-src': src,
+          },
+          h('div', null, `图片加载失败：${label}（${state.error}）`),
+          h('div', { className: 'sa-md-img-error-path' }, src),
+          h('div', { className: 'sa-row-actions' },
+            h('button', {
+              type: 'button', className: 'sa-btn sa-btn-sm',
+              onClick: (e: any) => { e.stopPropagation(); setRetrySeq((n: number) => n + 1) },
+            }, '重试'),
+            onOpenFile ? h('button', {
+              type: 'button', className: 'sa-btn sa-btn-sm',
+              onClick: (e: any) => { e.stopPropagation(); onOpenFile(src) },
+            }, '查看/打开') : null,
+          ),
+          )
+        }
+        if (state.kind !== 'image' || !state.dataUrl) {
+          const fallbackKind = classifyHrefKind(state.resolvedPath || src)
+          return h('button', {
+            type: 'button',
+            className: `sa-md-file-chip kind-${fallbackKind}`,
+            'data-file-href': src,
+            title: state.resolvedPath || src,
+            onClick: (e: any) => { e.stopPropagation(); onOpenFile?.(src) },
+          }, h('span', { className: 'sa-md-file-icon' }, hrefKindIcon(fallbackKind)), h('span', null, label))
+        }
+        const handleOpen = (e: any) => {
+          e.stopPropagation()
+          if (onOpenImage) {
+            onOpenImage({
+              src,
+              resolvedPath: state.resolvedPath || src,
+              name: state.name || hrefDisplayName(src),
+              alt,
+              dataUrl: state.dataUrl,
+              mimeType: state.mimeType,
+              sizeBytes: state.sizeBytes,
+              isRemote: isDirect,
+            })
+          } else if (onOpenFile && !isDirect) {
+            onOpenFile(src)
+          }
+        }
+        return h('figure', {
+          className: `sa-md-figure${inline ? ' is-inline' : ''}`,
+          'data-testid': 'md-image-card',
+          'data-image-src': src,
+        },
+        h('button', {
+          type: 'button', className: 'sa-md-img-btn',
+          'data-testid': 'md-image-open',
+          title: `点击放大查看：${label}`,
+          onClick: handleOpen,
+        },
+        h('img', { src: state.dataUrl, alt: label, className: 'sa-md-img' }),
+        h('span', { className: 'sa-md-img-zoom-hint' }, '点击放大'),
+        ),
+        h('figcaption', { className: 'sa-md-figcaption' },
+          h('span', { className: 'sa-md-figcaption-alt', title: label }, alt || state.name),
+          h('button', {
+            type: 'button', className: 'sa-md-figcaption-name',
+            title: state.resolvedPath || src,
+            onClick: handleOpen,
+          }, state.name || hrefDisplayName(src)),
+        ),
         )
       }
 
@@ -3069,6 +3550,7 @@ void (function dshSuperAgentClient() {
         const [trackReportState, setTrackReportState] = useState(null as any)
         const [reportViewMode, setReportViewMode] = useState('rendered') // rendered | raw
         const [proofViewer, setProofViewer] = useState(null as any)
+        const [artifactPreview, setArtifactPreview] = useState(null as any)
         const [expandedSubIds, setExpandedSubIds] = useState({} as Record<string, boolean>)
         const [issueInputText, setIssueInputText] = useState('')
         const [issueInputMode, setIssueInputMode] = useState('reply_session') // reply_session | auto | ask_only | dispatch
@@ -3463,6 +3945,130 @@ void (function dshSuperAgentClient() {
             showToast('复制失败，请手动选中复制')
           }
         }, [showToast])
+
+        const fetchArtifact = useCallback(async (filePath: string, ctx?: any) => {
+          return await callRpc(connection, 'artifact/read', {
+            filePath,
+            ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
+            ...(ctx?.trackId ? { trackId: ctx.trackId } : {}),
+            ...(ctx?.ticketId ? { ticketId: ctx.ticketId } : {}),
+            ...(ctx?.baseDir ? { baseDir: ctx.baseDir } : {}),
+          })
+        }, [connection])
+
+        const openArtifactExternal = useCallback(async (filePath: string, ctx?: any) => {
+          try {
+            const res = await callRpc(connection, 'artifact/open-external', {
+              filePath,
+              ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
+              ...(ctx?.trackId ? { trackId: ctx.trackId } : {}),
+              ...(ctx?.ticketId ? { ticketId: ctx.ticketId } : {}),
+              ...(ctx?.baseDir ? { baseDir: ctx.baseDir } : {}),
+            })
+            showToast(`已在系统默认应用中打开：${res?.name || hrefDisplayName(filePath)}`)
+          } catch (err) {
+            showToast(`打开失败：${err instanceof Error ? err.message : String(err)}`)
+          }
+        }, [connection, showToast])
+
+        const openImageLightbox = useCallback((info: any, ctx?: any) => {
+          setArtifactPreview({
+            loading: false,
+            error: '',
+            kind: 'image',
+            name: info.name || hrefDisplayName(info.src || ''),
+            alt: info.alt || '',
+            filePath: info.src || info.resolvedPath || '',
+            resolvedPath: info.resolvedPath || info.src || '',
+            dataUrl: info.dataUrl || info.src || '',
+            mimeType: info.mimeType,
+            sizeBytes: info.sizeBytes,
+            isRemote: Boolean(info.isRemote),
+            viewMode: 'preview',
+            zoomFull: false,
+            ctx: ctx || {},
+            history: [],
+          })
+        }, [])
+
+        const openArtifactPreview = useCallback(async (filePath: string, ctx?: any, pushHistory = false) => {
+          const cleanCtx = {
+            ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
+            ...(ctx?.trackId ? { trackId: ctx.trackId } : {}),
+            ...(ctx?.ticketId ? { ticketId: ctx.ticketId } : {}),
+            ...(ctx?.baseDir ? { baseDir: ctx.baseDir } : {}),
+          }
+          setArtifactPreview((prev: any) => {
+            const nextHistory = pushHistory && prev && !prev.loading
+              ? [...(Array.isArray(prev.history) ? prev.history : []), { ...prev, history: undefined }]
+              : (pushHistory && Array.isArray(prev?.history) ? prev.history : [])
+            return {
+              loading: true,
+              error: '',
+              kind: classifyHrefKind(filePath) === 'file' ? 'text' : classifyHrefKind(filePath),
+              name: hrefDisplayName(filePath),
+              filePath,
+              resolvedPath: filePath,
+              viewMode: 'preview',
+              zoomFull: false,
+              isRemote: isRemoteUrl(filePath),
+              ctx: cleanCtx,
+              history: nextHistory,
+            }
+          })
+          try {
+            const res = await fetchArtifact(filePath, cleanCtx)
+            setArtifactPreview((prev: any) => {
+              if (!prev || prev.filePath !== filePath) return prev
+              return {
+                ...prev,
+                loading: false,
+                error: '',
+                kind: res?.kind ?? 'text',
+                name: res?.name ?? hrefDisplayName(filePath),
+                resolvedPath: res?.resolvedPath ?? filePath,
+                sizeBytes: res?.sizeBytes,
+                mimeType: res?.mimeType,
+                dataUrl: res?.dataUrl,
+                content: res?.content,
+                truncated: Boolean(res?.truncated),
+                viewMode: 'preview',
+              }
+            })
+          } catch (err) {
+            setArtifactPreview((prev: any) => {
+              if (!prev || prev.filePath !== filePath) return prev
+              return {
+                ...prev,
+                loading: false,
+                error: err instanceof Error ? err.message : String(err),
+              }
+            })
+          }
+        }, [fetchArtifact])
+
+        const makeMdOpts = (ctx: any = {}, extra: any = {}) => ({
+          ...extra,
+          MdImageComp: MdLocalImage,
+          sessionId: ctx?.sessionId || undefined,
+          trackId: ctx?.trackId || undefined,
+          ticketId: ctx?.ticketId || undefined,
+          baseDir: ctx?.baseDir || undefined,
+          fetchArtifact,
+          onOpenFile: (href: string) => { void openArtifactPreview(href, ctx, Boolean(extra.pushHistory)) },
+          onOpenImage: (info: any) => { openImageLightbox(info, ctx) },
+        })
+
+        useEffect(() => {
+          if (!artifactPreview) return
+          const win = (globalThis as any).window
+          if (!win?.addEventListener) return
+          const onKeyDown = (e: any) => {
+            if (e?.key === 'Escape') setArtifactPreview(null)
+          }
+          win.addEventListener('keydown', onKeyDown)
+          return () => { win.removeEventListener?.('keydown', onKeyDown) }
+        }, [Boolean(artifactPreview)])
 
         useEffect(() => {
           if (selectedSessionId) {
@@ -6155,7 +6761,24 @@ void (function dshSuperAgentClient() {
             })(),
             ownPrs.length ? h('div', { className: 'sa-row-desc' }, `自有 PR：${ownPrs.map((pr: any) => `${pr.repo}#${pr.number}[${pr.state ?? 'open'}/${pr.ciState ?? 'unknown'}]`).join(' · ')}`) : null,
             t.artifacts?.length ? renderArtifactTags(t.artifacts, 'ticket-detail-' + t.id) : null,
-            t.lastReport ? h('div', { className: 'sa-row-desc', 'data-testid': 'ticket-detail-report' }, `最近报告 [${t.lastReport.state}] ${t.lastReport.summary}${t.lastReport.evidence ? ` · 证据：${t.lastReport.evidence}` : ''}`) : null,
+            t.lastReport ? h('div', { className: 'sa-row-desc', 'data-testid': 'ticket-detail-report' },
+              `最近报告 [${t.lastReport.state}] `,
+              ...renderInlineMd(
+                h,
+                String(t.lastReport.summary ?? ''),
+                makeMdOpts({ ticketId: t.id, sessionId: t.activeSessionId || (assignments[0]?.sessionId ?? undefined) }),
+                `tdr_${t.id}`,
+              ),
+              ...(t.lastReport.evidence ? [
+                ' · 证据：',
+                ...renderInlineMd(
+                  h,
+                  String(t.lastReport.evidence),
+                  makeMdOpts({ ticketId: t.id, sessionId: t.activeSessionId || (assignments[0]?.sessionId ?? undefined) }),
+                  `tde_${t.id}`,
+                ),
+              ] : []),
+            ) : null,
             t.mergeAuthorization ? h('div', { className: 'sa-row-desc' }, `合并授权：${t.mergeAuthorization.scope ?? 'merge'} · 授权人 ${t.mergeAuthorization.grantedBy ?? 'user'} · 目标 ${ticketPrRefs(t.mergeAuthorization.targetPrs) || '无（未覆盖任何 PR）'} · 已消费 ${ticketPrRefs(t.mergeAuthorization.consumedPrs) || '无'}`) : h('div', { className: 'sa-row-desc' }, '合并授权：未授权（默认停在等待审阅，等待用户决定）'),
             h('div', { className: 'sa-row-title-line' }, h('strong', { style: { fontSize: 12 } }, `入站输入（${inputs.length}）`)),
             inputs.length === 0 ? h('div', { className: 'sa-quiet' }, '暂无入站输入。')
@@ -6373,10 +6996,14 @@ void (function dshSuperAgentClient() {
                 type: 'button',
                 className: `sa-proof-chip ${activeProofFile?.filePath === art.path ? 'active' : ''}`,
                 onClick: () => {
+                  if (REPORT_HTML_EXT_RE.test(art.name || art.path || '')) {
+                    void openArtifactPreview(art.path, { sessionId })
+                    return
+                  }
                   if (activeProofFile?.filePath === art.path) setProofViewer(null)
                   else void openProofArtifact(sessionId, art.path)
                 },
-              }, `${art.kind === 'image' ? '🖼' : '📄'} ${art.name}`)),
+              }, `${art.kind === 'image' ? '🖼' : (REPORT_HTML_EXT_RE.test(art.name || art.path || '') ? '🌐' : '📄')} ${art.name}`)),
             ),
             activeProofFile ? h('div', { className: 'sa-proof-viewer' },
               h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
@@ -6388,9 +7015,18 @@ void (function dshSuperAgentClient() {
                 : (activeProofFile.error
                   ? h('div', { className: 'sa-tag err' }, activeProofFile.error)
                   : (activeProofFile.kind === 'image' && activeProofFile.dataUrl
-                    ? h('img', { src: activeProofFile.dataUrl, alt: activeProofFile.name, className: 'sa-proof-img' })
+                    ? h('button', {
+                      type: 'button', className: 'sa-md-img-btn',
+                      title: '点击放大查看',
+                      onClick: () => openImageLightbox({
+                        src: activeProofFile.filePath,
+                        resolvedPath: activeProofFile.filePath,
+                        name: activeProofFile.name,
+                        dataUrl: activeProofFile.dataUrl,
+                      }, { sessionId }),
+                    }, h('img', { src: activeProofFile.dataUrl, alt: activeProofFile.name, className: 'sa-proof-img' }))
                     : (activeProofFile.name?.endsWith?.('.md')
-                      ? renderMarkdown(h, activeProofFile.content || '')
+                      ? renderMarkdown(h, activeProofFile.content || '', makeMdOpts({ sessionId, baseDir: pathDirname(activeProofFile.filePath) }))
                       : h('pre', { className: 'sa-md-pre' }, h('code', null, activeProofFile.content || ''))))),
             ) : null,
           )
@@ -6577,7 +7213,7 @@ void (function dshSuperAgentClient() {
                 ),
                 h('div', { key: item.id, className: 'sa-q-item', 'data-question-item': item.id },
                   h('div', { className: 'sa-q-question' }, item.question),
-                  item.detail ? h('div', { className: 'sa-q-detail' }, renderMarkdown(h, item.detail)) : null,
+                  item.detail ? h('div', { className: 'sa-q-detail' }, renderMarkdown(h, item.detail, makeMdOpts({ sessionId: q.sessionId, trackId: q.trackId || selectedTrackId }))) : null,
                   d.skipped ? h('div', { className: 'sa-q-skipped' }, '已跳过') : null,
                   options.length > 0 ? h('div', { className: 'sa-q-options' },
                     ...options.map((opt: any) => {
@@ -6728,19 +7364,22 @@ void (function dshSuperAgentClient() {
                       onClick: () => void handleIssueAsk(mandate, 'dispatch'),
                     }, '↩ 派子任务核查') : null,
                   ),
-                  renderMarkdown(h, turn.content, {
-                    onOpenProof: (sid) => {
-                      const hit = subReports.find((x: any) => x.session?.id === sid)
-                      if (hit?.acceptance?.proof?.reportPath) {
-                        setExpandedSubIds((prev: Record<string, boolean>) => ({ ...prev, [sid]: true }))
-                        void openProofArtifact(sid, hit.acceptance.proof.reportPath)
-                      } else if (sid) {
-                        setSelectedTrackId('')
-                        setSelectedSessionId(sid)
-                      }
+                  renderMarkdown(h, turn.content, makeMdOpts(
+                    { sessionId: selectedSessionId || subReports[0]?.session?.id, trackId: selectedTrackId },
+                    {
+                      onOpenProof: (sid: string) => {
+                        const hit = subReports.find((x: any) => x.session?.id === sid)
+                        if (hit?.acceptance?.proof?.reportPath) {
+                          setExpandedSubIds((prev: Record<string, boolean>) => ({ ...prev, [sid]: true }))
+                          void openProofArtifact(sid, hit.acceptance.proof.reportPath)
+                        } else if (sid) {
+                          setSelectedTrackId('')
+                          setSelectedSessionId(sid)
+                        }
+                      },
+                      onOpenSession: (sid: string) => { setSelectedTrackId(''); setSelectedSessionId(sid) },
                     },
-                    onOpenSession: (sid) => { setSelectedTrackId(''); setSelectedSessionId(sid) },
-                  }),
+                  )),
                 )
               }),
               showProgress ? h('div', { className: 'sa-issue-progress' },
@@ -7030,19 +7669,22 @@ void (function dshSuperAgentClient() {
                         ? h('div', { className: 'sa-tag err' }, rep.error)
                         : (reportViewMode === 'raw'
                           ? h('pre', { className: 'sa-md-pre' }, h('code', null, rep?.summaryMarkdown || '（暂无总结）'))
-                          : renderMarkdown(h, rep?.summaryMarkdown || '（暂无总结）', {
-                            onOpenProof: (sid) => {
-                              const hit = subReports.find((x: any) => x.session?.id === sid)
-                              if (hit?.acceptance?.proof?.reportPath) {
-                                setExpandedSubIds((prev: Record<string, boolean>) => ({ ...prev, [sid]: true }))
-                                void openProofArtifact(sid, hit.acceptance.proof.reportPath)
-                              } else {
-                                setSelectedTrackId('')
-                                setSelectedSessionId(sid)
-                              }
+                          : renderMarkdown(h, rep?.summaryMarkdown || '（暂无总结）', makeMdOpts(
+                            { trackId: track.id, sessionId: track.primarySessionId || subReports[0]?.session?.id },
+                            {
+                              onOpenProof: (sid: string) => {
+                                const hit = subReports.find((x: any) => x.session?.id === sid)
+                                if (hit?.acceptance?.proof?.reportPath) {
+                                  setExpandedSubIds((prev: Record<string, boolean>) => ({ ...prev, [sid]: true }))
+                                  void openProofArtifact(sid, hit.acceptance.proof.reportPath)
+                                } else {
+                                  setSelectedTrackId('')
+                                  setSelectedSessionId(sid)
+                                }
+                              },
+                              onOpenSession: (sid: string) => { setSelectedTrackId(''); setSelectedSessionId(sid) },
                             },
-                            onOpenSession: (sid) => { setSelectedTrackId(''); setSelectedSessionId(sid) },
-                          }))),
+                          )))),
                   ),
                 ),
                 selectedTrackContent?.track?.id === track.id ? h('pre', { className: 'sa-pre' }, selectedTrackContent.content) : null,
@@ -7099,7 +7741,7 @@ void (function dshSuperAgentClient() {
                         renderProofBox(sid, sub.acceptance, () => void runRpc('session/request-proof', { sessionId: sid }, `已向 #${sub.session.ticketKey} 发送补证要求`)),
                         reportViewMode === 'raw'
                           ? h('pre', { className: 'sa-md-pre' }, h('code', null, sub.markdown || sub.session.lastSummary || '（无内容）'))
-                          : renderMarkdown(h, sub.markdown || sub.session.lastSummary || '（无内容）'),
+                          : renderMarkdown(h, sub.markdown || sub.session.lastSummary || '（无内容）', makeMdOpts({ sessionId: sid, trackId: track.id })),
                       ) : null,
                     )
                   }),
@@ -7300,11 +7942,14 @@ void (function dshSuperAgentClient() {
                       : (activeMd
                         ? (reportViewMode === 'raw'
                           ? h('pre', { className: 'sa-md-pre' }, h('code', null, activeMd))
-                          : renderMarkdown(h, activeMd, {
-                            onOpenProof: () => {
-                              if (activeAcc?.proof?.reportPath) void openProofArtifact(s.id, activeAcc.proof.reportPath)
+                          : renderMarkdown(h, activeMd, makeMdOpts(
+                            { sessionId: s.id, trackId: s.trackId, ticketId: ticket?.id || s.ticketId },
+                            {
+                              onOpenProof: () => {
+                                if (activeAcc?.proof?.reportPath) void openProofArtifact(s.id, activeAcc.proof.reportPath)
+                              },
                             },
-                          }))
+                          )))
                         : h('div', { className: 'sa-section-sub' }, '暂无完整报告输出。')),
                   ),
                 ),
@@ -8182,6 +8827,174 @@ void (function dshSuperAgentClient() {
                 }, '创建并保存'),
               ),
             ),
+          ) : null,
+
+          artifactPreview ? h('div', {
+            className: 'sa-modal-bd',
+            'data-testid': 'artifact-preview-modal',
+            onClick: () => setArtifactPreview(null),
+          },
+          h('div', {
+            className: `sa-preview-modal${artifactPreview.kind === 'html' && !artifactPreview.loading && !artifactPreview.error ? ' is-wide' : ''}`,
+            onClick: (e: any) => e.stopPropagation(),
+          },
+          h('div', { className: 'sa-preview-head' },
+            h('div', { className: 'sa-preview-title-wrap' },
+              h('div', { className: 'sa-preview-title-line' },
+                Array.isArray(artifactPreview.history) && artifactPreview.history.length > 0 ? h('button', {
+                  type: 'button',
+                  className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                  'data-testid': 'artifact-preview-back',
+                  onClick: () => setArtifactPreview((prev: any) => {
+                    if (!prev || !Array.isArray(prev.history) || prev.history.length === 0) return prev
+                    const nextHistory = prev.history.slice(0, -1)
+                    const restored = prev.history[prev.history.length - 1]
+                    return { ...restored, history: nextHistory }
+                  }),
+                }, '← 返回') : null,
+                h('span', { style: { fontSize: 14 } },
+                  artifactPreview.kind === 'html' ? '🌐'
+                    : (artifactPreview.kind === 'image' ? '🖼'
+                      : (artifactPreview.kind === 'markdown' ? '📝' : '📄')),
+                ),
+                h('span', { className: 'sa-md-file-badge' },
+                  artifactPreview.kind === 'html' ? 'HTML'
+                    : (artifactPreview.kind === 'image' ? '图片'
+                      : (artifactPreview.kind === 'markdown' ? 'MD'
+                        : (artifactPreview.kind === 'binary' ? '文件' : '文本'))),
+                ),
+                h('strong', { style: { fontSize: 13.5, wordBreak: 'break-all' } }, artifactPreview.name || hrefDisplayName(artifactPreview.filePath || '')),
+                artifactPreview.sizeBytes !== undefined ? h('span', { className: 'sa-section-sub sa-mono', style: { fontSize: 11 } }, fmtBytes(artifactPreview.sizeBytes)) : null,
+                artifactPreview.truncated ? h('span', { className: 'sa-tag warn' }, '已截断') : null,
+              ),
+              h('div', { className: 'sa-preview-path', title: artifactPreview.resolvedPath || artifactPreview.filePath }, artifactPreview.resolvedPath || artifactPreview.filePath),
+            ),
+            h('div', { className: 'sa-row-actions', style: { flexWrap: 'wrap' } },
+              artifactPreview.kind === 'html' && !artifactPreview.loading && !artifactPreview.error ? h('div', { className: 'sa-mode-seg' },
+                h('button', {
+                  type: 'button',
+                  className: `sa-mode-btn ${artifactPreview.viewMode !== 'source' ? 'active' : ''}`,
+                  'data-testid': 'artifact-preview-mode-preview',
+                  onClick: () => setArtifactPreview((prev: any) => prev ? { ...prev, viewMode: 'preview' } : prev),
+                }, '交互预览'),
+                h('button', {
+                  type: 'button',
+                  className: `sa-mode-btn ${artifactPreview.viewMode === 'source' ? 'active' : ''}`,
+                  'data-testid': 'artifact-preview-mode-source',
+                  onClick: () => setArtifactPreview((prev: any) => prev ? { ...prev, viewMode: 'source' } : prev),
+                }, '源码'),
+              ) : null,
+              artifactPreview.kind === 'markdown' && !artifactPreview.loading && !artifactPreview.error ? h('div', { className: 'sa-mode-seg' },
+                h('button', {
+                  type: 'button',
+                  className: `sa-mode-btn ${artifactPreview.viewMode !== 'source' ? 'active' : ''}`,
+                  'data-testid': 'artifact-preview-mode-preview',
+                  onClick: () => setArtifactPreview((prev: any) => prev ? { ...prev, viewMode: 'preview' } : prev),
+                }, '渲染视图'),
+                h('button', {
+                  type: 'button',
+                  className: `sa-mode-btn ${artifactPreview.viewMode === 'source' ? 'active' : ''}`,
+                  'data-testid': 'artifact-preview-mode-source',
+                  onClick: () => setArtifactPreview((prev: any) => prev ? { ...prev, viewMode: 'source' } : prev),
+                }, '原文'),
+              ) : null,
+              artifactPreview.kind === 'image' && !artifactPreview.loading && !artifactPreview.error ? h('button', {
+                type: 'button',
+                className: 'sa-btn sa-btn-sm',
+                'data-testid': 'artifact-preview-zoom-toggle',
+                onClick: () => setArtifactPreview((prev: any) => prev ? { ...prev, zoomFull: !prev.zoomFull } : prev),
+              }, artifactPreview.zoomFull ? '适应窗口' : '原始大小') : null,
+              typeof artifactPreview.content === 'string' && !artifactPreview.loading && !artifactPreview.error ? h('button', {
+                type: 'button',
+                className: 'sa-btn sa-btn-sm',
+                onClick: () => void copyText(artifactPreview.content, '已复制内容'),
+              }, '复制内容') : null,
+              (artifactPreview.resolvedPath || artifactPreview.filePath) ? h('button', {
+                type: 'button',
+                className: 'sa-btn sa-btn-sm',
+                onClick: () => void copyText(artifactPreview.resolvedPath || artifactPreview.filePath, '已复制路径'),
+              }, '复制路径') : null,
+              artifactPreview.isRemote
+                ? h('a', {
+                  href: artifactPreview.filePath,
+                  target: '_blank',
+                  rel: 'noopener noreferrer',
+                  className: 'sa-btn sa-btn-primary sa-btn-sm',
+                }, '新标签打开')
+                : h('button', {
+                  type: 'button',
+                  className: 'sa-btn sa-btn-primary sa-btn-sm',
+                  'data-testid': 'artifact-preview-open-external',
+                  onClick: () => void openArtifactExternal(artifactPreview.resolvedPath || artifactPreview.filePath, artifactPreview.ctx),
+                }, artifactPreview.kind === 'html' ? '在浏览器打开' : '在系统中打开'),
+              h('button', {
+                type: 'button',
+                className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                'data-testid': 'artifact-preview-close',
+                onClick: () => setArtifactPreview(null),
+              }, '关闭'),
+            ),
+          ),
+          h('div', {
+            className: `sa-preview-body${artifactPreview.kind === 'html' && artifactPreview.viewMode !== 'source' && !artifactPreview.loading && !artifactPreview.error ? ' is-iframe' : (artifactPreview.kind === 'image' && !artifactPreview.loading && !artifactPreview.error ? ' is-image' : '')}`,
+          },
+          artifactPreview.loading
+            ? h('div', { className: 'sa-section-sub' }, '正在读取文件内容…')
+            : (artifactPreview.error
+              ? h('div', { className: 'sa-md-img-error' },
+                h('div', null, `无法预览文件：${artifactPreview.error}`),
+                h('div', { className: 'sa-md-img-error-path' }, artifactPreview.filePath),
+                h('div', { className: 'sa-row-actions' },
+                  !artifactPreview.isRemote ? h('button', {
+                    type: 'button', className: 'sa-btn sa-btn-sm',
+                    onClick: () => void openArtifactExternal(artifactPreview.filePath, artifactPreview.ctx),
+                  }, '在系统中打开') : null,
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => setArtifactPreview(null) }, '关闭'),
+                ),
+              )
+              : (artifactPreview.kind === 'html'
+                ? (artifactPreview.viewMode === 'source'
+                  ? h('pre', { className: 'sa-md-pre sa-preview-code' }, h('code', null, artifactPreview.content || ''))
+                  : h('iframe', {
+                    'data-testid': 'artifact-preview-iframe',
+                    className: 'sa-preview-iframe',
+                    title: artifactPreview.name || 'HTML 预览',
+                    sandbox: 'allow-scripts allow-forms allow-modals allow-popups',
+                    srcDoc: artifactPreview.content || '',
+                  }))
+                : (artifactPreview.kind === 'image'
+                  ? h('img', {
+                    'data-testid': 'artifact-preview-img',
+                    src: artifactPreview.dataUrl,
+                    alt: artifactPreview.alt || artifactPreview.name,
+                    className: `sa-preview-img${artifactPreview.zoomFull ? ' is-full' : ''}`,
+                    onClick: () => setArtifactPreview((prev: any) => prev ? { ...prev, zoomFull: !prev.zoomFull } : prev),
+                  })
+                  : (artifactPreview.kind === 'markdown'
+                    ? (artifactPreview.viewMode === 'source'
+                      ? h('pre', { className: 'sa-md-pre sa-preview-code' }, h('code', null, artifactPreview.content || ''))
+                      : renderMarkdown(
+                        h,
+                        artifactPreview.content || '',
+                        makeMdOpts(
+                          { ...(artifactPreview.ctx || {}), baseDir: pathDirname(artifactPreview.resolvedPath || artifactPreview.filePath || '') },
+                          { pushHistory: true },
+                        ),
+                      ))
+                    : (artifactPreview.kind === 'binary'
+                      ? h('div', { className: 'sa-preview-binary' },
+                        h('div', { style: { fontSize: 32 } }, '📄'),
+                        h('strong', { style: { color: 'var(--sa-fg)' } }, artifactPreview.name),
+                        h('div', { className: 'sa-mono', style: { fontSize: 12 } }, `${fmtBytes(artifactPreview.sizeBytes)}${artifactPreview.mimeType ? ` · ${artifactPreview.mimeType}` : ''}`),
+                        h('div', { className: 'sa-section-sub' }, '此文件类型为二进制格式，暂不支持内嵌文本预览。'),
+                        h('button', {
+                          type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
+                          onClick: () => void openArtifactExternal(artifactPreview.resolvedPath || artifactPreview.filePath, artifactPreview.ctx),
+                        }, '在系统中打开'),
+                      )
+                      : h('pre', { className: 'sa-md-pre sa-preview-code' }, h('code', null, artifactPreview.content || ''))))))),
+          ),
+          ),
           ) : null,
         )
       }

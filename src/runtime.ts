@@ -9,8 +9,9 @@
  * - Clean concurrency slot accounting (pending questions release their slot)
  */
 
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -29,6 +30,7 @@ import {
   readDecisionKeys,
   readPersistedSettings,
   resolveSettings,
+  resolveWorktreeRoot,
   writeDecisionKey,
   writePersistedSettings,
 } from './config.ts'
@@ -95,11 +97,13 @@ import {
   getTrackQaPath,
   readProofArtifactFile,
   readQaHistory,
+  readReportArtifactFile,
   readSessionReportFile,
+  resolveReportArtifactPath,
   synthesizeTrackSummaryWithLlm,
   writeSessionReport,
 } from './reports.ts'
-import type { TrackSubReportInput } from './reports.ts'
+import type { ReportArtifactPayload, TrackSubReportInput } from './reports.ts'
 import { isQuestionOpen, sortQuestions, SuperAgentStore } from './store.ts'
 import { applyPullClaim } from './claim-pull.ts'
 import type { PullSnapshot } from './claim-pull.ts'
@@ -427,6 +431,8 @@ export class SuperAgentRuntime {
   private routerPumpInflight?: Promise<number>
   private lastRouterTurnError?: { code?: string; message: string; at: number; retryable: boolean; sessionId?: string }
   private workerToolsBound = new WeakSet<Agent>()
+  /** Optional test hook overriding OS-level external file opening. */
+  openExternalHandler?: (resolvedPath: string) => Promise<void> | void
 
   constructor(ctx: Context, initialConfig: Partial<SuperAgentSettings>) {
     this.ctx = ctx
@@ -4129,6 +4135,159 @@ export class SuperAgentRuntime {
     const ws = this.store.getWorkspace(managed.workspaceId)
     const allowedDirs = getAllowedProofDirsForSession(managed, ws?.cwd)
     return readProofArtifactFile(allowedDirs, filePath)
+  }
+
+  private getArtifactRootsContext(opts?: {
+    sessionId?: string
+    trackId?: string
+    ticketId?: string
+    baseDir?: string
+  }): { allowedRoots: string[]; baseDirs: string[] } {
+    const allowedSet = new Set<string>()
+    const addAllowed = (p?: string) => {
+      if (!p || !p.trim()) return
+      try {
+        allowedSet.add(path.resolve(p))
+      } catch { /* ignore */ }
+    }
+
+    const rawBaseDirs: string[] = []
+    const addBase = (p?: string) => {
+      if (!p || !p.trim()) return
+      try {
+        const resolved = path.resolve(p)
+        if (!rawBaseDirs.includes(resolved)) rawBaseDirs.push(resolved)
+      } catch { /* ignore */ }
+    }
+
+    const addSessionPaths = (s: ManagedSession | undefined) => {
+      if (!s) return
+      const ws = this.store.getWorkspace(s.workspaceId)
+      if (s.worktree?.path) {
+        addAllowed(s.worktree.path)
+        addBase(s.worktree.path)
+      }
+      if (ws?.cwd) {
+        addAllowed(ws.cwd)
+        addBase(ws.cwd)
+      }
+      if (s.acceptance?.proof?.dir) {
+        addAllowed(s.acceptance.proof.dir)
+        addBase(s.acceptance.proof.dir)
+      }
+      if (s.worktree?.baseRepo) {
+        addAllowed(s.worktree.baseRepo)
+        addBase(s.worktree.baseRepo)
+      }
+      if (s.reportFile) {
+        addAllowed(path.dirname(s.reportFile))
+      }
+    }
+
+    const session = opts?.sessionId ? this.store.getSession(opts.sessionId) : undefined
+    addSessionPaths(session)
+
+    const effectiveTrackId = opts?.trackId || session?.trackId
+    if (effectiveTrackId) {
+      const track = this.store.data.tracks.find(t => t.id === effectiveTrackId)
+      if (track) {
+        if (track.trackDir) {
+          addAllowed(track.trackDir)
+          addBase(track.trackDir)
+        }
+        const linked = this.store.data.sessions.filter(
+          s => s.trackId === track.id || track.sessionIds.includes(s.id),
+        )
+        for (const s of linked) addSessionPaths(s)
+      }
+    }
+
+    if (opts?.ticketId) {
+      const ticket = this.store.getTicket(opts.ticketId)
+      const linkedIds = new Set<string>()
+      for (const s of this.store.data.sessions) {
+        if (s.ticketId === opts.ticketId || s.ticketKey === opts.ticketId) linkedIds.add(s.id)
+      }
+      if (ticket?.assignments) {
+        for (const a of ticket.assignments) if (a.sessionId) linkedIds.add(a.sessionId)
+      }
+      for (const sid of linkedIds) addSessionPaths(this.store.getSession(sid))
+    }
+
+    // Configured roots
+    if (this.settings.worktreeRoot) {
+      try {
+        const resolvedWtRoot = resolveWorktreeRoot(this.settings.worktreeRoot)
+        if (resolvedWtRoot) addAllowed(resolvedWtRoot)
+      } catch { /* ignore invalid configured worktreeRoot */ }
+    }
+    addAllowed(this.settings.newProjectRoot)
+    addAllowed(this.settings.scratchRoot)
+    addAllowed(this.settings.tracksDir)
+    addAllowed(this.settings.stateDir)
+    addAllowed(path.join(homedir(), '.dsh', 'proof'))
+
+    // Registered workspaces, repos, worktrees, and managed sessions
+    for (const ws of this.store.data.workspaces) addAllowed(ws.cwd)
+    for (const r of this.store.data.gitlabRepos) addAllowed(r.localPath)
+    for (const r of this.store.data.githubRepos) addAllowed(r.localPath)
+    for (const wt of this.store.data.worktrees) addAllowed(wt.path)
+    for (const s of this.store.data.sessions) addAllowed(s.worktree?.path)
+
+    const allowedRoots = [...allowedSet]
+    const baseDirs: string[] = []
+
+    // Only honor client-supplied baseDir FIRST if it is already inside allowedRoots;
+    // never add baseDir to allowedRoots.
+    if (opts?.baseDir && opts.baseDir.trim()) {
+      try {
+        const resolvedBase = path.resolve(opts.baseDir)
+        const realRoots = allowedRoots.map((r) => {
+          try { return existsSync(r) ? realpathSync(r) : r } catch { return r }
+        })
+        const realBase = existsSync(resolvedBase) ? realpathSync(resolvedBase) : resolvedBase
+        const contained = allowedRoots.some(r => resolvedBase === r || resolvedBase.startsWith(r + path.sep))
+          || realRoots.some(r => realBase === r || realBase.startsWith(r + path.sep))
+        if (contained) baseDirs.push(realBase)
+      } catch { /* ignore */ }
+    }
+    for (const b of rawBaseDirs) {
+      if (!baseDirs.includes(b)) baseDirs.push(b)
+    }
+    return { allowedRoots, baseDirs }
+  }
+
+  async readReportArtifact(opts: {
+    filePath: string
+    sessionId?: string
+    trackId?: string
+    ticketId?: string
+    baseDir?: string
+  }): Promise<ReportArtifactPayload> {
+    const { allowedRoots, baseDirs } = this.getArtifactRootsContext(opts)
+    return readReportArtifactFile(allowedRoots, opts.filePath, baseDirs)
+  }
+
+  async openReportArtifactExternal(opts: {
+    filePath: string
+    sessionId?: string
+    trackId?: string
+    ticketId?: string
+    baseDir?: string
+  }): Promise<{ ok: true; resolvedPath: string; name: string }> {
+    const { allowedRoots, baseDirs } = this.getArtifactRootsContext(opts)
+    const resolvedPath = resolveReportArtifactPath(allowedRoots, opts.filePath, baseDirs)
+    const name = path.basename(resolvedPath)
+    if (this.openExternalHandler) {
+      await this.openExternalHandler(resolvedPath)
+      return { ok: true, resolvedPath, name }
+    }
+    const cmd = process.platform === 'darwin'
+      ? 'open'
+      : (process.platform === 'win32' ? 'explorer.exe' : 'xdg-open')
+    const child = spawn(cmd, [resolvedPath], { detached: true, stdio: 'ignore' })
+    child.unref()
+    return { ok: true, resolvedPath, name }
   }
 
   /** Soft-gate action: send a worker back to collect proof-it-works evidence and report back. */
