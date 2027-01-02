@@ -273,7 +273,7 @@ export class TicketRemoteSync {
   queueAskAnswered(ticketId: string, askId: string, opts: { by: string; decision: string }): OutboundMessage | undefined {
     if (this.deps.settings().syncDecisionRequestsToRemote === false) return undefined
     const ticket = this.store.data.tickets.find(t => t.id === ticketId)
-    if (!ticket) return undefined
+    if (!ticket || !ticketMayWritePublicly(ticket)) return undefined
     const target = ticketRemoteIssueTarget(ticket)
     if (!target) return undefined
     const rec = ticket.remoteAskComments?.[askId]
@@ -460,7 +460,7 @@ export async function fetchPullCiState(clients: SourceClientOptions, provider: '
   }
   const opts = clients.gitlab()
   if (!opts) return 'unknown' as const
-  return await fetchGitLabMergeRequestPipelineState(opts, repo, number)
+  return await fetchGitLabMergeRequestPipelineState(opts, repo, number, ref)
 }
 
 /** Executes the provider's preferred merge API with an expected head sha. */

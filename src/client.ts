@@ -5043,7 +5043,7 @@ void (function dshSuperAgentClient() {
                   h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => setTab('settings') }, '设置'),
                 ),
               ) : null,
-              ...warnRepos.map((r: any) => h('div', { key: r.repo, className: 'sa-row' },
+              ...warnRepos.map((r: any) => h('div', { key: `${r.provider}:${r.repo}`, className: 'sa-row' },
                 h('div', { className: 'sa-row-main' },
                   h('span', { className: 'sa-dot warn' }),
                   h('div', { className: 'sa-row-body' },
@@ -5051,7 +5051,12 @@ void (function dshSuperAgentClient() {
                     h('div', { className: 'sa-row-desc' }, r.statusNote || '请检查 Host / Token / 网络连通性'),
                   ),
                 ),
-                h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('gitlab/poll', { repo: r.repo }, `已重试轮询 ${r.repo}`) }, '重试'),
+                h('button', {
+                  type: 'button',
+                  className: 'sa-btn sa-btn-sm',
+                  'data-testid': `warn-repo-retry-${r.provider}-${r.repo}`,
+                  onClick: () => void runRpc(r.provider === 'github' ? 'github/poll' : 'gitlab/poll', { repo: r.repo }, `已重试轮询 ${r.repo}`),
+                }, '重试'),
               )),
               !paused && !routerHasError && warnRepos.length === 0
                 ? h('div', { className: 'sa-quiet' }, h('span', { className: 'sa-dot inline ok' }), '系统运行正常，暂无异常。')

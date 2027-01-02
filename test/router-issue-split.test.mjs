@@ -4,49 +4,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SuperAgentRuntime } from '../lib/index.js'
-
-function createHost() {
-  const agents = new Map()
-  const created = []
-  const prompts = []
-  let seq = 0
-  const ensureAgent = (id) => {
-    if (!agents.has(id)) {
-      agents.set(id, {
-        id,
-        steer: async (m) => { prompts.push({ kind: 'steer', id, msg: m }) },
-        followup: async (m) => { prompts.push({ kind: 'followup', id, msg: m }) },
-      })
-    }
-    return agents.get(id)
-  }
-  const controller = {
-    create: async ({ agentPreset }) => {
-      const id = `sess_${++seq}`
-      created.push({ id, agentPreset })
-      ensureAgent(id)
-      return { sessionId: id }
-    },
-    rename: async () => ({}),
-    selectModel: async () => ({}),
-    resolveAgent: async (id) => ({ agent: ensureAgent(String(id)) }),
-    cancel: () => {},
-  }
-  const ctx = {
-    get: (name) => {
-      if (name === 'sessionController') return controller
-      if (name === 'workspaceRegistry') return { create: async (cwd, name) => ({ id: `hs_${name}`, title: name, cwd }) }
-      if (name === 'llm') return undefined
-      return undefined
-    },
-    on: () => () => {},
-    logger: { info: () => {}, warn: () => {} },
-  }
-  return { ctx, agents, created, prompts, ensureAgent }
-}
+import { createMockRuntimeHost } from './helpers/test-fixtures.mjs'
 
 function seedRuntime(dir) {
-  const host = createHost()
+  const host = createMockRuntimeHost()
   const runtime = new SuperAgentRuntime(host.ctx, {
     stateDir: dir, routerProvider: 'mock', routerModel: 'm1', maxConcurrentWorkers: 6, defaultWorktreeIsolation: false,
   })

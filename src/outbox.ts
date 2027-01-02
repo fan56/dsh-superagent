@@ -171,8 +171,6 @@ export class Outbox {
   }
 
   private async deliver(msg: OutboundMessage): Promise<boolean> {
-    const base = this.opts.baseDelayMs ?? 5000
-    const max = this.opts.maxDelayMs ?? 300_000
     if (msg.op === 'createIssue') {
       const created = await this.transport.createIssue(msg)
       msg.state = 'sent'
@@ -218,16 +216,7 @@ export class Outbox {
           msg.updatedAt = this.now()
           return true
         }
-        // missing: fall through to create
-      }
-      const existing = await this.transport.findComment(msg)
-      if (existing) {
-        msg.targetCommentId = existing
-        msg.state = 'sent'
-        msg.attempts += 1
-        msg.updatedAt = this.now()
-        this.opts.onCommentUpdated?.(msg, existing)
-        return true
+        // outcome === 'missing': fall straight through to createComment (never silently mark sent).
       }
       const created = await this.transport.createComment(msg)
       msg.targetCommentId = created.commentId
@@ -254,7 +243,5 @@ export class Outbox {
     msg.updatedAt = this.now()
     this.opts.onCommentUpdated?.(msg, created.commentId)
     return true
-    void base
-    void max
   }
 }

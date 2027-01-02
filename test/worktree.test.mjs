@@ -13,18 +13,9 @@ import {
   gcWorktrees,
   gcOrphanWorktrees,
 } from '../lib/index.js'
+import { initTempGitRepo } from './helpers/test-fixtures.mjs'
 
-function initTempRepo(baseDir) {
-  const repoDir = path.join(baseDir, 'repo')
-  execFileSync('mkdir', ['-p', repoDir])
-  execFileSync('git', ['init'], { cwd: repoDir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir })
-  writeFileSync(path.join(repoDir, 'README.md'), 'hello\n', 'utf8')
-  execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
-  return repoDir
-}
+const initTempRepo = initTempGitRepo
 
 test('worktree lifecycle: clean auto-clean, dirty retention, unmerged retention, force cleanup, and orphan GC', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sa-wt-'))

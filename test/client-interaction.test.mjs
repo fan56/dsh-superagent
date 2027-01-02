@@ -363,7 +363,9 @@ function mountClient(runtime, options = {}) {
       const env = JSON.parse(init.body)
       state.pendingFetch++
       try {
-        const value = await dispatchRpc(runtime, endpointOf(url), env.payload)
+        const ep = endpointOf(url)
+        options.onRpc?.(ep, env.payload)
+        const value = await dispatchRpc(runtime, ep, env.payload)
         return { json: async () => ({ type: 'server-response', rpcId: env.rpcId, result: { ok: true, value } }) }
       } catch (err) {
         return {
@@ -2100,6 +2102,44 @@ test('T-28 UI: Router error banner, Ticket/Session error boxes, and clickable se
     const sErrBox = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'session-error-box')[0]
     assert.ok(sErrBox, 'session error box rendered')
     assert.ok(textOf(sErrBox).includes('UNSUPPORTED_REASONING_EFFORT'))
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Overview warnRepos retry calls github/poll for GitHub and gitlab/poll for GitLab with unique keys', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-warn-poll-'))
+  let ui
+  try {
+    const rpcCalls = []
+    const host = createFakeRuntimeHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, defaultWorktreeIsolation: false })
+    runtime.store.data.githubRepos.push({
+      provider: 'github', repo: 'fan56/shared-name', localPath: dir, enabled: true, status: 'warn', statusNote: 'rate limited',
+      arrived24h: 0, filtered24h: 0, createdAt: 1, updatedAt: 1,
+    })
+    runtime.store.data.gitlabRepos.push({
+      provider: 'gitlab', repo: 'fan56/shared-name', localPath: dir, enabled: true, status: 'warn', statusNote: '502 bad gateway',
+      arrived24h: 0, filtered24h: 0, createdAt: 1, updatedAt: 1,
+    })
+    ui = mountClient(runtime, {
+      onRpc: (endpoint, payload) => {
+        rpcCalls.push({ endpoint, payload })
+      },
+    })
+    await ui.settle()
+
+    const ghBtn = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'warn-repo-retry-github-fan56/shared-name')[0]
+    const glBtn = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'warn-repo-retry-gitlab-fan56/shared-name')[0]
+    assert.ok(ghBtn, 'github warn retry button rendered')
+    assert.ok(glBtn, 'gitlab warn retry button rendered')
+    await click(ghBtn)
+    await ui.settle()
+    await click(glBtn)
+    await ui.settle()
+    assert.ok(rpcCalls.some(c => c.endpoint === 'github/poll' && c.payload?.repo === 'fan56/shared-name'), `expected github/poll, got ${JSON.stringify(rpcCalls)}`)
+    assert.ok(rpcCalls.some(c => c.endpoint === 'gitlab/poll' && c.payload?.repo === 'fan56/shared-name'), `expected gitlab/poll, got ${JSON.stringify(rpcCalls)}`)
   } finally {
     ui?.unmount()
     rmSync(dir, { recursive: true, force: true })
