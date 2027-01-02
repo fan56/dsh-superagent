@@ -102,6 +102,8 @@ export function createMockGitHub(initial = {}) {
     comments: { ...(initial.commentsByNumber ?? {}) },
     checks: { ...(initial.checks ?? {}) },
     tags: new Set(initial.tags ?? []),
+    packageVersion: initial.packageVersion ?? '1.2.3',
+    packageVersions: { ...(initial.packageVersions ?? {}) },
     nextCommentId: 9000,
     nextIssueNumber: initial.nextIssueNumber ?? 500,
     requests: [],
@@ -186,12 +188,16 @@ export function createMockGitHub(initial = {}) {
         const num = Number(m[2])
         const pull = state.pulls[num]
         if (!pull) return json({ message: 'Not Found' }, 404)
+        const mergeCommitSha = pull.mergeCommitSha ?? pull.merge_commit_sha
+          ?? ((pull.merged || pull.merged_at || pull.state === 'merged') ? `merge_sha_${num}` : null)
         return json({
           number: num,
           title: pull.title ?? `PR #${num}`,
           state: pull.state ?? 'open',
           draft: Boolean(pull.draft),
           merged_at: pull.merged_at ?? null,
+          merge_commit_sha: mergeCommitSha,
+          base: { ref: pull.baseRef ?? pull.base_ref ?? 'main' },
           mergeable: pull.mergeable !== false,
           html_url: pull.html_url ?? `http://mock/${m[1]}/pull/${num}`,
           head: {
@@ -218,8 +224,21 @@ export function createMockGitHub(initial = {}) {
         const num = Number(m[2])
         state.merges.push({ repo: m[1], number: num, body })
         const pull = state.pulls[num]
-        if (pull) { pull.state = 'closed'; pull.merged_at = new Date().toISOString(); pull.merged = true }
+        if (pull) {
+          pull.state = 'closed'
+          pull.merged_at = new Date().toISOString()
+          pull.merged = true
+          pull.merge_commit_sha = pull.merge_commit_sha ?? `merge_sha_${num}`
+        }
         return json({ merged: true, message: 'merged' })
+      }
+      m = /^\/api\/v3\/repos\/([^/]+\/[^/]+)\/contents\/package\.json$/.exec(p)
+      if (m && req.method === 'GET') {
+        const version = state.packageVersions[m[1]] ?? state.packageVersion
+        return json({
+          encoding: 'base64',
+          content: Buffer.from(JSON.stringify({ name: 'mock-pkg', version })).toString('base64'),
+        })
       }
       m = /^\/api\/v3\/repos\/([^/]+\/[^/]+)\/commits\/([^/]+)\/check-runs$/.exec(p)
       if (m && req.method === 'GET') {
@@ -235,7 +254,7 @@ export function createMockGitHub(initial = {}) {
       }
       m = /^\/api\/v3\/repos\/([^/]+\/[^/]+)\/releases$/.exec(p)
       if (m && req.method === 'POST') {
-        state.releases.push({ repo: m[1], tag: body.tag_name, body: body.body })
+        state.releases.push({ repo: m[1], tag: body.tag_name, body: body.body, targetCommitish: body.target_commitish })
         state.tags.add(body.tag_name)
         return json({ id: 8000 + state.releases.length, html_url: `http://mock/${m[1]}/releases/${body.tag_name}` }, 201)
       }

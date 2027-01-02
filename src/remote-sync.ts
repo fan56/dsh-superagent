@@ -14,6 +14,7 @@ import {
   createGitHubRelease,
   fetchGitHubCheckState,
   fetchGitHubPull,
+  githubApiRequest,
   listGitHubIssueComments,
   listOpenGitHubPulls,
   mergeGitHubPull,
@@ -476,18 +477,76 @@ export async function mergeProviderPull(clients: SourceClientOptions, provider: 
 }
 
 /** Releases a tag idempotently via provider API (checks existing tag first). */
-export async function releaseProviderTag(clients: SourceClientOptions, provider: 'github' | 'gitlab', repo: string, tag: string, body = '') {
+export async function remoteTagExists(clients: SourceClientOptions, provider: 'github' | 'gitlab', repo: string, tag: string): Promise<boolean> {
+  if (provider === 'github') {
+    const opts = clients.github()
+    if (!opts) throw new Error('GitHub is not configured')
+    return githubRefExists(opts, repo, `tags/${tag}`)
+  }
+  const opts = clients.gitlab()
+  if (!opts) throw new Error('GitLab is not configured')
+  return gitlabTagExists(opts, repo, tag)
+}
+
+/** Reads package.json `version` from the provider at the given ref (fail-closed on missing/empty). */
+export async function fetchRemotePackageJsonVersion(
+  clients: SourceClientOptions,
+  provider: 'github' | 'gitlab',
+  repo: string,
+  ref?: string,
+): Promise<string> {
+  let content: string | undefined
+  let encoding: string | undefined
+  if (provider === 'github') {
+    const opts = clients.github()
+    if (!opts) throw new Error('GitHub is not configured')
+    const raw = await githubApiRequest<{ content?: string; encoding?: string }>(
+      opts,
+      'GET',
+      `/repos/${repo}/contents/package.json${ref ? `?ref=${encodeURIComponent(ref)}` : ''}`,
+    )
+    content = raw?.content
+    encoding = raw?.encoding
+  } else {
+    const opts = clients.gitlab()
+    if (!opts) throw new Error('GitLab is not configured')
+    const raw = await gitlabApiRequest<{ content?: string; encoding?: string }>(
+      opts,
+      'GET',
+      `projects/${encodeURIComponent(repo)}/repository/files/package.json?ref=${encodeURIComponent(ref ?? 'main')}`,
+    )
+    content = raw?.content
+    encoding = raw?.encoding
+  }
+  if (!content) throw new Error(`remote package.json missing on ${repo}@${ref ?? 'default'}`)
+  const text = encoding === 'base64'
+    ? Buffer.from(content.replace(/\s+/g, ''), 'base64').toString('utf8')
+    : content
+  const version = String(JSON.parse(text)?.version ?? '').trim()
+  if (!version) throw new Error(`remote package.json has no version on ${repo}`)
+  return version
+}
+
+/** Releases a tag idempotently via provider API (checks existing tag first). */
+export async function releaseProviderTag(
+  clients: SourceClientOptions,
+  provider: 'github' | 'gitlab',
+  repo: string,
+  tag: string,
+  body = '',
+  targetCommitish?: string,
+) {
   if (provider === 'github') {
     const opts = clients.github()
     if (!opts) throw new Error('GitHub is not configured')
     if (await githubRefExists(opts, repo, `tags/${tag}`)) return { skipped: true as const, tag }
-    await createGitHubRelease(opts, repo, { tag, body })
+    await createGitHubRelease(opts, repo, { tag, body, ...(targetCommitish ? { targetCommitish } : {}) })
     return { skipped: false as const, tag }
   }
   const opts = clients.gitlab()
   if (!opts) throw new Error('GitLab is not configured')
   if (await gitlabTagExists(opts, repo, tag)) return { skipped: true as const, tag }
-  await createGitLabRelease(opts, repo, { tag, description: body })
+  await createGitLabRelease(opts, repo, { tag, description: body, ...(targetCommitish ? { ref: targetCommitish } : {}) })
   return { skipped: false as const, tag }
 }
 

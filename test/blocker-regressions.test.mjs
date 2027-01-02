@@ -47,12 +47,13 @@ test('B2/B3: merge authorization intent is fail-closed, grant snapshots targets/
   assert.equal(authorizationCovers({ repo: 'fan56/x', number: 22 }, ticket.mergeAuthorization), false, 'consumed authorization never covers a new PR')
 })
 
-test('B3: concurrent processMergeAuthorization merges once; real-workspace release is blocked without touching package.json or tagging', async () => {
+test('B3: concurrent processMergeAuthorization merges once; real-workspace release creates a provider tag from remote package.json without touching local package.json', async () => {
   const repo = 'fan56/blocker-repo'
   const workspaceDir = mkdtempSync(path.join(tmpdir(), 'sa-b3-ws-'))
   initRepo(workspaceDir)
-  writeFileSync(path.join(workspaceDir, 'package.json'), JSON.stringify({ name: 'real-ws', version: '1.2.3' }, null, 2))
+  writeFileSync(path.join(workspaceDir, 'package.json'), JSON.stringify({ name: 'real-ws', version: '9.9.9' }, null, 2))
   const mock = createMockGitHub({
+    packageVersion: '1.2.3',
     pulls: { 51: { title: 'own PR', state: 'open', headBranch: 'sa/t-51-x', body: 'Fix\n<!-- dsh-superagent:ticket=T-51 -->', author: 'fan56', headSha: 'h51', headRepo: repo, labels: ['superagent'] } },
   })
   const base = await listen(mock.server)
@@ -78,10 +79,14 @@ test('B3: concurrent processMergeAuthorization merges once; real-workspace relea
       runtime.processMergeAuthorization('T-51'),
     ])
     assert.equal(mock.state.merges.length, 1, 'concurrent merge authorization must perform exactly one merge')
-    assert.equal(mock.state.releases.length, 0, 'real workspace release must not create a tag/release')
-    assert.equal(JSON.parse(readFileSync(path.join(workspaceDir, 'package.json'), 'utf8')).version, '1.2.3', 'real workspace package.json untouched')
-    const blocked = [...(a.blocked ?? []), ...(b.blocked ?? [])]
-    assert.ok(blocked.some(x => /release blocked/i.test(String(x))), `release blocked expected: ${JSON.stringify({ a, b })}`)
+    assert.equal(mock.state.releases.length, 1, 'real workspace release must create exactly one tag/release')
+    assert.equal(mock.state.releases[0].tag, 'v1.2.3', 'tag version must come from remote package.json at the merged commit')
+    assert.equal(mock.state.releases[0].targetCommitish, 'merge_sha_51', 'release must target the merge commit')
+    assert.equal(JSON.parse(readFileSync(path.join(workspaceDir, 'package.json'), 'utf8')).version, '9.9.9', 'real workspace package.json untouched')
+    const released = [...(a.released ?? []), ...(b.released ?? [])]
+    assert.ok(released.includes('v1.2.3'), `released must include v1.2.3: ${JSON.stringify({ a, b })}`)
+    const ticket = runtime.store.getTicket('T-51')
+    assert.equal(ticket.mergeAuthorization.releaseProgress['fan56/blocker-repo#51']?.status, 'released')
   } finally {
     runtime.stop(); await close(mock.server); rmSync(stateDir, { recursive: true, force: true }); rmSync(workspaceDir, { recursive: true, force: true })
   }

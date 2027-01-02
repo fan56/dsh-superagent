@@ -194,6 +194,7 @@ export function consumeMergeAuthorization(ticket: TicketRecord, pr: Pick<TicketP
 
 export interface AuthorizationIntent {
   scope: 'merge' | 'merge_and_release'
+  releaseOnly?: boolean
   explicitTargets?: Array<{ repo: string; number: number }>
 }
 
@@ -274,13 +275,17 @@ export function parseMergeAuthorizationIntent(text: string): AuthorizationIntent
   if (INTENT_HOLD_RE.test(s)) return undefined
   const asksMerge = INTENT_MERGE_RE.test(s)
   const asksRelease = INTENT_RELEASE_RE.test(s)
-  // Release wording only elevates the scope of an explicit merge directive; it never
-  // authorizes a merge on its own.
-  if (!asksMerge) return undefined
+  // A directive that mentions neither merge nor release authorizes nothing.
+  if (!asksMerge && !asksRelease) return undefined
   const stripped = stripLeadingFillers(s)
   const affirmative = INTENT_AFFIRM_RE.test(s) || INTENT_STARTS_WITH_VERB_RE.test(stripped)
   if (!affirmative) return undefined
   const explicitTargets = parseExplicitTargets(s)
+  // Pure release wording authorizes releasing already-merged targets only; it never
+  // authorizes merging an open PR.
+  if (!asksMerge && asksRelease) {
+    return { scope: 'merge_and_release', releaseOnly: true, ...(explicitTargets ? { explicitTargets } : {}) }
+  }
   return { scope: asksRelease ? 'merge_and_release' : 'merge', ...(explicitTargets ? { explicitTargets } : {}) }
 }
 
@@ -305,6 +310,7 @@ export function grantMergeAuthorization(ticket: TicketRecord, input: {
   grantedBy: string
   quote: string
   scope: 'merge' | 'merge_and_release'
+  releaseOnly?: boolean
   targetPrs?: Array<{ repo: string; number: number }>
   now?: number
 }): MergeAuthorization {
@@ -333,14 +339,19 @@ export function grantMergeAuthorization(ticket: TicketRecord, input: {
     const pr = ticket.ownPrs.find(p => p.repo.toLowerCase() === t.repo.toLowerCase() && p.number === t.number)
     if (pr?.headSha) authorizedHeadShas[mergeTargetKey(t)] = pr.headSha
   }
+  // Preserve previously recorded release progress across re-grants so an already
+  // released target can never be released twice by a fresh authorization.
+  const prevReleaseProgress = ticket.mergeAuthorization?.releaseProgress
   const auth: MergeAuthorization = {
     id: `auth_${ticket.id}_${now}`,
     grantedBy: input.grantedBy,
     grantedAt: now,
     quote: input.quote,
     scope: input.scope,
+    ...(input.releaseOnly ? { releaseOnly: true } : {}),
     targetPrs: targets,
     ...(Object.keys(authorizedHeadShas).length > 0 ? { authorizedHeadShas } : {}),
+    ...(prevReleaseProgress && Object.keys(prevReleaseProgress).length > 0 ? { releaseProgress: { ...prevReleaseProgress } } : {}),
   }
   ticket.mergeAuthorization = auth
   ticket.updatedAt = now

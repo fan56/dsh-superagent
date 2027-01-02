@@ -627,6 +627,7 @@ export async function dispatchRpc(
         grantedBy: 'user',
         quote,
         scope,
+        ...(body.releaseOnly === true ? { releaseOnly: true } : {}),
         ...(Array.isArray(body.targetPrs) ? {
           targetPrs: body.targetPrs.flatMap(p => isRecord(p) && typeof p.repo === 'string' && typeof p.number === 'number' ? [{ repo: p.repo, number: p.number }] : []),
         } : {}),

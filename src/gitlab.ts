@@ -1237,6 +1237,7 @@ export interface GitLabMergeRequestSnapshot {
   url: string
   branch: string
   sha?: string
+  mergeCommitSha?: string
   author?: string
   body?: string
   state: 'open' | 'merged' | 'closed'
@@ -1253,6 +1254,7 @@ export async function fetchGitLabMergeRequestSnapshot(
   const enc = encodeURIComponent(repo)
   const raw = await gitlabApiRequest<{
     iid?: number; title?: string; web_url?: string; source_branch?: string; sha?: string; state?: string
+    merge_commit_sha?: string | null
     description?: string | null; draft?: boolean; work_in_progress?: boolean; has_conflicts?: boolean
     author?: { username?: string }; source_project?: { path_with_namespace?: string }
   }>(opts, 'GET', `projects/${enc}/merge_requests/${iid}`)
@@ -1264,6 +1266,7 @@ export async function fetchGitLabMergeRequestSnapshot(
     url: raw?.web_url ?? `${normalizeGitLabHost(opts.host)}/${repo}/-/merge_requests/${iid}`,
     branch: String(raw?.source_branch ?? ''),
     ...(raw?.sha ? { sha: raw.sha } : {}),
+    ...(raw?.merge_commit_sha ? { mergeCommitSha: raw.merge_commit_sha } : {}),
     ...(raw?.author?.username ? { author: raw.author.username } : {}),
     ...(typeof raw?.description === 'string' ? { body: raw.description } : {}),
     state,
@@ -1347,13 +1350,14 @@ export async function gitlabTagExists(opts: GitLabClientOptions, repo: string, t
 export async function createGitLabRelease(
   opts: GitLabClientOptions,
   repo: string,
-  params: { tag: string; name?: string; description?: string },
+  params: { tag: string; name?: string; description?: string; ref?: string },
 ): Promise<{ url?: string }> {
   const enc = encodeURIComponent(repo)
   const raw = await gitlabApiRequest<{ _links?: { self?: string } }>(opts, 'POST', `projects/${enc}/releases`, {
     tag_name: params.tag,
     name: params.name ?? params.tag,
     description: params.description ?? '',
+    ...(params.ref ? { ref: params.ref } : {}),
   })
   return { ...(raw?._links?.self ? { url: raw._links.self } : {}) }
 }
