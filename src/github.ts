@@ -729,6 +729,7 @@ export async function pollGitHubRepo(
     watchPrCreate?: boolean
     requireLabelOrMention: boolean
     globalLabels: string
+    trustedLabels?: string
     prLabel?: string
     username?: string
     autoIntakeNewItems?: boolean
@@ -753,6 +754,11 @@ export async function pollGitHubRepo(
     .split(',')
     .map(l => l.trim().toLowerCase())
     .filter(Boolean)
+  const trustedLabelsList = String(rules.trustedLabels ?? '')
+    .split(',')
+    .map(l => l.trim().toLowerCase())
+    .filter(Boolean)
+  const matchLabels = [...new Set([...effectiveLabels, ...trustedLabelsList])]
   const ownerLower = String(rules.username ?? '').trim().replace(/^@/, '').toLowerCase()
   const mentionToken = ownerLower ? `@${ownerLower}` : ''
   const watchPrCreate = rules.watchPrCreate !== false
@@ -760,7 +766,7 @@ export async function pollGitHubRepo(
   const trustBase = {
     selfLogin: ownerLower || undefined,
     allowedAccounts: rules.allowedAccounts ?? [],
-    allowedLabels: effectiveLabels,
+    allowedLabels: matchLabels,
   }
   const trustFor = (author: string, labels: readonly string[], number: number, kind: 'issue' | 'pr') => evaluateTrust({
     ...trustBase,
@@ -786,19 +792,19 @@ export async function pollGitHubRepo(
     const issueUrl = iss.html_url ?? `${normalizeGitHubHost(opts.host)}/${monitor.repo}/${isPr ? 'pull' : 'issues'}/${iss.number}`
     const rawLabels = issueLabelNamesRaw(iss.labels)
     const issueLabels = rawLabels.map(l => l.toLowerCase())
-    const hasLabel = effectiveLabels.length > 0 && effectiveLabels.some(l => issueLabels.includes(l))
+    const hasLabel = matchLabels.length > 0 && matchLabels.some(l => issueLabels.includes(l))
     const desc = String(iss.body ?? '')
     const hasMentionInDesc = Boolean(mentionToken && desc.toLowerCase().includes(mentionToken))
     const author = iss.user?.login ?? iss.author?.login ?? 'unknown'
     const authorRole: GitHubAuthorRole = (ownerLower && author.toLowerCase() === ownerLower) ? 'self' : 'external'
     const trust = trustFor(author, issueLabels, iss.number, isPr ? 'pr' : 'issue')
+    const isSelfAuthor = trust.authorRole === 'self_user'
     const bodyHasTicketMarker = parseTicketIdFromBody(desc) !== undefined
     const bodyHasOwnBotMarker = desc.includes(BOT_MARKER)
     // Label-derived routing hints must never influence ownership or routing.
     const baseLinkedIssues = mergeLinkedIssueNumbers([], parseLinkedIssuesFromText(`${iss.title}\n${desc}`), iss.number)
 
     if (isPr && watchPrCreate && !hasSeenNote(itemKey)) {
-      seenKeysToMark.push(itemKey)
       let headBranch: string | undefined
       try {
         const prSummary = await fetchGitHubPull(opts, monitor.repo, iss.number)
@@ -809,6 +815,7 @@ export async function pollGitHubRepo(
       const ticketKeyHint = parseTicketAnchorFromBranch(headBranch ?? '') ?? undefined
       const managed = isSuperAgentManagedPr({ body: desc, headBranch })
       if (managed && (bodyHasTicketMarker || bodyHasOwnBotMarker || ticketKeyHint)) {
+        seenKeysToMark.push(itemKey)
         linkedPrs.push({
           kind: 'pr_created',
           repo: monitor.repo,
@@ -831,10 +838,13 @@ export async function pollGitHubRepo(
           createdAt: iss.created_at ?? nextCursorIso,
         })
       } else if (isBotUser(iss.user) && !trust.allowedAccount) {
+        seenKeysToMark.push(itemKey)
         filtered.push({ repo: monitor.repo, title: `PR #${iss.number} ${iss.title}`, reason: '忽略机器人创建' })
-      } else if (!autoIntakeNewItems && rules.requireLabelOrMention && !hasLabel && !hasMentionInDesc) {
+      } else if (!autoIntakeNewItems && rules.requireLabelOrMention && !isSelfAuthor && !hasLabel && !hasMentionInDesc) {
+        // Do NOT mark itemKey seen when filtered only by label/@ rule so later rule/label changes can re-intake it.
         filtered.push({ repo: monitor.repo, title: `PR #${iss.number} ${iss.title}`, reason: '未命中 label 或 @提及' })
       } else {
+        seenKeysToMark.push(itemKey)
         accepted.push({
           kind: 'pr_created',
           repo: monitor.repo,
@@ -858,15 +868,18 @@ export async function pollGitHubRepo(
         })
       }
     } else if (!isPr && rules.watchIssueCreate && !hasSeenNote(itemKey)) {
-      seenKeysToMark.push(itemKey)
       if (bodyHasOwnBotMarker || bodyHasTicketMarker) {
         // Ticket-marked or bot-marked issues are already accounted for locally: never create a new Ticket.
+        seenKeysToMark.push(itemKey)
         filtered.push({ repo: monitor.repo, title: `Issue #${iss.number} ${iss.title}`, reason: '已带 Ticket/Bot marker，跳过建单' })
       } else if (isBotUser(iss.user) && !trust.allowedAccount) {
+        seenKeysToMark.push(itemKey)
         filtered.push({ repo: monitor.repo, title: `Issue #${iss.number} ${iss.title}`, reason: '忽略机器人创建' })
-      } else if (!autoIntakeNewItems && rules.requireLabelOrMention && !hasLabel && !hasMentionInDesc) {
+      } else if (!autoIntakeNewItems && rules.requireLabelOrMention && !isSelfAuthor && !hasLabel && !hasMentionInDesc) {
+        // Do NOT mark itemKey seen when filtered only by label/@ rule so later rule/label changes can re-intake it.
         filtered.push({ repo: monitor.repo, title: `Issue #${iss.number} ${iss.title}`, reason: '未命中 label 或 @提及' })
       } else {
+        seenKeysToMark.push(itemKey)
         accepted.push({
           kind: 'issue_created',
           repo: monitor.repo,
@@ -910,9 +923,10 @@ export async function pollGitHubRepo(
         }
         const commentAuthor = comment.user?.login ?? 'unknown'
         const commentAuthorRole: GitHubAuthorRole = (ownerLower && commentAuthor.toLowerCase() === ownerLower) ? 'self' : 'external'
+        const isSubscribed = rules.isThreadSubscribed?.(monitor.repo, iss.number, isPr ? 'pr' : 'issue') === true
         const commentTrust = trustFor(commentAuthor, issueLabels, iss.number, isPr ? 'pr' : 'issue')
         const mentioned = Boolean(mentionToken && body.toLowerCase().includes(mentionToken))
-        if (rules.requireLabelOrMention && !hasLabel && !mentioned) {
+        if (rules.requireLabelOrMention && commentTrust.authorRole !== 'self_user' && !isSubscribed && !hasLabel && !mentioned) {
           filtered.push({ repo: monitor.repo, title: `${kindLabel} #${iss.number} 评论 #${comment.id}`, reason: '未命中 label 或 @提及' })
           continue
         }

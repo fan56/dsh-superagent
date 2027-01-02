@@ -167,6 +167,7 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   gitlabWatchIssueComment: true,
   gitlabRequireLabelOrMention: false,
   gitlabIssueLabels: 'superagent',
+  gitlabTrustedLabels: 'muse',
   gitlabGroupScope: '',
   githubEnabled: false,
   githubHost: 'https://github.com',
@@ -180,6 +181,7 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   githubWatchPrCreate: true,
   githubRequireLabelOrMention: false,
   githubIssueLabels: 'superagent',
+  githubTrustedLabels: 'muse',
   githubPrLabel: 'superagent',
   newProjectRoot: DEFAULT_NEW_PROJECT_ROOT,
   scratchRoot: DEFAULT_SCRATCH_ROOT,
@@ -251,6 +253,7 @@ export const Config = z.object({
   gitlabWatchIssueComment: z.boolean().default(true),
   gitlabRequireLabelOrMention: z.boolean().default(false),
   gitlabIssueLabels: z.string().default('superagent'),
+  gitlabTrustedLabels: z.string().default('muse'),
   gitlabGroupScope: z.string().default(''),
   githubEnabled: z.boolean().default(false),
   githubHost: z.string().default('https://github.com'),
@@ -264,6 +267,7 @@ export const Config = z.object({
   githubWatchPrCreate: z.boolean().default(true),
   githubRequireLabelOrMention: z.boolean().default(false),
   githubIssueLabels: z.string().default('superagent'),
+  githubTrustedLabels: z.string().default('muse'),
   githubPrLabel: z.string().default('superagent'),
   newProjectRoot: z.string().default(DEFAULT_NEW_PROJECT_ROOT),
   scratchRoot: z.string().default(DEFAULT_SCRATCH_ROOT),
@@ -314,6 +318,7 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.gitlabHost = String(merged.gitlabHost ?? '').trim()
   merged.gitlabUsername = String(merged.gitlabUsername ?? '').trim().replace(/^@/, '')
   merged.gitlabIssueLabels = String(merged.gitlabIssueLabels ?? 'superagent').trim()
+  merged.gitlabTrustedLabels = String(merged.gitlabTrustedLabels ?? 'muse').trim()
   merged.gitlabPollIntervalSec = Math.max(10, Math.min(600, Math.floor(merged.gitlabPollIntervalSec || 30)))
   merged.gitlabGroupScope = String(merged.gitlabGroupScope ?? '').trim()
   merged.githubHost = String(merged.githubHost ?? '').trim()
@@ -321,6 +326,7 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.githubScope = String(merged.githubScope ?? '').trim()
   merged.githubWatchPrCreate = merged.githubWatchPrCreate !== false
   merged.githubIssueLabels = String(merged.githubIssueLabels ?? 'superagent').trim()
+  merged.githubTrustedLabels = String(merged.githubTrustedLabels ?? 'muse').trim()
   merged.githubPrLabel = String(merged.githubPrLabel ?? 'superagent').trim() || 'superagent'
   merged.githubPollIntervalSec = Math.max(10, Math.min(600, Math.floor(merged.githubPollIntervalSec || 30)))
   merged.scratchRetentionDays = Math.max(1, Math.min(90, Math.floor(merged.scratchRetentionDays || 7)))

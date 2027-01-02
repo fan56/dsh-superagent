@@ -78,7 +78,7 @@ test('GitHub write paths (Ticket creation with remote ledger Issue + Worker disp
     await tick(30)
 
     assertNoLegacyLabels(mock, 'github')
-    assert.equal(mock.state.addedLabels.length, 0, 'no dynamic labels are added on GitHub write paths')
+    assert.ok(mock.state.addedLabels.every(entry => entry.labels.every(l => l === 'superagent')), 'only the static superagent label is added on GitHub write paths')
     assert.ok(mock.state.requests.some(r => r.method === 'GET' && /\/pulls\/71$/.test(r.path)), 'claimPull actually called the PR API')
   } finally {
     runtime.stop(); await close(mock.server); rmSync(stateDir, { recursive: true, force: true })

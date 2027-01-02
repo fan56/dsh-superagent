@@ -8,6 +8,7 @@
  */
 
 import {
+  addGitHubIssueLabels,
   createGitHubCommentRaw,
   createGitHubIssue,
   closeGitHubIssue,
@@ -38,8 +39,8 @@ import {
 import type { GitLabClientOptions } from './gitlab.ts'
 import { Outbox } from './outbox.ts'
 import type { OutboxTransport } from './outbox.ts'
-import { buildAskComment, buildConsumedAskText, buildStatusCard, msgMarker, ticketDecisionPending } from './tickets.ts'
-import type { OutboundMessage, SuperAgentSettings, TicketRecord } from './types.ts'
+import { buildAskComment, buildConsumedAskText, buildStatusCard, msgMarker, threadKey, ticketDecisionPending } from './tickets.ts'
+import type { OutboundMessage, RemoteThreadRef, SuperAgentSettings, TicketRecord } from './types.ts'
 
 export interface SourceClientOptions {
   github(): GitHubClientOptions | undefined
@@ -65,6 +66,11 @@ export function createSourceOutboxTransport(clients: SourceClientOptions): Outbo
       }
       const opts = clients.gitlab()
       if (!opts) throw new Error('GitLab is not configured')
+      if (msg.kind === 'pr') {
+        const enc = encodeURIComponent(msg.repo)
+        const created = await gitlabApiRequest<{ id: number }>(opts, 'POST', `projects/${enc}/merge_requests/${msg.number ?? 0}/notes`, { body: msg.text })
+        return { commentId: String(created.id) }
+      }
       const created = await createGitLabIssueNoteRaw(opts, msg.repo, msg.number ?? 0, msg.text)
       return { commentId: String(created.id) }
     },
@@ -78,6 +84,11 @@ export function createSourceOutboxTransport(clients: SourceClientOptions): Outbo
         }
         const opts = clients.gitlab()
         if (!opts) throw new Error('GitLab is not configured')
+        if (msg.kind === 'pr') {
+          const enc = encodeURIComponent(msg.repo)
+          await gitlabApiRequest(opts, 'PUT', `projects/${enc}/merge_requests/${msg.number ?? 0}/notes/${encodeURIComponent(String(commentId))}`, { body: msg.text })
+          return 'updated'
+        }
         await updateGitLabIssueNote(opts, msg.repo, msg.number ?? 0, commentId, msg.text)
         return 'updated'
       } catch (err) {
@@ -100,6 +111,12 @@ export function createSourceOutboxTransport(clients: SourceClientOptions): Outbo
       }
       const opts = clients.gitlab()
       if (!opts) return undefined
+      if (msg.kind === 'pr') {
+        const enc = encodeURIComponent(msg.repo)
+        const notes = await gitlabApiRequest<Array<{ id: number; body?: string | null }>>(opts, 'GET', `projects/${enc}/merge_requests/${msg.number}/notes?per_page=100`)
+        const hit = Array.isArray(notes) ? notes.find(n => String(n.body ?? '').includes(needle)) : undefined
+        return hit ? String(hit.id) : undefined
+      }
       const notes = await listGitLabIssueNotes(opts, msg.repo, msg.number)
       const hit = notes.find(n => n.body.includes(needle))
       return hit ? String(hit.id) : undefined
@@ -135,6 +152,21 @@ export function createSourceOutboxTransport(clients: SourceClientOptions): Outbo
       if (!opts) throw new Error('GitLab is not configured')
       await closeGitLabIssue(opts, msg.repo, msg.number ?? 0)
     },
+    async addLabels(msg) {
+      const labels = (msg.labels ?? []).map(l => String(l).trim()).filter(Boolean)
+      if (labels.length === 0 || !msg.number) return
+      if (msg.provider === 'github') {
+        const opts = clients.github()
+        if (!opts) throw new Error('GitHub is not configured')
+        await addGitHubIssueLabels(opts, msg.repo, msg.number, labels)
+        return
+      }
+      const opts = clients.gitlab()
+      if (!opts) throw new Error('GitLab is not configured')
+      const enc = encodeURIComponent(msg.repo)
+      const resource = msg.kind === 'pr' ? 'merge_requests' : 'issues'
+      await gitlabApiRequest(opts, 'PUT', `projects/${enc}/${resource}/${msg.number}`, { add_labels: labels.join(',') })
+    },
   }
 }
 
@@ -147,10 +179,42 @@ export function ticketRemoteIssueTarget(ticket: TicketRecord): { provider: 'gith
   return undefined
 }
 
+/**
+ * Deduplicated remote Issue/PR targets synchronized for a Ticket (primary target first).
+ * Context-only subscriptions never receive public outbound writes.
+ */
+export function ticketRemoteTargets(ticket: TicketRecord): RemoteThreadRef[] {
+  const out: RemoteThreadRef[] = []
+  const seen = new Set<string>()
+  const push = (ref: RemoteThreadRef | undefined) => {
+    if (!ref || !ref.repo || !Number.isFinite(ref.number) || ref.number <= 0) return
+    const key = threadKey(ref)
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    out.push({ provider: ref.provider, host: ref.host, repo: ref.repo, number: ref.number, kind: ref.kind })
+  }
+  if (ticket.remoteIssue) {
+    push({ provider: ticket.remoteIssue.provider, host: ticket.remoteIssue.host, repo: ticket.remoteIssue.repo, number: ticket.remoteIssue.number, kind: 'issue' })
+  }
+  if (ticket.origin.thread) push(ticket.origin.thread)
+  for (const th of ticket.threads ?? []) {
+    if (th.mode === 'context') continue
+    push(th.ref)
+  }
+  for (const pr of ticket.ownPrs ?? []) {
+    push({ provider: pr.provider, host: pr.host, repo: pr.repo, number: pr.number, kind: 'pr' })
+  }
+  return out
+}
+
+function formatRemoteTargetLabel(ref: RemoteThreadRef): string {
+  return ref.kind === 'pr' ? `PR #${ref.number}` : `Issue #${ref.number}`
+}
+
 /** True when public remote comments on this Ticket are allowed (stranger triage Tickets stay silent). */
 export function ticketMayWritePublicly(ticket: TicketRecord): boolean {
   if (ticket.origin.provider === 'chat') return true
-  if (ticket.origin.authorRole === 'self_user' || ticket.origin.authorRole === 'whitelisted_bot' || ticket.origin.authorRole === 'system') return true
+  if (ticket.origin.authorRole === 'self_user' || ticket.origin.authorRole === 'system') return true
   if (ticket.origin.trustedHumanInstruction === true) return true
   return ticket.writeAccess === true
 }
@@ -189,12 +253,29 @@ export class TicketRemoteSync {
       onCommentUpdated: (msg, commentId) => {
         const ticket = msg.ticketId ? this.store.data.tickets.find(t => t.id === msg.ticketId) : undefined
         if (!ticket) return
-        if (msg.bodyMarkerKey === 'status-card') ticket.remoteStatusCommentId = commentId
-        else if (msg.bodyMarkerKey?.startsWith('ask=')) {
+        const tKey = threadKey({
+          provider: msg.provider, host: msg.host, repo: msg.repo, number: msg.number ?? 0, kind: msg.kind ?? 'issue',
+        })
+        const primary = ticketRemoteTargets(ticket)[0]
+        const isPrimary = !primary || threadKey(primary) === tKey
+        if (msg.bodyMarkerKey === 'status-card') {
+          if (tKey) ticket.remoteStatusCommentIds = { ...(ticket.remoteStatusCommentIds ?? {}), [tKey]: commentId }
+          if (isPrimary || !ticket.remoteStatusCommentId) ticket.remoteStatusCommentId = commentId
+        } else if (msg.bodyMarkerKey?.startsWith('ask=')) {
           const askId = msg.bodyMarkerKey.slice(4)
+          if (tKey) {
+            const perAsk = { ...(ticket.remoteAskThreadCommentIds?.[askId] ?? {}), [tKey]: commentId }
+            ticket.remoteAskThreadCommentIds = { ...(ticket.remoteAskThreadCommentIds ?? {}), [askId]: perAsk }
+          }
           const rec = ticket.remoteAskComments?.[askId]
-          if (rec) rec.commentId = commentId
-          else ticket.remoteAskComments = { ...(ticket.remoteAskComments ?? {}), [askId]: { commentId, state: 'open', updatedAt: Date.now() } }
+          if (rec) {
+            if (isPrimary || !rec.commentId) rec.commentId = commentId
+          } else {
+            ticket.remoteAskComments = {
+              ...(ticket.remoteAskComments ?? {}),
+              [askId]: { commentId: isPrimary ? commentId : '', state: 'open', updatedAt: this.now() },
+            }
+          }
         }
         this.store.save?.()
       },
@@ -203,39 +284,85 @@ export class TicketRemoteSync {
 
   private now(): number { return this.deps.now ? this.deps.now() : Date.now() }
 
-  /** Queue (coalesced) status card refresh for a trusted Ticket with a remote Issue. */
+  /** Stamp SuperAgent's static ownership/handling label onto every trusted synced Issue/PR target. */
+  queueAddLabels(ticketId: string, labelsOverride?: readonly string[]): OutboundMessage[] {
+    const ticket = this.store.data.tickets.find(t => t.id === ticketId)
+    if (!ticket || !ticketMayWritePublicly(ticket)) return []
+    const targets = ticketRemoteTargets(ticket)
+    if (targets.length === 0) return []
+    const sent: OutboundMessage[] = []
+    for (const target of targets) {
+      const raw = labelsOverride
+        ? [...labelsOverride]
+        : String((target.provider === 'github' ? this.deps.settings().githubIssueLabels : this.deps.settings().gitlabIssueLabels) || 'superagent')
+          .split(',')
+          .map(l => l.trim())
+          .filter(Boolean)
+      const labels = [...new Set(raw.map(l => String(l).trim()).filter(Boolean))]
+      if (labels.length === 0) continue
+      const tKey = threadKey(target)
+      sent.push(this.outbox.enqueue({
+        id: `labels:${ticket.id}:${tKey}`,
+        op: 'addLabels',
+        provider: target.provider,
+        host: target.host,
+        repo: target.repo,
+        number: target.number,
+        kind: target.kind,
+        labels,
+        ticketId: ticket.id,
+        text: labels.join(','),
+      }))
+    }
+    return sent
+  }
+
+  /** Queue (coalesced) status card refresh across every synced remote Issue/PR thread. */
   queueStatusCard(ticketId: string, opts: { summary?: string; pendingDecision?: string; prSummaries?: string[]; now?: number } = {}): OutboundMessage | undefined {
     const ticket = this.store.data.tickets.find(t => t.id === ticketId)
     if (!ticket || !ticketMayWritePublicly(ticket)) return undefined
-    const target = ticketRemoteIssueTarget(ticket)
-    if (!target) return undefined
+    const targets = ticketRemoteTargets(ticket)
+    if (targets.length === 0) return undefined
     const allowDecisionSync = this.deps.settings().syncDecisionRequestsToRemote !== false
     const pending = allowDecisionSync ? (opts.pendingDecision ?? ticketDecisionPending(ticket)) : undefined
+    const syncLinks = targets.length > 1 ? targets.map(formatRemoteTargetLabel) : undefined
     const text = buildStatusCard(ticket, {
       ...(opts.summary ? { summary: opts.summary } : {}),
       ...(pending ? { pendingDecision: pending } : {}),
       ...(opts.prSummaries ? { prSummaries: opts.prSummaries } : {}),
+      ...(syncLinks ? { syncLinks } : {}),
       now: opts.now ?? this.now(),
     })
-    const coalesceKey = `status:${ticket.id}`
-    const priorStatusMessages = this.store.data.outbox.filter(m => m.coalesceKey === coalesceKey).length
-    return this.outbox.enqueue({
-      id: priorStatusMessages === 0 ? `status:${ticket.id}` : `status:${ticket.id}:${priorStatusMessages + 1}`,
-      op: 'updateComment',
-      provider: target.provider,
-      host: target.host,
-      repo: target.repo,
-      number: target.number,
-      kind: 'issue',
-      ...(ticket.remoteStatusCommentId ? { targetCommentId: ticket.remoteStatusCommentId } : {}),
-      bodyMarkerKey: 'status-card',
-      coalesceKey,
-      ticketId: ticket.id,
-      text,
-    })
+    let first: OutboundMessage | undefined
+    for (let idx = 0; idx < targets.length; idx++) {
+      const target = targets[idx]!
+      const tKey = threadKey(target)
+      const savedCommentId = ticket.remoteStatusCommentIds?.[tKey] ?? (idx === 0 ? ticket.remoteStatusCommentId : undefined)
+      const coalesceKey = idx === 0 ? `status:${ticket.id}` : `status:${ticket.id}:${tKey}`
+      const priorStatusMessages = this.store.data.outbox.filter(m => m.coalesceKey === coalesceKey).length
+      const id = idx === 0
+        ? (priorStatusMessages === 0 ? `status:${ticket.id}` : `status:${ticket.id}:${priorStatusMessages + 1}`)
+        : (priorStatusMessages === 0 ? `status:${ticket.id}:${tKey}` : `status:${ticket.id}:${tKey}:${priorStatusMessages + 1}`)
+      const msg = this.outbox.enqueue({
+        id,
+        op: 'updateComment',
+        provider: target.provider,
+        host: target.host,
+        repo: target.repo,
+        number: target.number,
+        kind: target.kind,
+        ...(savedCommentId ? { targetCommentId: savedCommentId } : {}),
+        bodyMarkerKey: 'status-card',
+        coalesceKey,
+        ticketId: ticket.id,
+        text,
+      })
+      if (idx === 0) first = msg
+    }
+    return first
   }
 
-  /** Queue a new ask comment for a decision that needs a human (unless syncDecisionRequestsToRemote is off). */
+  /** Queue a new ask comment for a decision across every synced remote Issue/PR thread. */
   queueAskComment(ticketId: string, askId: string, opts: {
     background: string
     question: string
@@ -246,85 +373,114 @@ export class TicketRemoteSync {
     const ticket = this.store.data.tickets.find(t => t.id === ticketId)
     if (!ticket || !ticketMayWritePublicly(ticket)) return undefined
     if (this.deps.settings().syncDecisionRequestsToRemote === false) return undefined
-    const target = ticketRemoteIssueTarget(ticket)
-    if (!target) return undefined
-    const text = `${buildAskComment({ ticketId: ticket.id, questionId: askId, ...opts })}\n${msgMarker(`ask-${ticket.id}-${askId}`)}`
+    const targets = ticketRemoteTargets(ticket)
+    if (targets.length === 0) return undefined
+    const syncHint = targets.length > 1
+      ? `\n\n**同步关联**：${targets.map(formatRemoteTargetLabel).join(' ↔ ')}（在任一线程下回复即可同步处理）`
+      : ''
     const existing = ticket.remoteAskComments?.[askId]
-    const msg = this.outbox.enqueue({
-      id: `ask-${ticket.id}-${askId}`,
-      op: 'createComment',
-      provider: target.provider,
-      host: target.host,
-      repo: target.repo,
-      number: target.number,
-      kind: 'issue',
-      ...(existing?.commentId ? { targetCommentId: existing.commentId } : {}),
-      bodyMarkerKey: `ask=${askId}`,
-      ticketId: ticket.id,
-      text,
-    })
+    let first: OutboundMessage | undefined
+    for (let idx = 0; idx < targets.length; idx++) {
+      const target = targets[idx]!
+      const tKey = threadKey(target)
+      const id = idx === 0 ? `ask-${ticket.id}-${askId}` : `ask-${ticket.id}-${askId}:${tKey}`
+      const savedCommentId = ticket.remoteAskThreadCommentIds?.[askId]?.[tKey] ?? (idx === 0 ? existing?.commentId : undefined)
+      const text = `${buildAskComment({ ticketId: ticket.id, questionId: askId, ...opts })}${syncHint}\n${msgMarker(id)}`
+      const msg = this.outbox.enqueue({
+        id,
+        op: 'createComment',
+        provider: target.provider,
+        host: target.host,
+        repo: target.repo,
+        number: target.number,
+        kind: target.kind,
+        ...(savedCommentId ? { targetCommentId: savedCommentId } : {}),
+        bodyMarkerKey: `ask=${askId}`,
+        ticketId: ticket.id,
+        text,
+      })
+      if (idx === 0) first = msg
+    }
     if (!existing) {
       ticket.remoteAskComments = { ...(ticket.remoteAskComments ?? {}), [askId]: { commentId: '', state: 'open', updatedAt: this.now() } }
       this.store.save?.()
     }
-    return msg
+    return first
   }
 
-  /** Rewrite the ask comment's banner once a trusted human decision was consumed. */
+  /** Rewrite every synced ask comment's banner once a trusted human decision was consumed. */
   queueAskAnswered(ticketId: string, askId: string, opts: { by: string; decision: string }): OutboundMessage | undefined {
     if (this.deps.settings().syncDecisionRequestsToRemote === false) return undefined
     const ticket = this.store.data.tickets.find(t => t.id === ticketId)
     if (!ticket || !ticketMayWritePublicly(ticket)) return undefined
-    const target = ticketRemoteIssueTarget(ticket)
-    if (!target) return undefined
+    const targets = ticketRemoteTargets(ticket)
+    if (targets.length === 0) return undefined
     const rec = ticket.remoteAskComments?.[askId]
-    const original = [...this.store.data.outbox].reverse().find(m => m.ticketId === ticket.id && m.bodyMarkerKey === `ask=${askId}` && m.op === 'createComment')
-    const baseText = original?.text ?? buildAskComment({ ticketId: ticket.id, questionId: askId, background: '', question: '（见原评论）' })
-    const consumed = `${buildConsumedAskText(baseText, { by: opts.by, decision: opts.decision, at: this.now() })}\n${msgMarker(`answered-${ticket.id}-${askId}`)}`
-    const msg = this.outbox.enqueue({
-      id: `ask-answer-${ticket.id}-${askId}`,
-      op: 'updateComment',
-      provider: target.provider,
-      host: target.host,
-      repo: target.repo,
-      number: target.number,
-      kind: 'issue',
-      ...(rec?.commentId ? { targetCommentId: rec.commentId } : {}),
-      bodyMarkerKey: `ask=${askId}`,
-      coalesceKey: `ask-answer:${ticket.id}:${askId}`,
-      ticketId: ticket.id,
-      text: consumed,
-    })
+    let first: OutboundMessage | undefined
+    for (let idx = 0; idx < targets.length; idx++) {
+      const target = targets[idx]!
+      const tKey = threadKey(target)
+      const savedCommentId = ticket.remoteAskThreadCommentIds?.[askId]?.[tKey] ?? (idx === 0 ? rec?.commentId : undefined)
+      const original = [...this.store.data.outbox].reverse().find(m =>
+        m.ticketId === ticket.id
+        && m.bodyMarkerKey === `ask=${askId}`
+        && m.op === 'createComment'
+        && m.repo.toLowerCase() === target.repo.toLowerCase()
+        && m.number === target.number
+        && (m.kind ?? 'issue') === target.kind)
+        ?? [...this.store.data.outbox].reverse().find(m => m.ticketId === ticket.id && m.bodyMarkerKey === `ask=${askId}` && m.op === 'createComment')
+      const baseText = original?.text ?? buildAskComment({ ticketId: ticket.id, questionId: askId, background: '', question: '（见原评论）' })
+      const id = idx === 0 ? `ask-answer-${ticket.id}-${askId}` : `ask-answer-${ticket.id}-${askId}:${tKey}`
+      const consumed = `${buildConsumedAskText(baseText, { by: opts.by, decision: opts.decision, at: this.now() })}\n${msgMarker(id)}`
+      const msg = this.outbox.enqueue({
+        id,
+        op: 'updateComment',
+        provider: target.provider,
+        host: target.host,
+        repo: target.repo,
+        number: target.number,
+        kind: target.kind,
+        ...(savedCommentId ? { targetCommentId: savedCommentId } : {}),
+        bodyMarkerKey: `ask=${askId}`,
+        coalesceKey: idx === 0 ? `ask-answer:${ticket.id}:${askId}` : `ask-answer:${ticket.id}:${askId}:${tKey}`,
+        ticketId: ticket.id,
+        text: consumed,
+      })
+      if (idx === 0) first = msg
+    }
     if (rec) { rec.state = 'answered'; rec.answeredBy = opts.by; rec.updatedAt = this.now() }
     this.store.save?.()
-    return msg
+    return first
   }
 
-  /** Queue a one-off milestone comment (PR merged, released, failure note). */
+  /** Queue a one-off milestone comment (PR merged, released, failure note) across synced Issue/PR threads. */
   queueMilestone(ticketId: string, text: string): OutboundMessage | undefined {
     const ticket = this.store.data.tickets.find(t => t.id === ticketId)
     if (!ticket || !ticketMayWritePublicly(ticket)) return undefined
-    const target = ticketRemoteIssueTarget(ticket) ?? ((): { provider: 'github' | 'gitlab'; host: string; repo: string; number: number; kind: 'issue' } | undefined => {
-      const t = ticket.origin.thread
-      if (t) {
-        return { provider: t.provider, host: t.host, repo: t.repo, number: t.number, kind: 'issue' }
-      }
-      return undefined
-    })()
-    if (!target) return undefined
-    const id = `milestone-${ticket.id}-${this.now()}`
-    return this.outbox.enqueue({
-      id,
-      op: 'createComment',
-      provider: target.provider,
-      host: target.host,
-      repo: target.repo,
-      number: target.number,
-      kind: 'issue',
-      bodyMarkerKey: `msg=${id}`,
-      ticketId: ticket.id,
-      text: `${text.trim()}\n${msgMarker(id)}`,
-    })
+    const targets = ticketRemoteTargets(ticket)
+    if (targets.length === 0) return undefined
+    const now = this.now()
+    const syncNote = targets.length > 1 ? `\n\n> 同步关联：${targets.map(formatRemoteTargetLabel).join(' ↔ ')}` : ''
+    let first: OutboundMessage | undefined
+    for (let idx = 0; idx < targets.length; idx++) {
+      const target = targets[idx]!
+      const tKey = threadKey(target)
+      const id = idx === 0 ? `milestone-${ticket.id}-${now}` : `milestone-${ticket.id}-${now}:${tKey}`
+      const msg = this.outbox.enqueue({
+        id,
+        op: 'createComment',
+        provider: target.provider,
+        host: target.host,
+        repo: target.repo,
+        number: target.number,
+        kind: target.kind,
+        bodyMarkerKey: `msg=${id}`,
+        ticketId: ticket.id,
+        text: `${text.trim()}${syncNote}\n${msgMarker(id)}`,
+      })
+      if (idx === 0) first = msg
+    }
+    return first
   }
 
   /** Queue closing the Ticket's remote Issue (only when autoCloseRemoteIssueOnComplete is enabled). */

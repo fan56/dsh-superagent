@@ -242,6 +242,7 @@ export function buildStatusCard(ticket: TicketRecord, opts: {
   summary?: string
   pendingDecision?: string
   prSummaries?: string[]
+  syncLinks?: string[]
   now?: number
 } = {}): string {
   const now = opts.now ?? Date.now()
@@ -252,17 +253,21 @@ export function buildStatusCard(ticket: TicketRecord, opts: {
   })
   const lines = [
     STATUS_CARD_MARKER,
+    ticketMarker(ticket.id),
     '### 🤖 SuperAgent 状态卡（自动更新）',
     `- **本地 Ticket**：\`${ticket.id}\` · **当前阶段**：${stageLabel(deriveTicketStage(ticket, { openQuestions: ticket.remoteAskComments && Object.values(ticket.remoteAskComments).some(a => a.state === 'open') ? 1 : 0 }))}`,
     `- **进展摘要**：${(opts.summary ?? report?.summary ?? ticket.title).replace(/\s+/g, ' ').slice(0, 600)}`,
     `- **关联 PR**：${prs.length ? prs.join('、') : '无'}`,
   ]
+  if (opts.syncLinks && opts.syncLinks.length > 1) {
+    lines.push(`- **同步关联**：${opts.syncLinks.join(' ↔ ')}`)
+  }
   if (ticket.lastError && ticket.status !== 'ended') {
     const errTag = ticket.lastError.code ? `${ticket.lastError.source} / ${ticket.lastError.code}` : ticket.lastError.source
     lines.push(`- **异常详情**：\`${errTag}\` ${ticket.lastError.message.replace(/\s+/g, ' ').slice(0, 400)}`)
   }
   if (opts.pendingDecision) lines.push(`- **当前待你决定**：${opts.pendingDecision}`)
-  lines.push('- **如何回复**：直接在本 Issue 下回复即可（你本人或白名单账号的回复会被自动接收并继续执行）。')
+  lines.push('- **如何回复**：直接在本 Issue/PR 下回复即可（你本人或白名单账号的回复会被自动接收并继续执行）。')
   lines.push(`<!-- dsh-superagent:msg=status-${ticket.id} -->`)
   lines.push(`<!-- dsh-superagent:updated=${now} -->`)
   return lines.join('\n')
