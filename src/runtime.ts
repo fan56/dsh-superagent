@@ -86,6 +86,8 @@ import type { SkillCatalogResult } from './skills.ts'
 import { extractEntities, extractExplicitTicketKey, extractRemoteIssuePrRefs, extractTouchedPath, rankSessionCandidates } from './matcher.ts'
 import { admitPromptImages, buildPromptContent } from './images.ts'
 import { QuestionQueue } from './question-queue.ts'
+import { SubagentTracker } from './subagents.ts'
+import type { SubagentCatalogMeta, SubagentEndPayload, SubagentStartPayload, SubagentTimingHint } from './subagents.ts'
 import { buildRecentCompleted } from './recent.ts'
 import {
   answerIssueQuestionWithLlm,
@@ -381,6 +383,7 @@ export class SuperAgentRuntime {
   readonly telemetry: TelemetryCollector
   readonly decision: DecisionClient
   readonly questions: QuestionQueue
+  readonly subagents = new SubagentTracker()
   private stopped = false
   private routerBound = new WeakSet<Agent>()
   private routerToolDisposers = new Map<Agent, () => void>()
@@ -964,7 +967,10 @@ export class SuperAgentRuntime {
         return
       }
       const managed = this.store.getSession(sid)
-      if (!managed) return
+      if (!managed) {
+        this.subagents.onChildEvent(sid, ev as { type?: string; data?: Record<string, unknown> })
+        return
+      }
       const now = Date.now()
       let slotFreed = false
       const phaseChanged = this.readOrchestratorPhase(session, managed)
@@ -1073,6 +1079,7 @@ export class SuperAgentRuntime {
           })
         }
         this.readTimelineProjection(session, managed)
+        this.hydrateSubagentCatalog(session, sid)
         managed.currentTool = undefined
         managed.updatedAt = now
         this.store.upsertSession(managed)
@@ -1086,6 +1093,68 @@ export class SuperAgentRuntime {
       if (phaseChanged) this.store.save()
     }, { global: true })
     if (typeof eventDispose === 'function') this.disposers.push(eventDispose)
+    const hasManaged = (id: string) => Boolean(this.store.getSession(id))
+    const onSubEvent = (evt: string, handler: (info: Record<string, unknown>) => void) => {
+      try {
+        const dispose = (this.ctx as unknown as { on(e: string, fn: (p: Record<string, unknown>) => void, opts?: { global?: boolean }): (() => void) | undefined }).on(evt, handler, { global: true })
+        if (typeof dispose === 'function') this.disposers.push(dispose)
+      } catch { /* host without subagent lifecycle events */ }
+    }
+    onSubEvent('subagent/start', (raw) => {
+      const info = raw as unknown as SubagentStartPayload
+      if (!info?.id || !info?.parentSessionId) return
+      const parentSession = this.getLiveHostSession(info.parentSessionId)
+      const meta = parentSession ? this.readSubagentCatalogEntry(parentSession, info.id) : undefined
+      this.subagents.onStart(info, meta, hasManaged)
+    })
+    onSubEvent('subagent/end', (raw) => {
+      const info = raw as unknown as SubagentEndPayload
+      if (!info?.id || !info?.parentSessionId) return
+      this.subagents.onEnd(info, hasManaged)
+    })
+  }
+
+  private getLiveHostSession(sessionId: string): unknown {
+    try {
+      const agents = this.ctx.get('agents') as { get?(id: string): { session?: unknown } | undefined } | undefined
+      return agents?.get?.(sessionId)?.session
+    } catch {
+      return undefined
+    }
+  }
+
+  private readSubagentCatalogEntry(session: unknown, childId: string): SubagentCatalogMeta | undefined {
+    try {
+      const projections = this.ctx.get('sessionProjections') as {
+        stateOf?(s: unknown, key: string): unknown
+      } | undefined
+      const catalog = projections?.stateOf?.(session, 'subagentCatalog')
+      if (!Array.isArray(catalog)) return undefined
+      return (catalog as SubagentCatalogMeta[]).find(e => e && e.id === childId)
+    } catch {
+      return undefined
+    }
+  }
+
+  private hydrateSubagentCatalog(session: unknown, parentSessionId: string): void {
+    try {
+      const projections = this.ctx.get('sessionProjections') as {
+        stateOf?(s: unknown, key: string): unknown
+      } | undefined
+      const catalog = projections?.stateOf?.(session, 'subagentCatalog')
+      if (!Array.isArray(catalog) || catalog.length === 0) return
+      const agents = this.ctx.get('agents') as { get?(id: string): { session?: unknown } | undefined } | undefined
+      this.subagents.hydrateFromCatalog(parentSessionId, catalog as SubagentCatalogMeta[], {
+        isLive: (id) => Boolean(agents?.get?.(id)),
+        timingOf: (id) => {
+          const childSession = agents?.get?.(id)?.session
+          if (!childSession) return undefined
+          return projections?.stateOf?.(childSession, 'subagentTiming') as SubagentTimingHint | undefined
+        },
+      })
+    } catch {
+      // Subagent projection may not be installed.
+    }
   }
 
   private readOrchestratorPhase(session: unknown, managed: ManagedSession): boolean {
@@ -6486,8 +6555,16 @@ export class SuperAgentRuntime {
       requests: [...this.store.data.requests].reverse(),
       dispatches: [...this.store.data.dispatches].reverse(),
       sessions: [...this.store.data.sessions].reverse().map(s => {
+        const liveSession = this.getLiveHostSession(s.id)
+        if (liveSession) this.hydrateSubagentCatalog(liveSession, s.id)
         const artifacts = bySession.get(s.id)
-        return artifacts?.length ? { ...s, artifacts } : s
+        const subagents = this.subagents.listForSession(s.id)
+        if (!artifacts?.length && !subagents.length) return s
+        return {
+          ...s,
+          ...(artifacts?.length ? { artifacts } : {}),
+          ...(subagents.length ? { subagents } : {}),
+        }
       }),
       questions: sortedQs,
       routerInbox: [...this.store.data.routerInbox].reverse(),

@@ -579,6 +579,40 @@ export interface GlabStatus {
   authMessage?: string
 }
 
+export type SubagentSnapshotState =
+  | 'starting'
+  | 'running'
+  | 'ask'
+  | 'done'
+  | 'error'
+  | 'aborted'
+
+export type SubagentSnapshotMode =
+  | 'one-shot'
+  | 'continuable'
+  | 'external'
+  | 'unknown'
+
+export interface SubagentSnapshot {
+  id: string
+  runId?: string
+  parentSessionId: string
+  provider: string
+  mode: SubagentSnapshotMode
+  name?: string
+  label?: string
+  local: boolean
+  state: SubagentSnapshotState
+  stopReason?: string
+  currentTool?: string
+  turns?: number
+  toolCalls?: number
+  startedAt: number
+  endedAt?: number
+  updatedAt: number
+  summary?: string
+}
+
 export interface TimelineProgressSnapshot {
   treeTitle?: string
   activeTask?: string
@@ -744,6 +778,8 @@ export interface ManagedSession {
   artifactUrls?: string[]
   /** Snapshot-computed PR/MR/Release tags; never persisted on the session record. */
   artifacts?: TaskArtifact[]
+  /** Snapshot-computed Subagent nodes; never persisted on the session record. */
+  subagents?: SubagentSnapshot[]
   awaitingReview?: boolean
   state: SessionState
   /** Sub-stage label read from dsh-orchestrator projection or turn events. */

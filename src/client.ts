@@ -840,6 +840,34 @@ void (function dshSuperAgentClient() {
       margin-left: 12px; padding-left: 10px;
       border-left: 1.5px dashed var(--sa-border);
     }
+    .sa-sub-children {
+      display: flex; flex-direction: column; gap: 3px;
+      margin-left: 14px; padding-left: 9px; margin-top: 3px;
+      border-left: 1px dotted var(--sa-border);
+    }
+    .sa-sub-row {
+      min-height: 25px; padding: 2px 8px; border-radius: 7px;
+      background: var(--sa-surface); border: 1px solid var(--sa-border-l4);
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 6px; cursor: pointer; font-size: 11px;
+      transition: border-color 0.14s, background 0.14s, opacity 0.14s;
+    }
+    .sa-sub-row:hover, .sa-sub-row.hot { border-color: var(--sa-accent); background: var(--sa-accent-soft); }
+    .sa-sub-row.dim { opacity: 0.28; }
+    .sa-role-tag {
+      font-family: var(--sa-mono); font-size: 9.5px; font-weight: 600;
+      padding: 0 5px; border-radius: 4px; flex-shrink: 0; line-height: 1.5;
+    }
+    .sa-role-tag.lead { background: var(--sa-accent-soft); color: var(--sa-accent); }
+    .sa-role-tag.worker { background: var(--sa-surface-2); color: var(--sa-fg-2); border: 1px solid var(--sa-border); }
+    .sa-sub-pill {
+      font-family: var(--sa-mono); font-size: 10px; font-weight: 500;
+      padding: 1px 6px; border-radius: 999px; flex-shrink: 0; cursor: pointer;
+      background: var(--sa-surface-2); color: var(--sa-fg-2); border: 1px solid var(--sa-border);
+      white-space: nowrap;
+    }
+    .sa-sub-pill:hover { border-color: var(--sa-accent); color: var(--sa-accent); }
+    .sa-sub-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
     .sa-roster-row.expanded {
       border-color: var(--sa-accent);
       background: color-mix(in srgb, var(--sa-accent-soft) 65%, var(--sa-surface));
@@ -2067,6 +2095,36 @@ void (function dshSuperAgentClient() {
   const ORBIT_CX = 148
   const ORBIT_CY = 143
   const ORBIT_FLASH_MS = 4000
+  const ORBIT_SUB_MAX_VISIBLE = 6
+  const ORBIT_SUB_MOON_R = 15.5
+  const ORBIT_SUB_DONE_TTL_MS = 10 * 60 * 1000
+  const ORBIT_SUB_META: Record<string, { label: string; color: string; prio: number }> = {
+    error:    { label: '异常', color: 'var(--sa-err-alert)',  prio: 6 },
+    ask:      { label: 'ASK',  color: 'var(--sa-warn-amber)', prio: 5 },
+    running:  { label: '运行', color: 'var(--sa-accent)',     prio: 4 },
+    starting: { label: '启动', color: 'var(--sa-plan)',       prio: 3 },
+    aborted:  { label: '中止', color: 'var(--sa-muted)',      prio: 2 },
+    done:     { label: '完成', color: 'var(--sa-ok-fg)',      prio: 1 },
+  }
+  function subagentPriority(state: string): number {
+    return ORBIT_SUB_META[state]?.prio ?? 0
+  }
+  function sortOrbitSubagents(list: any[]): any[] {
+    if (!Array.isArray(list)) return []
+    return [...list].sort((a: any, b: any) => {
+      const pd = subagentPriority(String(b?.state ?? '')) - subagentPriority(String(a?.state ?? ''))
+      if (pd !== 0) return pd
+      return Number(b?.updatedAt ?? 0) - Number(a?.updatedAt ?? 0)
+    })
+  }
+  function visibleOrbitSubagents(list: any[], nowMs: number): any[] {
+    return sortOrbitSubagents(list).filter((sub: any) => {
+      const st = String(sub?.state ?? 'running')
+      if (st !== 'done' && st !== 'aborted') return true
+      const endTs = Number(sub?.endedAt ?? sub?.updatedAt ?? 0)
+      return !endTs || nowMs - endTs < ORBIT_SUB_DONE_TTL_MS
+    })
+  }
   function stagePriority(stage: string): number {
     if (stage === 'error') return 6
     if (stage === 'ask') return 5
@@ -2580,16 +2638,18 @@ void (function dshSuperAgentClient() {
         onResumeAll?: () => void
         onToggleCollapse: () => void
         onSelectTask: (task: any) => void
+        onSelectSubagent?: (sub: any, task: any) => void
         onOpenTrack: (trackId: string) => void
         onOpenAllExec: () => void
       }) {
-        const { groups, completedTasks = [], hiddenGroupCount, activeSlots, maxSlots, collapsed, paused = false, resumableCount = 0, busy = false, onHaltAll, onResumeAll, onToggleCollapse, onSelectTask, onOpenTrack, onOpenAllExec } = props
+        const { groups, completedTasks = [], hiddenGroupCount, activeSlots, maxSlots, collapsed, paused = false, resumableCount = 0, busy = false, onHaltAll, onResumeAll, onToggleCollapse, onSelectTask, onSelectSubagent, onOpenTrack, onOpenAllExec } = props
         const [hoverId, setHoverId] = useState('')
         const [legendFilter, setLegendFilter] = useState('')
         const [focusedGroupId, setFocusedGroupId] = useState('')
         const [flashingIds, setFlashingIds] = useState({} as Record<string, boolean>)
         const [tipState, setTipState] = useState(null as null | { x: number; y: number; item: any })
         const [doneListExpanded, setDoneListExpanded] = useState(false)
+        const [expandedSubSessions, setExpandedSubSessions] = useState({} as Record<string, boolean>)
         const liveShellRef = useRef(null as any)
 
         const updateTip = (e: any, item: any) => {
@@ -2742,6 +2802,7 @@ void (function dshSuperAgentClient() {
                 targetR: meta.radius ?? initR,
                 flashUntil: t.stage === 'routing' ? now + ORBIT_FLASH_MS : 0,
                 localSpin: Math.random() * Math.PI * 2,
+                moonPhase: Math.random() * Math.PI * 2,
                 opacity: 1,
                 doneAt: t.stage === 'done' ? now : 0,
               }
@@ -2787,10 +2848,14 @@ void (function dshSuperAgentClient() {
           const renderBead = (
             x: number, y: number, stage: string, count: number,
             isHot: boolean, isDim: boolean, isFlashing: boolean,
-            localSpin: number, op: number, now: number, dataAttr: string, isHoverPulse = false,
+            localSpin: number, op: number, now: number, dataAttr: string, isHoverPulse = false, isWorkerChild = false,
           ): string => {
             const meta = ORBIT_STAGE_META[stage] ?? ORBIT_STAGE_META.executing
             let extras = ''
+            if (count === 1 && isWorkerChild) {
+              const wr = (isHot ? 8.2 : (stage === 'ask' || stage === 'error' || stage === 'done' || stage === 'review' ? 7.6 : 6.8)) + 2.3
+              extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${wr.toFixed(1)}" fill="none" stroke="${meta.color}" stroke-width="0.9" opacity="0.62" pointer-events="none"></circle>`
+            }
             if (stage === 'planning') {
               const deg = (localSpin * 57.3).toFixed(1)
               extras += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="10.5" fill="none" stroke="${meta.color}" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.7" transform="rotate(${deg} ${x.toFixed(1)} ${y.toFixed(1)})"></circle>`
@@ -2866,6 +2931,54 @@ void (function dshSuperAgentClient() {
             return `<g opacity="${beadOp.toFixed(2)}" ${dataAttr}><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="24" fill="transparent" pointer-events="all"></circle>${extras}<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(baseR + 4.4).toFixed(1)}" fill="${meta.color}" opacity="${isHot ? 0.30 : 0.14}"></circle>${bodySvg}</g>`
           }
 
+          const renderSubagentMoons = (
+            x: number, y: number, t: any, node: any,
+            isTaskHot: boolean, isDim: boolean, now: number, hId: string,
+          ): string => {
+            const vis = visibleOrbitSubagents(t.subagents, Date.now())
+            if (vis.length === 0) return ''
+            const shown = vis.length > ORBIT_SUB_MAX_VISIBLE ? vis.slice(0, ORBIT_SUB_MAX_VISIBLE - 1) : vis
+            const overflow = vis.length - shown.length
+            const totalSlots = shown.length + (overflow > 0 ? 1 : 0)
+            const rm = ORBIT_SUB_MOON_R
+            const isSubOfThis = hId.startsWith(`sub:${t.id}:`)
+            const ringOp = isDim ? 0.12 : ((isTaskHot || isSubOfThis) ? 0.80 : 0.34)
+            let out = `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rm}" fill="none" stroke="var(--sa-accent)" stroke-width="0.9" stroke-dasharray="2 2.5" opacity="${ringOp.toFixed(2)}" pointer-events="none"></circle>`
+            shown.forEach((sub: any, i: number) => {
+              const st = String(sub?.state ?? 'running')
+              const sm = ORBIT_SUB_META[st] ?? ORBIT_SUB_META.running
+              const moving = st === 'running' || st === 'starting'
+              const a = (moving ? (node.moonPhase ?? 0) : 0.55) + (i / totalSlots) * Math.PI * 2
+              const sx = x + Math.cos(a) * rm
+              const sy = y + Math.sin(a) * rm
+              const isSubHot = hId === `sub:${t.id}:${sub.id}`
+              const subOp = isDim ? 0.16 : 1
+              if (moving && !prefersReduced) {
+                out += `<path d="${describeOrbitArc(x, y, rm, a - 0.52, a)}" fill="none" stroke="${sm.color}" stroke-width="1.5" stroke-linecap="round" opacity="${isDim ? 0.08 : 0.5}" pointer-events="none"></path>`
+              }
+              const pulse = (st === 'error' || st === 'ask') && !prefersReduced ? (1 + 0.22 * Math.abs(Math.sin(now / 260))) : 1
+              const rr = (isSubHot ? 4.1 : 3.0) * pulse
+              let shape = `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${rr.toFixed(1)}" fill="${sm.color}" stroke="var(--sa-surface)" stroke-width="0.9"></circle>`
+              if (st === 'ask') {
+                const d = rr * 1.9
+                shape = `<rect x="${(sx - d / 2).toFixed(1)}" y="${(sy - d / 2).toFixed(1)}" width="${d.toFixed(1)}" height="${d.toFixed(1)}" rx="1.4" fill="${sm.color}" stroke="var(--sa-surface)" stroke-width="0.8"></rect>`
+              } else if (st === 'error' || st === 'aborted') {
+                const tr = rr + 1.0
+                shape = `<polygon points="${sx.toFixed(1)},${(sy - tr).toFixed(1)} ${(sx + tr).toFixed(1)},${(sy + tr * 0.74).toFixed(1)} ${(sx - tr).toFixed(1)},${(sy + tr * 0.74).toFixed(1)}" fill="${sm.color}" stroke="var(--sa-surface)" stroke-width="0.8"></polygon>`
+              } else if (st === 'starting') {
+                shape = `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${rr.toFixed(1)}" fill="var(--sa-surface)" stroke="${sm.color}" stroke-width="1.3"></circle>`
+              }
+              out += `<g data-sub="${escapeSvgText(String(sub.id))}" data-sub-task="${escapeSvgText(String(t.id))}" style="cursor:pointer" opacity="${subOp.toFixed(2)}"><circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="9" fill="transparent" pointer-events="all"></circle>${shape}</g>`
+            })
+            if (overflow > 0) {
+              const a = ((totalSlots - 1) / totalSlots) * Math.PI * 2 + 0.55
+              const sx = x + Math.cos(a) * rm
+              const sy = y + Math.sin(a) * rm
+              out += `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="5.5" fill="var(--sa-surface)" stroke="var(--sa-accent)" stroke-width="1" opacity="${isDim ? 0.2 : 0.95}" pointer-events="none"></circle><text x="${sx.toFixed(1)}" y="${(sy + 2.6).toFixed(1)}" text-anchor="middle" font-size="6.8" font-weight="700" fill="var(--sa-accent)" pointer-events="none">+${overflow}</text>`
+            }
+            return out
+          }
+
           const tick = (now: number) => {
             if (!active) return
             const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000))
@@ -2895,7 +3008,8 @@ void (function dshSuperAgentClient() {
               const node = map[t.id]
               if (!node) continue
               const meta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
-              if (!isFrozen) {
+              const isHoverLocked = hId === t.id || hId.startsWith(`sub:${t.id}:`)
+              if (!isFrozen && !isHoverLocked) {
                 const kR = 1 - Math.exp(-6.2 * dt)
                 node.currentR += (node.targetR - node.currentR) * kR
                 if (isTaskOrbitNow && meta.vel > 0 && t.stage !== 'done' && t.stage !== 'ask' && t.stage !== 'error') {
@@ -2907,7 +3021,8 @@ void (function dshSuperAgentClient() {
                   node.angle += da * (1 - Math.exp(-7.0 * dt))
                 }
                 node.localSpin += dt * 1.6
-              } else {
+                node.moonPhase = ((node.moonPhase ?? 0) + 1.45 * dt) % (Math.PI * 2)
+              } else if (isFrozen) {
                 node.currentR = node.targetR
                 node.angle = node.targetAngle
               }
@@ -3011,17 +3126,19 @@ void (function dshSuperAgentClient() {
                 }
 
                 // Cluster co-located tasks on the same spoke & ring into a single bead with count.
-                const clusters: Array<{ stage: string; sumR: number; count: number; isFlashing: boolean; localSpin: number; maxOp: number }> = []
+                const clusters: Array<{ stage: string; sumR: number; count: number; isFlashing: boolean; localSpin: number; maxOp: number; activeSubs: any[] }> = []
                 for (const { t, node } of gNodes) {
                   const hit = clusters.find(c => c.stage === t.stage && Math.abs(c.sumR / c.count - node.currentR) < 7)
                   const fl = node.flashUntil > now
+                  const tActiveSubs = visibleOrbitSubagents(t.subagents, Date.now()).filter((u: any) => u.state !== 'done' && u.state !== 'aborted')
                   if (hit) {
                     hit.sumR += node.currentR
                     hit.count++
                     hit.isFlashing = hit.isFlashing || fl
                     hit.maxOp = Math.max(hit.maxOp, node.opacity)
+                    hit.activeSubs.push(...tActiveSubs)
                   } else {
-                    clusters.push({ stage: t.stage, sumR: node.currentR, count: 1, isFlashing: fl, localSpin: node.localSpin, maxOp: node.opacity })
+                    clusters.push({ stage: t.stage, sumR: node.currentR, count: 1, isFlashing: fl, localSpin: node.localSpin, maxOp: node.opacity, activeSubs: [...tActiveSubs] })
                   }
                 }
                 for (const c of clusters) {
@@ -3032,6 +3149,16 @@ void (function dshSuperAgentClient() {
                   if (!isPausedState && c.stage !== 'done' && c.stage !== 'ask' && c.stage !== 'error' && !prefersReduced) {
                     const cMeta = ORBIT_STAGE_META[c.stage] ?? ORBIT_STAGE_META.executing
                     tetherHtml += `<path d="${describeOrbitArc(ORBIT_CX, ORBIT_CY, rAvg, spokeAngle - 0.55, spokeAngle)}" fill="none" stroke="${cMeta.color}" stroke-width="${isHot ? 2.8 : 2.1}" stroke-linecap="round" opacity="${cDim ? '0.08' : (isHot ? '0.62' : '0.42')}" pointer-events="none"></path>`
+                  }
+                  if (c.activeSubs.length > 0) {
+                    const haloCount = Math.min(5, c.activeSubs.length)
+                    const haloR = (c.count > 1 ? 8.6 : 7.0) + 5.0
+                    for (let hi = 0; hi < haloCount; hi++) {
+                      const u = c.activeSubs[hi]
+                      const um = ORBIT_SUB_META[String(u?.state ?? 'running')] ?? ORBIT_SUB_META.running
+                      const ha = spokeAngle + (hi / haloCount) * Math.PI * 2 + (prefersReduced ? 0 : now / 1100)
+                      satHtml += `<circle cx="${(bx + Math.cos(ha) * haloR).toFixed(1)}" cy="${(by + Math.sin(ha) * haloR).toFixed(1)}" r="2.0" fill="${um.color}" opacity="${cDim ? '0.16' : '0.92'}" pointer-events="none"></circle>`
+                    }
                   }
                   satHtml += renderBead(bx, by, c.stage, c.count, isHot, cDim, c.isFlashing, c.localSpin, c.maxOp, now, `data-spoke="${g.id}"`, hId === g.id)
                 }
@@ -3058,7 +3185,7 @@ void (function dshSuperAgentClient() {
                 const meta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
                 const isDone = t.stage === 'done'
                 const isMoving = meta.vel > 0 && !isDone && t.stage !== 'ask' && t.stage !== 'error'
-                const isHot = hId === t.id || hId === t.groupId
+                const isHot = hId === t.id || hId === t.groupId || hId.startsWith(`sub:${t.id}:`)
                 const isDim = Boolean((hId && !isHot) || (lf && lf !== t.stage))
                 const sx = ORBIT_CX + cosA * 30
                 const sy = ORBIT_CY + sinA * 30
@@ -3073,7 +3200,8 @@ void (function dshSuperAgentClient() {
                   const trailSpan = Math.min(0.62, 0.24 + meta.vel * 0.36)
                   tetherHtml += `<path d="${describeOrbitArc(ORBIT_CX, ORBIT_CY, node.currentR, node.angle - trailSpan, node.angle)}" fill="none" stroke="${meta.color}" stroke-width="${isHot ? 3.0 : 2.2}" stroke-linecap="round" opacity="${isDim ? '0.08' : (isHot ? '0.58' : '0.36')}" pointer-events="none"></path>`
                 }
-                satHtml += renderBead(ex, ey, t.stage, 1, isHot, isDim, node.flashUntil > now, node.localSpin, node.opacity, now, `data-sat="${t.id}"`, isHot)
+                satHtml += renderSubagentMoons(ex, ey, t, node, isHot, isDim, now, hId)
+                satHtml += renderBead(ex, ey, t.stage, 1, isHot, isDim, node.flashUntil > now, node.localSpin, node.opacity, now, `data-sat="${t.id}"`, isHot, t.ticketRole === 'worker')
                 if (isHot) {
                   const lx = Math.max(26, Math.min(270, ORBIT_CX + cosA * (node.currentR + 18)))
                   const ly = Math.max(14, Math.min(274, ORBIT_CY + sinA * (node.currentR + 18)))
@@ -3118,6 +3246,74 @@ void (function dshSuperAgentClient() {
           })
           .filter((g: any) => g.tasks.length > 0)
         const hiddenDone = completedTasks.slice(ORBIT_DONE_LIST_VISIBLE)
+        const toggleSubSession = (taskId: string) => {
+          setExpandedSubSessions((prev: Record<string, boolean>) => ({ ...prev, [taskId]: !prev[taskId] }))
+        }
+        const renderSubPill = (t: any) => {
+          const subs = sortOrbitSubagents(t?.subagents)
+          if (subs.length === 0) return null
+          const activeCnt = subs.filter((u: any) => u.state !== 'done' && u.state !== 'aborted').length
+          const label = activeCnt > 0 ? `${activeCnt}/${subs.length} sub` : `${subs.length} sub ✓`
+          return h('button', {
+            type: 'button',
+            className: 'sa-sub-pill',
+            'data-testid': 'session-subagent-toggle',
+            'data-task-id': t.id,
+            onClick: (e: any) => { e.stopPropagation(); toggleSubSession(t.id) },
+          }, label)
+        }
+        const renderSubagentList = (t: any) => {
+          const subs = sortOrbitSubagents(t?.subagents)
+          if (subs.length === 0) return null
+          const activeCnt = subs.filter((u: any) => u.state !== 'done' && u.state !== 'aborted').length
+          const allDone = activeCnt === 0
+          const userToggled = Boolean(expandedSubSessions[t.id])
+          const isOpen = allDone ? userToggled : true
+          if (!isOpen) return null
+          const maxShow = userToggled ? subs.length : 4
+          const shown = subs.slice(0, maxShow)
+          const hiddenCnt = subs.length - shown.length
+          return h('div', { className: 'sa-sub-children', 'data-testid': 'orbit-subagent-list' },
+            ...shown.map((u: any) => {
+              const st = String(u?.state ?? 'running')
+              const sm = ORBIT_SUB_META[st] ?? ORBIT_SUB_META.running
+              const subKey = `sub:${t.id}:${u.id}`
+              const uHot = hoverId === subKey
+              const uElapsed = fmtElapsed(u?.startedAt, u?.endedAt)
+              return h('div', {
+                key: String(u.id),
+                className: `sa-sub-row${uHot ? ' hot' : ''}`,
+                'data-testid': 'orbit-subagent-row',
+                'data-subagent-id': String(u.id),
+                onMouseEnter: (e: any) => { setHoverId(subKey); updateTip(e, { kind: 'sub', sub: u, task: t }) },
+                onMouseMove: (e: any) => updateTip(e, { kind: 'sub', sub: u, task: t }),
+                onMouseLeave: () => { setHoverId(''); setTipState(null) },
+                onClick: (e: any) => {
+                  e.stopPropagation()
+                  if (onSelectSubagent) onSelectSubagent(u, t)
+                  else onSelectTask(t)
+                },
+              },
+                h('div', { className: 'sa-roster-left' },
+                  h('span', { className: 'sa-sub-dot', style: { background: sm.color } }),
+                  h('span', { className: `sa-state-bracket ${st === 'running' ? 'executing' : (st === 'starting' ? 'planning' : (st === 'aborted' ? 'done' : st))}`, style: { fontSize: 9.5, padding: '0 4px' } }, `[${sm.label}]`),
+                  h('span', { className: 'sa-roster-repo', style: { fontSize: 11 } }, String(u.name || u.label || u.id)),
+                  u.provider ? h('span', { className: 'sa-tag', style: { fontSize: 9.5, padding: '0 4px' } }, String(u.provider)) : null,
+                  (u.currentTool || u.summary) ? h('span', { style: { fontSize: 10.5, color: 'var(--sa-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, String(u.currentTool || u.summary)) : null,
+                ),
+                h('div', { className: 'sa-roster-right' },
+                  h('span', { className: 'sa-meta-time' }, uElapsed),
+                ),
+              )
+            }),
+            hiddenCnt > 0 ? h('button', {
+              type: 'button',
+              className: 'sa-sub-pill',
+              style: { alignSelf: 'flex-start' },
+              onClick: (e: any) => { e.stopPropagation(); toggleSubSession(t.id) },
+            }, `展开其余 ${hiddenCnt} 个 subagent`) : null,
+          )
+        }
         const renderDoneRow = (t: any) => h('div', {
           key: t.id,
           className: 'sa-roster-row done',
@@ -3185,8 +3381,20 @@ void (function dshSuperAgentClient() {
                       h('svg', {
                         ref: svgRef,
                         className: 'sa-orbit-svg',
-                        viewBox: '0 0 296 286',
+                        viewBox: '-14 -14 324 314',
                         onMouseOver: (e: any) => {
+                          const subEl = e.target?.closest?.('[data-sub]')
+                          if (subEl) {
+                            const subId = subEl.getAttribute('data-sub') || ''
+                            const taskId = subEl.getAttribute('data-sub-task') || ''
+                            const tHit = activeTasks.find((t: any) => t.id === taskId)
+                            const sHit = tHit && Array.isArray(tHit.subagents) ? tHit.subagents.find((u: any) => String(u.id) === subId) : null
+                            if (tHit && sHit) {
+                              setHoverId(`sub:${tHit.id}:${subId}`)
+                              updateTip(e, { kind: 'sub', sub: sHit, task: tHit })
+                              return
+                            }
+                          }
                           const target = e.target?.closest?.(isTaskOrbit ? '[data-sat]' : '[data-spoke]')
                           if (target) {
                             const id = target.getAttribute(isTaskOrbit ? 'data-sat' : 'data-spoke') || ''
@@ -3201,6 +3409,17 @@ void (function dshSuperAgentClient() {
                           }
                         },
                         onMouseMove: (e: any) => {
+                          const subEl = e.target?.closest?.('[data-sub]')
+                          if (subEl) {
+                            const subId = subEl.getAttribute('data-sub') || ''
+                            const taskId = subEl.getAttribute('data-sub-task') || ''
+                            const tHit = activeTasks.find((t: any) => t.id === taskId)
+                            const sHit = tHit && Array.isArray(tHit.subagents) ? tHit.subagents.find((u: any) => String(u.id) === subId) : null
+                            if (tHit && sHit) {
+                              updateTip(e, { kind: 'sub', sub: sHit, task: tHit })
+                              return
+                            }
+                          }
                           const target = e.target?.closest?.(isTaskOrbit ? '[data-sat]' : '[data-spoke]')
                           if (target) {
                             const id = target.getAttribute(isTaskOrbit ? 'data-sat' : 'data-spoke') || ''
@@ -3216,12 +3435,24 @@ void (function dshSuperAgentClient() {
                           }
                         },
                         onMouseOut: (e: any) => {
-                          if (e.target?.closest?.(isTaskOrbit ? '[data-sat]' : '[data-spoke]')) {
+                          if (e.target?.closest?.('[data-sub]') || e.target?.closest?.(isTaskOrbit ? '[data-sat]' : '[data-spoke]')) {
                             setHoverId('')
                             setTipState(null)
                           }
                         },
                         onClick: (e: any) => {
+                          const subEl = e.target?.closest?.('[data-sub]')
+                          if (subEl) {
+                            const subId = subEl.getAttribute('data-sub') || ''
+                            const taskId = subEl.getAttribute('data-sub-task') || ''
+                            const tHit = activeTasks.find((t: any) => t.id === taskId)
+                            const sHit = tHit && Array.isArray(tHit.subagents) ? tHit.subagents.find((u: any) => String(u.id) === subId) : null
+                            if (tHit && sHit) {
+                              if (onSelectSubagent) onSelectSubagent(sHit, tHit)
+                              else onSelectTask(tHit)
+                              return
+                            }
+                          }
                           if (isTaskOrbit) {
                             const g = e.target?.closest?.('[data-sat]')
                             const id = g?.getAttribute?.('data-sat')
@@ -3319,6 +3550,7 @@ void (function dshSuperAgentClient() {
                               ratio ? h('span', { className: 'sa-group-ratio' }, ratio) : null,
                             ),
                             h('div', { className: 'sa-roster-right' },
+                              !hasMultipleTasks && soloTask ? renderSubPill(soloTask) : null,
                               isExpanded
                                 ? h('button', {
                                   type: 'button',
@@ -3335,6 +3567,7 @@ void (function dshSuperAgentClient() {
                               hasMultipleTasks ? h('span', { style: { fontSize: 12, color: 'var(--sa-muted)', marginLeft: -2 } }, isExpanded ? '▾' : '›') : null,
                             ),
                           ),
+                          !hasMultipleTasks && soloTask ? renderSubagentList(soloTask) : null,
                           isExpanded ? h('div', { className: 'sa-roster-children' },
                             ...(g.tasks ?? []).map((t: any) => {
                               const tMeta = ORBIT_STAGE_META[t.stage] ?? ORBIT_STAGE_META.executing
@@ -3346,23 +3579,27 @@ void (function dshSuperAgentClient() {
                                 legendFilter && legendFilter !== t.stage ? 'dim' : '',
                                 t.stage === 'error' ? 'error-alert' : (flashingIds[t.id] ? 'flashing' : ''),
                               ].filter(Boolean).join(' ')
-                              return h('div', {
-                                key: t.id,
-                                className: tCls,
-                                onMouseEnter: (e: any) => { setHoverId(t.id); updateTip(e, { kind: 'task', task: t }) },
-                                onMouseMove: (e: any) => updateTip(e, { kind: 'task', task: t }),
-                                onMouseLeave: () => { setHoverId(''); setTipState(null) },
-                                onClick: (e: any) => { e.stopPropagation(); onSelectTask(t) },
-                              },
-                                h('div', { className: 'sa-roster-left' },
-                                  renderLegendShape(t.stage, tMeta.color),
-                                  h('span', { className: `sa-state-bracket ${t.stage}` }, `[${tMeta.label}]`),
-                                  h('span', { className: 'sa-roster-repo' }, t.repo),
-                                  t.ticketKey ? h('span', { className: 'sa-mono', style: { fontSize: 10.5, color: 'var(--sa-muted)', flexShrink: 0 } }, `#${t.ticketKey}`) : null,
+                              return h('div', { key: t.id, className: 'sa-roster-group' },
+                                h('div', {
+                                  className: tCls,
+                                  onMouseEnter: (e: any) => { setHoverId(t.id); updateTip(e, { kind: 'task', task: t }) },
+                                  onMouseMove: (e: any) => updateTip(e, { kind: 'task', task: t }),
+                                  onMouseLeave: () => { setHoverId(''); setTipState(null) },
+                                  onClick: (e: any) => { e.stopPropagation(); onSelectTask(t) },
+                                },
+                                  h('div', { className: 'sa-roster-left' },
+                                    renderLegendShape(t.stage, tMeta.color),
+                                    h('span', { className: `sa-role-tag ${t.ticketRole === 'worker' ? 'worker' : 'lead'}` }, t.ticketRole === 'worker' ? 'Worker' : 'Lead'),
+                                    h('span', { className: `sa-state-bracket ${t.stage}` }, `[${tMeta.label}]`),
+                                    h('span', { className: 'sa-roster-repo' }, t.repo),
+                                    t.ticketKey ? h('span', { className: 'sa-mono', style: { fontSize: 10.5, color: 'var(--sa-muted)', flexShrink: 0 } }, `#${t.ticketKey}`) : null,
+                                  ),
+                                  h('div', { className: 'sa-roster-right' },
+                                    renderSubPill(t),
+                                    h('span', { className: 'sa-meta-time' }, t.elapsed),
+                                  ),
                                 ),
-                                h('div', { className: 'sa-roster-right' },
-                                  h('span', { className: 'sa-meta-time' }, t.elapsed),
-                                ),
+                                renderSubagentList(t),
                               )
                             }),
                           ) : null,
@@ -3402,11 +3639,35 @@ void (function dshSuperAgentClient() {
                       renderLegendShape(it.id, it.color),
                       it.label,
                     )),
+                    h('span', { style: { fontSize: 10.5, color: 'var(--sa-muted)', marginLeft: 4 } }, '● Lead · ◎ Worker 双环 · · Subagent 卫星'),
                   ),
                 ),
             ) : null,
             tipState ? (() => {
               const item = tipState.item
+              if (item?.kind === 'sub') {
+                const u = item.sub || {}
+                const pt = item.task || {}
+                const st = String(u.state || 'running')
+                const sm = ORBIT_SUB_META[st] ?? ORBIT_SUB_META.running
+                return h('div', { className: 'sa-task-tooltip', style: { left: tipState.x, top: tipState.y } },
+                  h('div', { className: 'sa-tip-head' },
+                    h('span', { className: 'sa-sub-dot', style: { background: sm.color } }),
+                    h('span', { className: `sa-state-bracket ${st === 'running' ? 'executing' : (st === 'starting' ? 'planning' : (st === 'aborted' ? 'done' : st))}` }, `[${sm.label}]`),
+                    u.provider ? h('span', { className: 'sa-tag mono' }, String(u.provider)) : null,
+                    u.mode ? h('span', { className: 'sa-tag mono' }, String(u.mode)) : null,
+                    h('span', { className: 'sa-tag mono' }, u.local ? 'local' : 'external'),
+                  ),
+                  h('div', { className: 'sa-tip-title' }, [u.name || u.id, u.label].filter(Boolean).join(' · ')),
+                  h('div', { className: 'sa-tip-desc' }, `父会话：${pt.repo || pt.sessionId || '—'}${u.currentTool ? ` · 工具：${u.currentTool}` : ''}${u.summary ? ` · ${u.summary}` : ''}`),
+                  h('div', { className: 'sa-tip-stats' },
+                    h('span', null, `${u.turns ?? 0} 步`),
+                    h('span', null, `${u.toolCalls ?? 0} tools`),
+                    h('span', null, `耗时 ${fmtElapsed(u.startedAt, u.endedAt)}`),
+                    h('span', null, u.local ? '点击打开原生会话' : '点击打开父会话'),
+                  ),
+                )
+              }
               const isTask = item?.kind === 'task'
               const t = isTask ? item.task : null
               const g = !isTask ? item.group : null
@@ -5395,6 +5656,7 @@ void (function dshSuperAgentClient() {
             if (s.state === 'aborted') continue
             const openQ = openQuestions.find((q: any) => q.sessionId === s.id)
             const wsObj = workspaces.find((w: any) => w.id === s.workspaceId)
+            const tObj = s.ticketId ? tickets.find((x: any) => x.id === s.ticketId) : null
             const tr = s.trackId ? tracks.find((x: any) => x.id === s.trackId) : null
             const reqObj = s.requestId ? requests.find((x: any) => x.id === s.requestId) : null
             const phaseText = String(s.phase ?? '')
@@ -5404,12 +5666,14 @@ void (function dshSuperAgentClient() {
             else if (isSessionInReviewStage(s)) stage = 'review'
             else if (s.state === 'done' || s.state === 'idle') stage = 'done'
             else if (/plan|规划/i.test(phaseText) || s.state === 'queued' || s.state === 'starting') stage = 'planning'
-            const repoName = (s.issue?.repo ? String(s.issue.repo).split('/').pop() : '') || wsObj?.name || s.title.slice(0, 18)
-            const groupId = s.trackId
-              ? `trk:${s.trackId}`
-              : (s.issue ? `iss:${s.issue.repo}#${s.issue.iid}` : (s.requestId ? `req:${s.requestId}` : `sess:${s.id}`))
-            const groupKey = s.trackId || (s.issue ? `${String(s.issue.repo).split('/').pop()}#${s.issue.iid}` : s.ticketKey)
-            const groupTitle = tr?.title || s.issue?.title || (reqObj?.text ? String(reqObj.text).slice(0, 48) : s.title)
+            const repoName = (s.issue?.repo ? String(s.issue.repo).split('/').pop() : '') || (s.targetRepo ? String(s.targetRepo).split('/').pop() : '') || wsObj?.name || s.title.slice(0, 18)
+            const groupId = s.ticketId
+              ? `tkt:${s.ticketId}`
+              : (s.trackId
+                ? `trk:${s.trackId}`
+                : (s.issue ? `iss:${s.issue.repo}#${s.issue.iid}` : (s.requestId ? `req:${s.requestId}` : `sess:${s.id}`)))
+            const groupKey = s.ticketId || s.trackId || (s.issue ? `${String(s.issue.repo).split('/').pop()}#${s.issue.iid}` : s.ticketKey)
+            const groupTitle = tObj?.title || tr?.title || s.issue?.title || (reqObj?.text ? String(reqObj.text).slice(0, 48) : s.title)
             const startTs = s.startedAt || s.createdAt
             const endTs = (stage === 'done' || stage === 'error') ? (s.endedAt || s.updatedAt) : undefined
             orbitTasks.push({
@@ -5419,6 +5683,9 @@ void (function dshSuperAgentClient() {
               stage,
               repo: repoName,
               ticketKey: s.ticketKey,
+              ticketId: s.ticketId || '',
+              ticketRole: s.ticketRole || 'lead',
+              subagents: Array.isArray(s.subagents) ? s.subagents : [],
               trackId: s.trackId || '',
               groupId,
               groupKey,
@@ -5698,6 +5965,10 @@ void (function dshSuperAgentClient() {
               onResumeAll: () => void handleResumeAll(),
               onToggleCollapse: handleToggleLiveCollapse,
               onSelectTask: handleSelectOrbitTask,
+              onSelectSubagent: (sub: any, task: any) => {
+                if (sub?.local && sub?.id) openNativeSession(sub.id)
+                else if (task?.sessionId) openNativeSession(task.sessionId)
+              },
               onOpenTrack: (trackId: string) => { setSelectedTrackId(trackId); setSelectedSessionId(''); setTab('execution') },
               onOpenAllExec: () => { setSelectedSessionId(''); setSelectedTrackId(''); setTab('execution') },
             }),
