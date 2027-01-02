@@ -151,13 +151,12 @@ export class SubagentTracker {
     now = Date.now(),
   ): SubagentSnapshot | undefined {
     if (!info?.id || !info?.parentSessionId) return undefined
-    this.parentOfChild.set(info.id, info.parentSessionId)
     const rootId = this.resolveRootSession(info.parentSessionId, hasSession)
     if (!rootId) return undefined
-    const map = this.bucket(rootId)
-    const prev = map.get(info.id)
+    const map = this.byParent.get(rootId)
+    const prev = map?.get(info.id)
     const summary = extractSubagentSummary(info.lastAssistantMessage) ?? prev?.summary
-    const next: SubagentSnapshot = {
+    const settled: SubagentSnapshot = {
       id: info.id,
       ...(info.runId ? { runId: info.runId } : (prev?.runId ? { runId: prev.runId } : {})),
       parentSessionId: info.parentSessionId,
@@ -176,8 +175,14 @@ export class SubagentTracker {
       updatedAt: now,
       ...(summary ? { summary } : {}),
     }
-    map.set(info.id, next)
-    return { ...next }
+    // Subagents are ephemeral intermediate state: remove immediately on end.
+    if (map) {
+      map.delete(info.id)
+      if (map.size === 0) this.byParent.delete(rootId)
+    }
+    const hasChildRef = [...this.parentOfChild.values()].includes(info.id)
+    if (!hasChildRef) this.parentOfChild.delete(info.id)
+    return settled
   }
 
   onChildEvent(childId: string, ev: { type?: string; data?: Record<string, unknown> }, now = Date.now()): boolean {
@@ -236,24 +241,30 @@ export class SubagentTracker {
   ): void {
     if (!parentSessionId || !Array.isArray(entries) || entries.length === 0) return
     const now = opts?.now ?? Date.now()
-    const map = this.bucket(parentSessionId)
     for (const raw of entries) {
       if (!raw || typeof raw.id !== 'string' || !raw.id) continue
-      this.parentOfChild.set(raw.id, parentSessionId)
-      const prev = map.get(raw.id)
+      const existingMap = this.byParent.get(parentSessionId)
+      const prev = existingMap?.get(raw.id)
+      const timing = opts?.timingOf?.(raw.id)
+      const live = Boolean(opts?.isLive?.(raw.id) || timing?.active)
       const mode = normalizeSubagentMode(raw.mode)
       if (prev) {
+        if (opts?.isLive && !live) {
+          existingMap!.delete(raw.id)
+          if (existingMap!.size === 0) this.byParent.delete(parentSessionId)
+          const hasChildRef = [...this.parentOfChild.values()].includes(raw.id)
+          if (!hasChildRef) this.parentOfChild.delete(raw.id)
+          continue
+        }
         if (raw.name) prev.name = raw.name
         if (raw.label) prev.label = redactText(raw.label, 80)
         if (mode !== 'unknown') prev.mode = mode
         continue
       }
-      const timing = opts?.timingOf?.(raw.id)
-      const live = Boolean(opts?.isLive?.(raw.id) || timing?.active)
-      let state: SubagentSnapshotState = live ? 'running' : 'done'
-      if (!live && timing?.lastTurnCompleted === false) state = 'error'
+      if (!live) continue
+      const map = this.bucket(parentSessionId)
+      this.parentOfChild.set(raw.id, parentSessionId)
       const startedAt = timing?.active?.since ?? raw.createdAt ?? now
-      const endedAt = !live ? (timing?.lastTurnEndedAt ?? raw.createdAt ?? now) : undefined
       map.set(raw.id, {
         id: raw.id,
         parentSessionId,
@@ -262,12 +273,11 @@ export class SubagentTracker {
         ...(raw.name ? { name: raw.name } : {}),
         ...(raw.label ? { label: redactText(raw.label, 80) } : {}),
         local: mode !== 'external',
-        state,
+        state: 'running',
         turns: 0,
         toolCalls: 0,
         startedAt,
-        ...(endedAt !== undefined ? { endedAt } : {}),
-        updatedAt: endedAt ?? startedAt,
+        updatedAt: startedAt,
       })
     }
   }
@@ -275,7 +285,7 @@ export class SubagentTracker {
   listForSession(sessionId: string): SubagentSnapshot[] {
     const map = this.byParent.get(sessionId)
     if (!map || map.size === 0) return []
-    return sortSubagentSnapshots([...map.values()])
+    return sortSubagentSnapshots([...map.values()].filter(item => item.state !== 'done' && item.state !== 'aborted'))
       .slice(0, MAX_SUBAGENTS_PER_SESSION)
       .map(item => ({ ...item }))
   }

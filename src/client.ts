@@ -2117,12 +2117,10 @@ void (function dshSuperAgentClient() {
       return Number(b?.updatedAt ?? 0) - Number(a?.updatedAt ?? 0)
     })
   }
-  function visibleOrbitSubagents(list: any[], nowMs: number): any[] {
+  function visibleOrbitSubagents(list: any[], _nowMs?: number): any[] {
     return sortOrbitSubagents(list).filter((sub: any) => {
       const st = String(sub?.state ?? 'running')
-      if (st !== 'done' && st !== 'aborted') return true
-      const endTs = Number(sub?.endedAt ?? sub?.updatedAt ?? 0)
-      return !endTs || nowMs - endTs < ORBIT_SUB_DONE_TTL_MS
+      return st !== 'done' && st !== 'aborted'
     })
   }
   function stagePriority(stage: string): number {
@@ -3250,26 +3248,20 @@ void (function dshSuperAgentClient() {
           setExpandedSubSessions((prev: Record<string, boolean>) => ({ ...prev, [taskId]: !prev[taskId] }))
         }
         const renderSubPill = (t: any) => {
-          const subs = sortOrbitSubagents(t?.subagents)
+          const subs = visibleOrbitSubagents(t?.subagents)
           if (subs.length === 0) return null
-          const activeCnt = subs.filter((u: any) => u.state !== 'done' && u.state !== 'aborted').length
-          const label = activeCnt > 0 ? `${activeCnt}/${subs.length} sub` : `${subs.length} sub ✓`
           return h('button', {
             type: 'button',
             className: 'sa-sub-pill',
             'data-testid': 'session-subagent-toggle',
             'data-task-id': t.id,
             onClick: (e: any) => { e.stopPropagation(); toggleSubSession(t.id) },
-          }, label)
+          }, `${subs.length} sub`)
         }
         const renderSubagentList = (t: any) => {
-          const subs = sortOrbitSubagents(t?.subagents)
+          const subs = visibleOrbitSubagents(t?.subagents)
           if (subs.length === 0) return null
-          const activeCnt = subs.filter((u: any) => u.state !== 'done' && u.state !== 'aborted').length
-          const allDone = activeCnt === 0
           const userToggled = Boolean(expandedSubSessions[t.id])
-          const isOpen = allDone ? userToggled : true
-          if (!isOpen) return null
           const maxShow = userToggled ? subs.length : 4
           const shown = subs.slice(0, maxShow)
           const hiddenCnt = subs.length - shown.length
