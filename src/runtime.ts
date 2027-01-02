@@ -841,6 +841,18 @@ export class SuperAgentRuntime {
           })
           void this.notifyRouterWorkerFinished(managed)
           void this.syncSessionTrackAndNotify(managed).catch(() => {})
+          if (managed.ticketRole === 'worker' && managed.ticketId) {
+            const ownerTicket = this.store.getTicket(managed.ticketId)
+            const asg = ownerTicket?.assignments.find(a => a.sessionId === sid)
+            if (ownerTicket && !asg?.report) {
+              void this.notifyTicketLeadOfChildReport(ownerTicket, managed, asg, {
+                state: 'waiting',
+                summary: managed.lastSummary || '子会话回合已结束（未提交 superagent_report）',
+                at: now,
+                sessionId: sid,
+              }).catch(() => {})
+            }
+          }
         }
       }
       managed.updatedAt = now
@@ -1657,6 +1669,7 @@ export class SuperAgentRuntime {
           authorRole: trust.authorRole,
           by: card.sourceTrigger?.author ?? 'user',
           via: 'l0-ticket',
+          ...(input.targetSessionId ? { targetSessionId: input.targetSessionId } : {}),
         })
         this.store.save()
         return card
@@ -2812,6 +2825,9 @@ export class SuperAgentRuntime {
     ticketId?: string
     /** Explicit Ticket ID (Ticket Worker path). When set, no new T-n key is allocated. */
     ticketKey?: string
+    ticketRole?: 'lead' | 'worker'
+    parentSessionId?: string
+    targetRepo?: string
   }): Promise<Record<string, unknown>> {
     // Strict Ticket binding (fail-closed) happens before any branch — including mode==='continue':
     // a Worker can never be created or resumed without an owning existing Ticket.
@@ -2850,10 +2866,13 @@ export class SuperAgentRuntime {
     const now = Date.now()
     const activeSlots = this.store.activeSlotCount()
     const wsActive = this.store.data.sessions.filter(s => s.workspaceId === ws.id && s.holdsSlot && (s.state === 'running' || s.state === 'starting')).length
+    const ticketChildLimitOk = params.ticketRole !== 'worker'
+      || this.ticketWorkerSessionCounts(ticketId).activeWorkers < this.settings.maxConcurrentSessionsPerTicket
     const hasSlot = !this.store.data.runtime.paused
       && !ws.paused
       && activeSlots < this.settings.maxConcurrentWorkers
       && wsActive < Math.max(1, ws.maxConcurrency)
+      && ticketChildLimitOk
 
     // Ticket Workers always use the owning Ticket's ID so worktree branch, session.ticketKey,
     // worktree records, prompt and Mandate all use the same Ticket ID.
@@ -3134,6 +3153,9 @@ export class SuperAgentRuntime {
         dispatchId,
         ...(effectiveTrackId ? { trackId: effectiveTrackId } : {}),
         ticketId,
+        ...(params.ticketRole ? { ticketRole: params.ticketRole } : {}),
+        ...(params.parentSessionId ? { parentSessionId: params.parentSessionId } : {}),
+        ...(params.targetRepo ? { targetRepo: params.targetRepo } : {}),
         ...(resolvedIssue ? { issue: resolvedIssue } : {}),
         ...(effectivePolicy ? { intakePolicy: effectivePolicy } : {}),
         ...(initialArtifactUrls ? { artifactUrls: [...new Set([...(existing.artifactUrls ?? []), ...initialArtifactUrls])].slice(-30) } : {}),
@@ -3151,6 +3173,9 @@ export class SuperAgentRuntime {
         dispatchId,
         ...(effectiveTrackId ? { trackId: effectiveTrackId } : {}),
         ticketId,
+        ...(params.ticketRole ? { ticketRole: params.ticketRole } : {}),
+        ...(params.parentSessionId ? { parentSessionId: params.parentSessionId } : {}),
+        ...(params.targetRepo ? { targetRepo: params.targetRepo } : {}),
         ...(resolvedIssue ? { issue: resolvedIssue } : {}),
         ...(effectivePolicy ? { intakePolicy: effectivePolicy } : {}),
         ...(initialArtifactUrls ? { artifactUrls: initialArtifactUrls } : {}),
@@ -3293,6 +3318,37 @@ export class SuperAgentRuntime {
           item => item.workspaceId === ws.id && item.holdsSlot && (item.state === 'running' || item.state === 'starting'),
         ).length
         if (wsActive >= Math.max(1, ws.maxConcurrency)) continue
+
+        if (s.ticketRole === 'worker' && s.ticketId) {
+          const ownerTicket = this.store.getTicket(s.ticketId)
+          if (!ownerTicket || ownerTicket.status === 'ended') {
+            const abortNow = Date.now()
+            s.state = 'aborted'
+            s.holdsSlot = false
+            s.pendingPrompt = undefined
+            s.pendingImages = undefined
+            s.endedAt = abortNow
+            s.updatedAt = abortNow
+            this.store.upsertSession(s)
+            if (ownerTicket) {
+              const asg = ownerTicket.assignments.find(a => a.sessionId === s.id)
+              if (asg && !asg.endedAt) {
+                asg.endedAt = abortNow
+                asg.reason = asg.reason ?? 'ticket-ended'
+                this.store.upsertTicket(ownerTicket)
+              }
+            }
+            continue
+          }
+          if (this.ticketWorkerSessionCounts(ownerTicket.id).activeWorkers >= this.settings.maxConcurrentSessionsPerTicket) {
+            continue
+          }
+          if (s.id.startsWith('qws_')) {
+            const ok = await this.materializeQueuedChildSession(s, ownerTicket)
+            if (ok) started++
+            continue
+          }
+        }
 
         const prompt = s.pendingPrompt
         if (!prompt) continue
@@ -3508,9 +3564,12 @@ export class SuperAgentRuntime {
   }
 
   async stopSession(sessionId: string, reason?: string): Promise<void> {
-    const controller = this.ctx.get('sessionController')
-    if (controller?.cancel) {
-      controller.cancel({ sessionId: sessionId as SessionId })
+    const isLazyPlaceholder = sessionId.startsWith('qws_')
+    if (!isLazyPlaceholder) {
+      const controller = this.ctx.get('sessionController')
+      if (controller?.cancel) {
+        controller.cancel({ sessionId: sessionId as SessionId })
+      }
     }
     const now = Date.now()
     this.abortOpenQuestionsFor({ sessionId })
@@ -3535,10 +3594,26 @@ export class SuperAgentRuntime {
       if (managed.worktree?.state === 'active' || managed.worktree?.state === 'dirty_retained') {
         void this.cleanupSessionWorktree(managed.id, false).catch(() => {})
       }
-      // B7: user stop ends the associated Ticket (and invalidates its merge authorization).
       const ticket = this.store.getTicket(managed.ticketId)
         ?? this.store.getTicket(managed.ticketKey)
         ?? this.store.findTicketByRef({ ticketKey: managed.ticketKey })
+      if (managed.ticketRole === 'worker') {
+        // Stopping a child worker session tears down ONLY that child, keeping the Ticket open.
+        if (ticket) {
+          const asg = ticket.assignments.find(a => a.sessionId === managed.id)
+          if (asg && !asg.endedAt) {
+            asg.endedAt = now
+            asg.reason = reason?.trim() ? reason.trim().slice(0, 200) : 'stopped'
+          }
+          ticket.updatedAt = now
+          this.store.upsertTicket(ticket)
+        }
+        this.releaseRemoteSlotForSession(managed)
+        void this.drainQueuedSessions()
+        this.store.save()
+        return
+      }
+      // B7: user stop on Lead ends the associated Ticket (and invalidates its merge authorization).
       if (ticket) this.stopTicket(ticket, reason)
       // Do not leave a remote running slot behind even when no Ticket record was found.
       this.releaseRemoteSlotForSession(managed)
@@ -3549,14 +3624,34 @@ export class SuperAgentRuntime {
   }
 
   /**
-   * Marks a Ticket as user-stopped: ends it, closes active assignments, drops any unconsumed
-   * merge authorization and releases its remote queue hold / queued entry.
+   * Marks a Ticket as user-stopped: ends it, aborts all linked sessions (Lead + child workers),
+   * closes active assignments, drops any unconsumed merge authorization and releases its remote hold.
    */
   private stopTicket(ticket: import('./types.ts').TicketRecord, reason?: string): void {
     const now = Date.now()
     const alreadyStopped = ticket.status === 'ended'
       && ticket.ended?.by === 'user'
       && ticket.ended?.outcome === 'stopped'
+    const controller = this.ctx.get('sessionController')
+    for (const s of this.listTicketSessions(ticket)) {
+      if (s.state === 'done' || s.state === 'aborted' || s.state === 'failed') continue
+      if (!s.id.startsWith('qws_') && (s.state === 'running' || s.state === 'starting') && controller?.cancel) {
+        try { controller.cancel({ sessionId: s.id as SessionId }) } catch { /* ignore */ }
+      }
+      this.abortOpenQuestionsFor({ sessionId: s.id })
+      s.state = 'aborted'
+      s.awaitingReview = false
+      s.holdsSlot = false
+      s.pendingPrompt = undefined
+      s.pendingImages = undefined
+      s.pendingQuestionCount = 0
+      s.endedAt = now
+      s.updatedAt = now
+      this.store.upsertSession(s)
+      if (s.worktree?.state === 'active' || s.worktree?.state === 'dirty_retained') {
+        void this.cleanupSessionWorktree(s.id, false).catch(() => {})
+      }
+    }
     if (!alreadyStopped) {
       ticket.status = 'ended'
       ticket.ended = {
@@ -6139,19 +6234,26 @@ export class SuperAgentRuntime {
         // the UI must not read the stage from `status`. Mirrors deriveTicketStage's
         // priority: ended -> idle, open questions -> ask_user, blocked/failed report ->
         // blocked-failed, queued -> queued, ready report -> review, running -> working.
-        const session = this.findTicketWorkerSession(t)
+        const allSessions = this.listTicketSessions(t)
+        const lead = this.findTicketLeadSession(t)
         const sessionIds = new Set<string>()
         for (const a of t.assignments ?? []) if (a.sessionId) sessionIds.add(a.sessionId)
-        if (session?.id) sessionIds.add(session.id)
+        for (const s of allSessions) sessionIds.add(s.id)
         const openQuestions = this.store.data.questions.filter(q =>
           isQuestionOpen(q.state) && Boolean(q.sessionId) && sessionIds.has(q.sessionId as string)).length
-        const running = session?.state === 'running' || session?.state === 'starting'
-        const queued = this.store.data.remoteQueue.queue.includes(t.id) || session?.state === 'queued'
-        const failed = session?.state === 'failed' || Boolean(t.lastError)
+        const running = allSessions.some(s => s.state === 'running' || s.state === 'starting')
+        const queued = this.store.data.remoteQueue.queue.includes(t.id) || allSessions.some(s => s.state === 'queued')
+        const failed = allSessions.some(s => s.state === 'failed') || Boolean(t.lastError)
+        const activeSessionCount = allSessions.filter(s => s.state === 'running' || s.state === 'starting').length
+        const queuedSessionCount = allSessions.filter(s => s.state === 'queued').length
+        const primary = lead ?? allSessions[allSessions.length - 1]
         return {
           ...t,
           stage: deriveTicketStage(t, { openQuestions, running, queued, failed }),
-          ...(session?.id ? { activeSessionId: session.id, activeSessionState: session.state } : {}),
+          ...(primary?.id ? { activeSessionId: primary.id, activeSessionState: primary.state } : {}),
+          ...(lead?.id ? { leadSessionId: lead.id } : {}),
+          activeSessionCount,
+          queuedSessionCount,
         }
       }),
       outbox: [...this.store.data.outbox].reverse(),
@@ -6910,8 +7012,173 @@ export class SuperAgentRuntime {
     ticket.updatedAt = Date.now()
   }
 
-  /** Finds the Ticket's current Worker session (latest assignment or session link). */
-  private findTicketWorkerSession(ticket: import('./types.ts').TicketRecord): ManagedSession | undefined {
+  /** Lists all monitored remote repositories and configured workspaces available for spawning child sessions. */
+  listMonitoredRepos(): Array<{ repo: string; provider?: 'github' | 'gitlab'; host?: string; localPath?: string; workspaceId?: string }> {
+    const out: Array<{ repo: string; provider?: 'github' | 'gitlab'; host?: string; localPath?: string; workspaceId?: string }> = []
+    const seen = new Set<string>()
+    for (const r of this.store.data.githubRepos) {
+      const repo = String(r.repo ?? '').trim()
+      if (!repo) continue
+      const key = `github:${repo.toLowerCase()}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({ repo, provider: 'github', host: normalizeHostKey(this.settings.githubHost), ...(r.localPath ? { localPath: r.localPath } : {}) })
+    }
+    for (const r of this.store.data.gitlabRepos) {
+      const repo = String(r.repo ?? '').trim()
+      if (!repo) continue
+      const key = `gitlab:${repo.toLowerCase()}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({ repo, provider: 'gitlab', host: normalizeHostKey(this.settings.gitlabHost), ...(r.localPath ? { localPath: r.localPath } : {}) })
+    }
+    for (const ws of this.store.data.workspaces) {
+      const key = `ws:${ws.id}`
+      if (seen.has(key)) continue
+      const alreadyMatched = out.some(item =>
+        (item.localPath && ws.cwd && path.resolve(item.localPath) === path.resolve(ws.cwd))
+        || item.repo.split('/').pop()?.toLowerCase() === ws.name.toLowerCase())
+      if (alreadyMatched) continue
+      seen.add(key)
+      out.push({ repo: ws.name, localPath: ws.cwd, workspaceId: ws.id })
+    }
+    return out
+  }
+
+  /**
+   * Resolves a user/Lead-supplied repo identifier against monitored GitHub/GitLab repos
+   * or configured workspaces. Returns undefined for unknown/unmonitored repos (fail-closed).
+   */
+  resolveMonitoredRepoTarget(repoInput: string): {
+    repo: string
+    provider?: 'github' | 'gitlab'
+    host?: string
+    localPath?: string
+    workspaceId?: string
+  } | undefined {
+    const raw = String(repoInput ?? '').trim()
+    if (!raw) return undefined
+    const explicitProvider = raw.startsWith('gh:') ? 'github' : (raw.startsWith('gl:') ? 'gitlab' : undefined)
+    const bare = raw.replace(/^(gh|gl):/, '').replace(/^\/+|\/+$/g, '').trim()
+    if (!bare) return undefined
+    const lower = bare.toLowerCase()
+    const ghList = this.store.data.githubRepos.map(r => ({
+      repo: String(r.repo ?? '').trim(),
+      provider: 'github' as const,
+      host: normalizeHostKey(this.settings.githubHost),
+      ...(r.localPath ? { localPath: r.localPath } : {}),
+    })).filter(r => r.repo)
+    const glList = this.store.data.gitlabRepos.map(r => ({
+      repo: String(r.repo ?? '').trim(),
+      provider: 'gitlab' as const,
+      host: normalizeHostKey(this.settings.gitlabHost),
+      ...(r.localPath ? { localPath: r.localPath } : {}),
+    })).filter(r => r.repo)
+    const candidates = explicitProvider === 'github'
+      ? ghList
+      : (explicitProvider === 'gitlab' ? glList : [...ghList, ...glList])
+
+    const exact = candidates.filter(c => c.repo.toLowerCase() === lower)
+    if (exact.length === 1) return exact[0]
+    if (exact.length > 1) return exact[0]
+
+    const leafMatches = candidates.filter(c => c.repo.split('/').pop()?.toLowerCase() === lower)
+    if (leafMatches.length === 1) return leafMatches[0]
+
+    if (!explicitProvider) {
+      const wsExact = this.store.data.workspaces.find(ws =>
+        ws.id === bare
+        || ws.name.toLowerCase() === lower
+        || path.basename(ws.cwd || '').toLowerCase() === lower)
+      if (wsExact) {
+        return { repo: wsExact.name, localPath: wsExact.cwd, workspaceId: wsExact.id }
+      }
+    }
+    return undefined
+  }
+
+  private ensureWorkspaceForMonitoredRepo(target: {
+    repo: string
+    localPath?: string
+    workspaceId?: string
+  }): { ok: true; workspace: WorkspaceConfig } | { ok: false; error: string } {
+    if (target.workspaceId) {
+      const byId = this.store.getWorkspace(target.workspaceId)
+      if (byId) return { ok: true, workspace: byId }
+    }
+    const repoLeaf = target.repo.split('/').pop()?.toLowerCase() ?? ''
+    if (target.localPath) {
+      const resolved = path.resolve(target.localPath)
+      const byPath = this.store.data.workspaces.find(ws => ws.cwd && path.resolve(ws.cwd) === resolved)
+      if (byPath) return { ok: true, workspace: byPath }
+      if (existsSync(resolved)) {
+        const ws = this.ensureWorkspaceForPath(resolved, repoLeaf || path.basename(resolved), this.settings.defaultWorktreeIsolation)
+        return { ok: true, workspace: ws }
+      }
+    }
+    const byName = this.store.data.workspaces.find(ws =>
+      (repoLeaf && (ws.name.toLowerCase() === repoLeaf || path.basename(ws.cwd || '').toLowerCase() === repoLeaf)))
+    if (byName) return { ok: true, workspace: byName }
+    return { ok: false, error: `监控仓库 ${target.repo} 未配置有效的本地路径或工作区，无法创建子会话` }
+  }
+
+  private ensureTicketRepoScope(ticket: import('./types.ts').TicketRecord, target: {
+    repo: string
+    provider?: 'github' | 'gitlab'
+    host?: string
+  }): boolean {
+    let changed = false
+    const clean = target.repo.replace(/^(gh|gl):/, '').trim()
+    if (clean && !ticket.repos.some(r => r.replace(/^(gh|gl):/, '').trim().toLowerCase() === clean.toLowerCase())) {
+      ticket.repos = [...ticket.repos, clean]
+      changed = true
+    }
+    if (clean && target.provider && target.host) {
+      const scopes = ticket.repoScopes ?? []
+      const exists = scopes.some(s =>
+        s.provider === target.provider
+        && normalizeHostKey(s.host) === normalizeHostKey(target.host)
+        && s.repo.toLowerCase() === clean.toLowerCase())
+      if (!exists) {
+        ticket.repoScopes = [...scopes, { provider: target.provider, host: normalizeHostKey(target.host), repo: clean }]
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  /** Returns all ManagedSessions belonging to a Ticket (deduplicated, ordered chronologically). */
+  private listTicketSessions(ticket: import('./types.ts').TicketRecord): ManagedSession[] {
+    const out: ManagedSession[] = []
+    const seen = new Set<string>()
+    for (const a of ticket.assignments) {
+      if (!a.sessionId || seen.has(a.sessionId)) continue
+      const s = this.store.getSession(a.sessionId)
+      if (s) {
+        seen.add(s.id)
+        out.push(s)
+      }
+    }
+    for (const s of this.store.data.sessions) {
+      if (seen.has(s.id)) continue
+      if (s.ticketId === ticket.id || s.ticketKey === ticket.id) {
+        seen.add(s.id)
+        out.push(s)
+      }
+    }
+    return out
+  }
+
+  /** Finds the Ticket's Lead session (ignoring child worker sessions unless none exist). */
+  private findTicketLeadSession(ticket: import('./types.ts').TicketRecord): ManagedSession | undefined {
+    for (const a of [...ticket.assignments].reverse()) {
+      if (!a.sessionId || a.role === 'worker') continue
+      const s = this.store.getSession(a.sessionId)
+      if (s && s.ticketRole !== 'worker') return s
+    }
+    const lead = [...this.store.data.sessions].reverse().find(s =>
+      (s.ticketId === ticket.id || s.ticketKey === ticket.id) && s.ticketRole !== 'worker')
+    if (lead) return lead
     for (const a of [...ticket.assignments].reverse()) {
       if (!a.sessionId) continue
       const s = this.store.getSession(a.sessionId)
@@ -6920,12 +7187,452 @@ export class SuperAgentRuntime {
     return [...this.store.data.sessions].reverse().find(s => s.ticketId === ticket.id || s.ticketKey === ticket.id)
   }
 
+  /** Finds the Ticket's primary (Lead) Worker session. */
+  private findTicketWorkerSession(ticket: import('./types.ts').TicketRecord): ManagedSession | undefined {
+    return this.findTicketLeadSession(ticket)
+  }
+
+  /** Counts active (running/starting) and queued child worker sessions under a Ticket. */
+  ticketWorkerSessionCounts(ticketId: string): { activeWorkers: number; queuedWorkers: number } {
+    let activeWorkers = 0
+    let queuedWorkers = 0
+    for (const s of this.store.data.sessions) {
+      if (s.ticketId !== ticketId && s.ticketKey !== ticketId) continue
+      if (s.ticketRole !== 'worker') continue
+      if (s.state === 'running' || s.state === 'starting') activeWorkers++
+      else if (s.state === 'queued') queuedWorkers++
+    }
+    return { activeWorkers, queuedWorkers }
+  }
+
+  private buildWriteUnlockedGuidance(ticket: import('./types.ts').TicketRecord): string {
+    const marker = ticketMarker(ticket.id)
+    const linkedIssue = ticket.origin.thread?.kind === 'issue' ? ticket.origin.thread : ticket.remoteIssue
+    const refsHint = linkedIssue ? `Refs #${linkedIssue.number}` : '（无关联远端 Issue 可不写 Refs #N）'
+    return [
+      `[Write Access Unlocked · Ticket ${ticket.id}]`,
+      'Write access is now ENABLED (kindHint=execution). This supersedes any earlier READ-ONLY / inquiry constraint on this Ticket.',
+      `Current repositories in scope: ${ticket.repos.join(', ') || '(none)'}.`,
+      `When opening a PR: branch name must be sa/${ticket.id.toLowerCase()}-<slug>, PR body must end with ${marker} (${refsHint}; never use Closes #N unless explicitly single-PR delivery). Apply only the static label "superagent".`,
+      `You may implement changes directly in this session, OR split parallel work across ANY monitored repo/sub-task via superagent_spawn_session({ repo, title, mandate }) (max ${this.settings.maxConcurrentSessionsPerTicket} concurrent, max ${this.settings.maxQueuedSessionsPerTicket} queued). Inspect child sessions with superagent_list_ticket_sessions.`,
+      'After opening/claiming a PR, report {state:"progress", prs:[{repo, number}]} via superagent_report. Stop at ready and wait for user mergeAuthorization unless already granted.',
+    ].join('\n')
+  }
+
+  private buildChildWorkerMandate(ticket: import('./types.ts').TicketRecord, opts: {
+    repo: string
+    title: string
+    mandate: string
+  }): string {
+    const marker = ticketMarker(ticket.id)
+    const linkedIssue = ticket.origin.thread?.kind === 'issue' ? ticket.origin.thread : ticket.remoteIssue
+    return [
+      `[Ticket ${ticket.id} · Child Worker Session] ${opts.title}`,
+      `Target repository: ${opts.repo}`,
+      `Parent Ticket goal:\n${ticket.requirement}`,
+      `Sub-task mandate:\n${opts.mandate}`,
+      'Write access: ENABLED for this sub-task.',
+      `When creating a PR: branch name must be sa/${ticket.id.toLowerCase()}-<slug>, PR body must end with ${marker}${linkedIssue ? ` (add Refs #${linkedIssue.number}; never Closes #N unless single-PR delivery)` : ''}. Apply only the static label "superagent".`,
+      'Never spawn further child sessions (superagent_spawn_session is reserved for the Lead session). Never run raw `gh`/`glab` comment/merge/close/release commands.',
+      'Report progress and final outcome with superagent_report (progress | waiting | ready | blocked | failed | dropped). Include prs:[{repo, number}] immediately after creating a PR so SuperAgent can verify and claim it into the Ticket.',
+      `Hidden ticket marker for PR bodies: ${marker}`,
+    ].join('\n\n')
+  }
+
+  /**
+   * Option A in-place upgrade: unlocks write access and switches a Ticket from inquiry to
+   * execution without creating a second Ticket or going back through the Router.
+   */
+  async enableTicketExecution(params: {
+    ticketId: string
+    by?: string
+    reason?: string
+    repos?: string[]
+    note?: string
+    notifyLead?: boolean
+  }): Promise<{ ok: boolean; ticketId?: string; unlocked?: boolean; repos?: string[]; sessionId?: string; error?: string }> {
+    const ticket = this.store.findTicketByRef({ ticketId: params.ticketId })
+    if (!ticket) return { ok: false, error: `Ticket ${params.ticketId} not found` }
+    if (ticket.status === 'ended') return { ok: false, error: `Ticket ${ticket.id} is already ended` }
+    const resolvedTargets: Array<{ repo: string; provider?: 'github' | 'gitlab'; host?: string; localPath?: string; workspaceId?: string }> = []
+    for (const rawRepo of params.repos ?? []) {
+      const target = this.resolveMonitoredRepoTarget(rawRepo)
+      if (!target) {
+        return { ok: false, error: `仓库 ${rawRepo} 不在监控仓库或已配置工作区中` }
+      }
+      resolvedTargets.push(target)
+    }
+    const now = Date.now()
+    const wasReadOnly = !ticket.writeAccess
+    ticket.writeAccess = true
+    if (!ticket.kindHint || ticket.kindHint === 'inquiry') ticket.kindHint = 'execution'
+    if (wasReadOnly) {
+      ticket.writeAccessHistory = [
+        ...(ticket.writeAccessHistory ?? []),
+        { at: now, by: params.by ?? 'user', reason: (params.reason ?? params.note ?? 'enable-execution').slice(0, 200) },
+      ]
+    }
+    for (const target of resolvedTargets) {
+      this.ensureTicketRepoScope(ticket, target)
+    }
+    if (params.notifyLead !== false && ticket.lastReport?.state === 'ready') {
+      ticket.lastReport = {
+        state: 'progress',
+        summary: '已原地升级为执行模式，等待 Lead 会话推进',
+        at: now,
+      }
+    }
+    ticket.updatedAt = now
+    this.store.upsertTicket(ticket)
+    this.store.save()
+
+    let sessionId: string | undefined
+    if (params.notifyLead !== false) {
+      const guidance = this.buildWriteUnlockedGuidance(ticket)
+      const msg = params.note?.trim() ? `${guidance}\n\n[User Instruction]\n${params.note.trim()}` : guidance
+      const lead = this.findTicketLeadSession(ticket)
+      if (lead) {
+        sessionId = lead.id
+        const reqId = newId('req')
+        const card: UserRequestCard = {
+          id: reqId,
+          text: params.note?.trim() || '已允许写入 / 转为执行模式',
+          mode: 'fast',
+          state: 'routing',
+          ticketId: ticket.id,
+          disposition: 'attached',
+          routingStatus: 'attached',
+          createdAt: now,
+          updatedAt: now,
+          dispatchIds: [],
+          authorRole: 'self_user',
+          trustedHumanInstruction: true,
+        }
+        this.store.addRequest(card)
+        this.appendTicketInput(ticket, card.text, { triggerId: reqId, authorRole: 'self_user', trustedHumanInstruction: true, deliveredTo: lead.id })
+        this.store.upsertTicket(ticket)
+        const attached = await this.attachToSession({
+          requestId: reqId,
+          sessionId: lead.id,
+          message: msg,
+        })
+        if (attached && typeof attached === 'object' && 'ok' in attached && (attached as { ok?: boolean }).ok === false) {
+          card.state = 'failed'
+          card.error = String((attached as { error?: string }).error ?? 'attach failed')
+          this.store.save()
+          return { ok: false, ticketId: ticket.id, unlocked: wasReadOnly, repos: [...ticket.repos], sessionId, error: card.error }
+        }
+      } else {
+        const started = await this.startTicketWorker(ticket, msg)
+        sessionId = started.sessionId
+        if (!started.ok) {
+          return { ok: false, ticketId: ticket.id, unlocked: wasReadOnly, repos: [...ticket.repos], error: started.error }
+        }
+      }
+      this.ticketSync.queueStatusCard(ticket.id)
+      this.store.save()
+    }
+    return { ok: true, ticketId: ticket.id, unlocked: wasReadOnly, repos: [...ticket.repos], ...(sessionId ? { sessionId } : {}) }
+  }
+
+  /**
+   * Spawns a guarded child Worker session under a writable Ticket targeting ANY monitored repo.
+   * Honors per-Ticket concurrency (`maxConcurrentSessionsPerTicket`) and lazy queue cap
+   * (`maxQueuedSessionsPerTicket`) so queued tasks do not eagerly create git worktrees.
+   */
+  async spawnTicketWorkerSession(params: {
+    ticketId: string
+    repo: string
+    title: string
+    mandate: string
+    workspaceId?: string
+    parentSessionId?: string
+  }): Promise<{
+    ok: boolean
+    code?: string
+    error?: string
+    ticketId?: string
+    assignmentId?: string
+    sessionId?: string
+    repo?: string
+    state?: 'starting' | 'queued'
+    activeWorkers?: number
+    queuedWorkers?: number
+    maxConcurrent?: number
+    maxQueued?: number
+  }> {
+    const ticket = this.store.findTicketByRef({ ticketId: params.ticketId })
+    if (!ticket) return { ok: false, error: `Ticket ${params.ticketId} not found` }
+    if (ticket.status === 'ended') return { ok: false, error: `Ticket ${ticket.id} is already ended` }
+    if (!ticket.writeAccess) {
+      return { ok: false, code: 'read_only', error: `Ticket ${ticket.id} 为只读模式（writeAccess=false），请先解锁执行权限后再拆分并行子会话` }
+    }
+    if (params.parentSessionId) {
+      const caller = this.store.getSession(params.parentSessionId)
+      if (caller?.ticketRole === 'worker') {
+        return { ok: false, code: 'recursive_spawn_denied', error: '子 Worker Session 不可递归拆分会话，请直接完成当前子任务并通过 superagent_report 汇报。' }
+      }
+    }
+    const target = this.resolveMonitoredRepoTarget(params.repo)
+      ?? (params.workspaceId ? (() => {
+        const ws = this.store.getWorkspace(params.workspaceId)
+        return ws ? { repo: ws.name, localPath: ws.cwd, workspaceId: ws.id } : undefined
+      })() : undefined)
+    if (!target) {
+      return { ok: false, code: 'repo_not_monitored', error: `仓库 ${params.repo} 不在监控仓库或已配置工作区中` }
+    }
+    const wsRes = this.ensureWorkspaceForMonitoredRepo(
+      params.workspaceId ? { ...target, workspaceId: params.workspaceId } : target,
+    )
+    if (!wsRes.ok) {
+      return { ok: false, code: 'workspace_unavailable', error: wsRes.error }
+    }
+    const ws = wsRes.workspace
+    this.ensureTicketRepoScope(ticket, target)
+    const cleanTitle = params.title.trim().slice(0, 80)
+    const cleanMandate = params.mandate.trim()
+    if (!cleanTitle || !cleanMandate) {
+      return { ok: false, error: 'title and mandate are required' }
+    }
+    const now = Date.now()
+    const { activeWorkers, queuedWorkers } = this.ticketWorkerSessionCounts(ticket.id)
+    const activeSlots = this.store.activeSlotCount()
+    const wsActive = this.store.data.sessions.filter(s => s.workspaceId === ws.id && s.holdsSlot && (s.state === 'running' || s.state === 'starting')).length
+    const maxConcurrent = this.settings.maxConcurrentSessionsPerTicket
+    const maxQueued = this.settings.maxQueuedSessionsPerTicket
+    const canStartNow = !this.store.data.runtime.paused
+      && !ws.paused
+      && activeSlots < this.settings.maxConcurrentWorkers
+      && wsActive < Math.max(1, ws.maxConcurrency)
+      && activeWorkers < maxConcurrent
+
+    const childMandate = this.buildChildWorkerMandate(ticket, {
+      repo: target.repo,
+      title: cleanTitle,
+      mandate: cleanMandate,
+    })
+    const parentSessionId = params.parentSessionId ?? this.findTicketLeadSession(ticket)?.id
+    const assignmentId = newId('asg')
+
+    if (!canStartNow) {
+      if (queuedWorkers >= maxQueued) {
+        return {
+          ok: false,
+          code: 'ticket_session_queue_full',
+          error: `Ticket ${ticket.id} 排队子会话已达上限（${maxQueued}）`,
+          ticketId: ticket.id,
+          activeWorkers,
+          queuedWorkers,
+          maxConcurrent,
+          maxQueued,
+        }
+      }
+      // Lazy placeholder: no git worktree or host session created until a concurrency slot opens.
+      const queuedId = newId('qws')
+      const placeholder: ManagedSession = {
+        id: queuedId,
+        ticketKey: ticket.id,
+        workspaceId: ws.id,
+        requestId: ticket.origin.requestId,
+        ticketId: ticket.id,
+        ticketRole: 'worker',
+        ...(parentSessionId ? { parentSessionId } : {}),
+        targetRepo: target.repo,
+        title: cleanTitle.slice(0, 64),
+        goal: cleanTitle.slice(0, 120),
+        state: 'queued',
+        orchestratorEnabled: ws.defaultOrchestrator ?? this.settings.defaultWorkerOrchestrator,
+        modelLabel: this.settings.workerProvider && this.settings.workerModel
+          ? `${this.settings.workerProvider}/${this.settings.workerModel}`
+          : 'default',
+        turns: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        pendingQuestionCount: 0,
+        holdsSlot: false,
+        pendingPrompt: childMandate,
+        createdAt: now,
+        updatedAt: now,
+      }
+      this.store.upsertSession(placeholder)
+      ticket.assignments = [
+        ...ticket.assignments,
+        {
+          id: assignmentId,
+          sessionId: queuedId,
+          role: 'worker',
+          repo: target.repo,
+          title: cleanTitle,
+          ...(parentSessionId ? { parentSessionId } : {}),
+          startedAt: now,
+        },
+      ]
+      if (ticket.lastReport?.state === 'ready') {
+        ticket.lastReport = { state: 'progress', summary: `已入队并行子会话：${cleanTitle}`, at: now }
+      }
+      ticket.updatedAt = now
+      this.store.upsertTicket(ticket)
+      this.store.save()
+      return {
+        ok: true,
+        ticketId: ticket.id,
+        assignmentId,
+        sessionId: queuedId,
+        repo: target.repo,
+        state: 'queued',
+        activeWorkers,
+        queuedWorkers: queuedWorkers + 1,
+        maxConcurrent,
+        maxQueued,
+      }
+    }
+
+    let res: Record<string, unknown>
+    try {
+      res = await this.dispatchTask({
+        requestId: ticket.origin.requestId,
+        workspaceId: ws.id,
+        title: cleanTitle,
+        goal: cleanTitle.slice(0, 120),
+        mandate: childMandate,
+        mode: 'new',
+        useOrchestrator: ws.defaultOrchestrator ?? this.settings.defaultWorkerOrchestrator,
+        ticketId: ticket.id,
+        ticketKey: ticket.id,
+        ticketRole: 'worker',
+        ...(parentSessionId ? { parentSessionId } : {}),
+        targetRepo: target.repo,
+      })
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+    if (res.ok === false) {
+      return { ok: false, error: String(res.error ?? 'dispatch failed') }
+    }
+    const sessionId = typeof res.sessionId === 'string' ? res.sessionId : undefined
+    if (!sessionId) {
+      return { ok: false, error: 'child session id missing from dispatchTask' }
+    }
+    ticket.assignments = [
+      ...ticket.assignments,
+      {
+        id: assignmentId,
+        sessionId,
+        role: 'worker',
+        repo: target.repo,
+        title: cleanTitle,
+        ...(parentSessionId ? { parentSessionId } : {}),
+        startedAt: now,
+      },
+    ]
+    if (ticket.lastReport?.state === 'ready') {
+      ticket.lastReport = { state: 'progress', summary: `已拆分并行子会话：${cleanTitle}`, at: now }
+    }
+    ticket.updatedAt = now
+    this.store.upsertTicket(ticket)
+    this.store.save()
+    const counts = this.ticketWorkerSessionCounts(ticket.id)
+    return {
+      ok: true,
+      ticketId: ticket.id,
+      assignmentId,
+      sessionId,
+      repo: target.repo,
+      state: res.queued === true ? 'queued' : 'starting',
+      activeWorkers: counts.activeWorkers,
+      queuedWorkers: counts.queuedWorkers,
+      maxConcurrent,
+      maxQueued,
+    }
+  }
+
+  /** Materializes a lazy queued child worker placeholder (`qws_*`) into a real session + worktree. */
+  private async materializeQueuedChildSession(placeholder: ManagedSession, ticket: import('./types.ts').TicketRecord): Promise<boolean> {
+    const now = Date.now()
+    const prompt = placeholder.pendingPrompt ?? ''
+    if (!prompt) {
+      placeholder.state = 'aborted'
+      placeholder.pendingPrompt = undefined
+      placeholder.endedAt = now
+      placeholder.updatedAt = now
+      this.store.upsertSession(placeholder)
+      return false
+    }
+    let res: Record<string, unknown>
+    try {
+      res = await this.dispatchTask({
+        requestId: placeholder.requestId ?? ticket.origin.requestId,
+        workspaceId: placeholder.workspaceId,
+        title: placeholder.title,
+        goal: placeholder.goal ?? placeholder.title,
+        mandate: prompt,
+        mode: 'new',
+        useOrchestrator: placeholder.orchestratorEnabled,
+        ticketId: ticket.id,
+        ticketKey: ticket.id,
+        ticketRole: 'worker',
+        ...(placeholder.parentSessionId ? { parentSessionId: placeholder.parentSessionId } : {}),
+        ...(placeholder.targetRepo ? { targetRepo: placeholder.targetRepo } : {}),
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      placeholder.state = 'failed'
+      placeholder.holdsSlot = false
+      placeholder.pendingPrompt = undefined
+      placeholder.error = msg.slice(0, 300)
+      placeholder.errorAt = now
+      placeholder.endedAt = now
+      placeholder.updatedAt = now
+      this.store.upsertSession(placeholder)
+      const asg = ticket.assignments.find(a => a.sessionId === placeholder.id)
+      if (asg) {
+        asg.endedAt = now
+        asg.reason = msg.slice(0, 200)
+        this.store.upsertTicket(ticket)
+      }
+      this.store.save()
+      void this.notifyTicketLeadOfChildReport(ticket, placeholder, asg, { state: 'failed', summary: msg, at: now, sessionId: placeholder.id }).catch(() => {})
+      return false
+    }
+    if (res.ok === false || typeof res.sessionId !== 'string') {
+      const msg = String(res.error ?? 'materialize failed')
+      placeholder.state = 'failed'
+      placeholder.holdsSlot = false
+      placeholder.pendingPrompt = undefined
+      placeholder.error = msg.slice(0, 300)
+      placeholder.errorAt = now
+      placeholder.endedAt = now
+      placeholder.updatedAt = now
+      this.store.upsertSession(placeholder)
+      const asg = ticket.assignments.find(a => a.sessionId === placeholder.id)
+      if (asg) {
+        asg.endedAt = now
+        asg.reason = msg.slice(0, 200)
+        this.store.upsertTicket(ticket)
+      }
+      this.store.save()
+      void this.notifyTicketLeadOfChildReport(ticket, placeholder, asg, { state: 'failed', summary: msg, at: now, sessionId: placeholder.id }).catch(() => {})
+      return false
+    }
+    const realSessionId = res.sessionId
+    const asg = ticket.assignments.find(a => a.sessionId === placeholder.id)
+    if (asg) {
+      asg.sessionId = realSessionId
+      asg.startedAt = now
+      ticket.updatedAt = now
+      this.store.upsertTicket(ticket)
+    }
+    this.store.data.sessions = this.store.data.sessions.filter(item => item.id !== placeholder.id)
+    this.store.save()
+    return true
+  }
+
   /** Unified direct Ticket reply: answer single ask → direct Worker steer/resume → create Worker if none. */
   async deliverToTicket(
     ticket: import('./types.ts').TicketRecord,
     card: UserRequestCard,
     text: string,
-    opts: { trusted: boolean; via?: string; by?: string; authorRole?: import('./types.ts').TrustAuthorRole } = { trusted: false },
+    opts: { trusted: boolean; via?: string; by?: string; authorRole?: import('./types.ts').TrustAuthorRole; targetSessionId?: string } = { trusted: false },
   ): Promise<{ ok: boolean; mode: 'answer' | 'worker' | 'created' | 'ignored' | 'blocked'; answeredQuestionId?: string; reason?: string; sessionId?: string }> {
     const now = Date.now()
     const trusted = opts.trusted
@@ -6977,9 +7684,12 @@ export class SuperAgentRuntime {
       delete ticket.ended
       ticket.updatedAt = now
     }
-    if (trusted && !ticket.writeAccess && /(按你说的|照这个|就按|开始改|动手|改吧|实现|修复|更新代码|提\s*PR|开\s*PR|push|implement|go ahead)/i.test(text)) {
+    let unlockedWriteAccess = false
+    if (trusted && !ticket.writeAccess && /(按你说的|照这个|就按|开始改|动手|改吧|改一下|改掉|落地|实现|修复|更新代码|写代码|重构|做一个?\s*change|新[开建]?\s*(?:一个?\s*)?(?:PR|MR|分支|change)|提\s*(?:一个?\s*)?(?:PR|MR|改动)|开\s*(?:一个?\s*)?(?:PR|MR)|提交(?:改动|代码|PR|MR)|push|implement|go ahead|open\s+(?:a\s+)?pr|create\s+(?:a\s+)?pr|make\s+(?:the\s+)?change)/i.test(text)) {
       ticket.writeAccess = true
+      if (!ticket.kindHint || ticket.kindHint === 'inquiry') ticket.kindHint = 'execution'
       ticket.writeAccessHistory = [...(ticket.writeAccessHistory ?? []), { at: now, by: opts.by ?? 'user', reason: text.slice(0, 200) }]
+      unlockedWriteAccess = true
     }
     // Merge/release authorization must be persisted (trusted sources only) — and ONLY when this
     // message itself contains a new explicit directive. Later trusted chatter never re-triggers
@@ -7010,7 +7720,13 @@ export class SuperAgentRuntime {
       return { ok: false, mode: 'ignored', reason: 'untrusted' }
     }
 
-    const session = this.findTicketWorkerSession(ticket)
+    const explicitChild = opts.targetSessionId
+      ? this.listTicketSessions(ticket).find(s => s.id === opts.targetSessionId)
+      : undefined
+    const session = explicitChild ?? this.findTicketLeadSession(ticket)
+    const deliveryText = unlockedWriteAccess
+      ? `${this.buildWriteUnlockedGuidance(ticket)}\n\n[User Instruction]\n${text}`
+      : text
     if (session) {
       const openQs = this.store.data.questions.filter(q => q.sessionId === session.id && isQuestionOpen(q.state))
       if (openQs.length === 1 && openQs[0].items.length === 1) {
@@ -7049,7 +7765,7 @@ export class SuperAgentRuntime {
       const attached = await this.attachToSession({
         requestId: card.id,
         sessionId: session.id,
-        message: text,
+        message: deliveryText,
         ...(resumedStopped ? { allowStoppedResume: true } : {}),
       })
       if (attached && typeof attached === 'object' && 'ok' in attached && (attached as { ok?: boolean }).ok === false) {
@@ -7065,7 +7781,7 @@ export class SuperAgentRuntime {
       card.routingStatus = 'attached'
       this.store.save()
     } else {
-      await this.startTicketWorker(ticket, text)
+      await this.startTicketWorker(ticket, deliveryText)
     }
     if (mergeIntent) void this.processMergeAuthorization(ticket.id).catch(() => {})
     this.ticketSync.queueStatusCard(ticket.id)
@@ -7074,7 +7790,7 @@ export class SuperAgentRuntime {
   }
 
   /** Public unified reply entry (panel RPC + tests): zero Router, direct Ticket delivery. */
-  async replyTicket(params: { ticketId: string; text: string; by?: string }): Promise<{
+  async replyTicket(params: { ticketId: string; text: string; by?: string; sessionId?: string }): Promise<{
     ok: boolean
     mode?: string
     ticketId?: string
@@ -7084,7 +7800,11 @@ export class SuperAgentRuntime {
   }> {
     const ticket = this.store.findTicketByRef({ ticketId: params.ticketId })
     if (!ticket) return { ok: false, error: `Ticket ${params.ticketId} not found` }
-    const card = await this.submitRequest({ text: params.text, targetTicketId: ticket.id })
+    const card = await this.submitRequest({
+      text: params.text,
+      targetTicketId: ticket.id,
+      ...(params.sessionId ? { targetSessionId: params.sessionId } : {}),
+    })
     return {
       ok: card.disposition === 'attached',
       mode: card.routerNote?.includes('答案') ? 'answer' : 'worker',
@@ -7323,6 +8043,9 @@ export class SuperAgentRuntime {
       ticket.writeAccess
         ? `When creating a PR: branch name must be sa/${ticket.id.toLowerCase()}-<slug>, PR body must end with ${marker} (add Refs #N only when this Ticket has a linked remote Issue; never Closes #N unless explicitly single-PR delivery). Apply only the static label "superagent".`
         : '',
+      ticket.writeAccess
+        ? `As the Ticket Lead session, you may work directly OR split parallel work across ANY monitored repo/sub-task using superagent_spawn_session({ repo, title, mandate }) (max ${this.settings.maxConcurrentSessionsPerTicket} concurrent, max ${this.settings.maxQueuedSessionsPerTicket} queued) and inspect them with superagent_list_ticket_sessions.`
+        : '',
       'Never run raw `gh issue comment`, `gh pr comment`, `gh pr merge`, `gh issue close`, `gh release create`, or `glab` equivalents; use SuperAgent reply/report tools.',
       'Report progress with the structured report tool: state = progress | waiting | ready | blocked | failed | dropped. After creating/claiming a PR, immediately report {state:"progress", prs:[{repo, number}]} so SuperAgent can verify and bind it. Stop at ready and wait for the user to decide merge/release unless a persisted user mergeAuthorization exists.',
       extra ?? '',
@@ -7352,6 +8075,7 @@ export class SuperAgentRuntime {
         useOrchestrator: ticket.writeAccess ? true : false,
         ticketId: ticket.id,
         ticketKey: ticket.id,
+        ticketRole: 'lead',
       })
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -7391,7 +8115,7 @@ export class SuperAgentRuntime {
         session.ticketKey = ticket.id
         this.store.upsertSession(session)
       }
-      ticket.assignments = [...ticket.assignments, { id: newId('asg'), sessionId, startedAt: Date.now() }]
+      ticket.assignments = [...ticket.assignments, { id: newId('asg'), sessionId, role: 'lead', startedAt: Date.now() }]
       delete ticket.lastError
       ticket.updatedAt = Date.now()
       this.store.upsertTicket(ticket)
@@ -7515,12 +8239,18 @@ export class SuperAgentRuntime {
     }
   }
 
-  /** Releases a remote running slot when the Worker turn ends (idle / ask_user / ready / failed). */
+  /** Releases a remote running slot when no Ticket sessions remain active/starting/queued. */
   releaseRemoteSlotForSession(session: ManagedSession | string): void {
     const id = typeof session === 'string' ? session : session.id
     const managed = this.store.getSession(id)
     const ticketId = managed?.ticketId ?? managed?.ticketKey
     if (!ticketId) return
+    const ticket = this.store.getTicket(ticketId)
+    if (ticket) {
+      const stillBusy = this.listTicketSessions(ticket).some(s =>
+        s.id !== id && (s.state === 'running' || s.state === 'starting' || (s.ticketRole === 'worker' && s.state === 'queued')))
+      if (stillBusy) return
+    }
     const q = this.remoteQueue()
     if (!q.isRunning(ticketId)) return
     q.release(ticketId)
@@ -7785,22 +8515,21 @@ export class SuperAgentRuntime {
     evidence?: string
   }): Promise<{ ok: boolean; ticketId?: string; error?: string; claimed?: Array<{ repo: string; number: number; ok: boolean; reason?: string }> }> {
     let ticket = input.ticketId ? this.store.getTicket(input.ticketId) : undefined
-    let session: ManagedSession | undefined
-    if (!ticket && input.sessionId) {
-      session = this.store.getSession(input.sessionId)
-      if (session) ticket = this.store.getTicket(session.ticketId) ?? this.store.getTicket(session.ticketKey) ?? this.store.findTicketByRef({ ticketKey: session.ticketKey })
+    let session = input.sessionId ? this.store.getSession(input.sessionId) : undefined
+    if (!ticket && session) {
+      ticket = this.store.getTicket(session.ticketId) ?? this.store.getTicket(session.ticketKey) ?? this.store.findTicketByRef({ ticketKey: session.ticketKey })
     }
     if (!ticket) return { ok: false, error: 'Ticket not found for report' }
     const now = Date.now()
     const report: import('./types.ts').TicketAssignmentReport = { state: input.state, summary: input.summary.slice(0, 2000), at: now, ...(input.sessionId ? { sessionId: input.sessionId } : {}), ...(input.evidence ? { evidence: input.evidence } : {}) }
-    ticket.lastReport = report
     const asg = [...ticket.assignments].reverse().find(a => !input.sessionId || a.sessionId === input.sessionId)
+    const isChildWorker = Boolean(session?.ticketRole === 'worker' || asg?.role === 'worker')
     if (asg) asg.report = report
     ticket.updatedAt = now
     const claimed: Array<{ repo: string; number: number; ok: boolean; reason?: string }> = []
     for (const ref of input.prs ?? []) {
       if (!ref.number || ref.number <= 0) continue
-      const repo = ref.repo?.trim() || ticket.repos[0]?.replace(/^(gh|gl):/, '') || ''
+      const repo = ref.repo?.trim() || asg?.repo || session?.targetRepo || ticket.repos[0]?.replace(/^(gh|gl):/, '') || ''
       if (!repo) continue
       const provider = this.store.data.gitlabRepos.some(r => r.repo.toLowerCase() === repo.toLowerCase()) && !this.store.data.githubRepos.some(r => r.repo.toLowerCase() === repo.toLowerCase()) ? 'gitlab' : 'github'
       try {
@@ -7817,6 +8546,34 @@ export class SuperAgentRuntime {
       for (const p of ticket.ownPrs) if (p.headSha) heads[mergeTargetKey(p)] = p.headSha
       if (Object.keys(heads).length > 0) report.evidenceHeadShas = heads
     }
+    if (isChildWorker) {
+      if (input.state !== 'progress' && asg && !asg.endedAt) {
+        asg.endedAt = now
+        asg.reason = input.state
+      }
+      const childLabel = asg?.repo ?? session?.targetRepo ?? session?.title ?? session?.id ?? 'worker'
+      const othersActive = this.listTicketSessions(ticket).some(s =>
+        s.id !== input.sessionId && (s.state === 'running' || s.state === 'starting' || s.state === 'queued'))
+      if (othersActive || !ticket.lastReport || ticket.lastReport.state !== 'ready') {
+        ticket.lastReport = {
+          state: 'progress',
+          summary: `[子会话 ${childLabel}] ${input.state}: ${input.summary.slice(0, 300)}`,
+          at: now,
+          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        }
+      }
+      this.store.upsertTicket(ticket)
+      this.store.save()
+      this.ticketSync.queueStatusCard(ticket.id, { summary: ticket.lastReport?.summary ?? input.summary })
+      await this.notifyTicketLeadOfChildReport(ticket, session, asg, report, claimed).catch(() => {})
+      if (input.state !== 'progress') {
+        if (input.sessionId) this.releaseRemoteSlotForSession(input.sessionId)
+        void this.drainQueuedSessions()
+      }
+      await this.ticketSync.flush().catch(() => {})
+      return { ok: true, ticketId: ticket.id, claimed }
+    }
+    ticket.lastReport = report
     if (input.state === 'dropped') {
       ticket.status = 'ended'
       ticket.ended = { at: now, by: 'system', outcome: 'dropped', reason: input.summary.slice(0, 200) }
@@ -8129,6 +8886,35 @@ export class SuperAgentRuntime {
     }
   }
 
+  /** Notifies the Ticket Lead session when a child worker session reports or finishes. */
+  private async notifyTicketLeadOfChildReport(
+    ticket: import('./types.ts').TicketRecord,
+    childSession: ManagedSession | undefined,
+    asg: import('./types.ts').TicketAssignment | undefined,
+    report: import('./types.ts').TicketAssignmentReport,
+    claimed: Array<{ repo: string; number: number; ok: boolean; reason?: string }> = [],
+  ): Promise<boolean> {
+    const lead = this.findTicketLeadSession(ticket)
+    if (!lead || (childSession && lead.id === childSession.id)) return false
+    const counts = this.ticketWorkerSessionCounts(ticket.id)
+    const prText = claimed.length
+      ? `PR 认领：${claimed.map(c => `${c.repo}#${c.number}(${c.ok ? 'ok' : `fail:${c.reason ?? 'unknown'}`})`).join(', ')}`
+      : 'PR 认领：无'
+    const label = asg?.repo ?? childSession?.targetRepo ?? childSession?.title ?? childSession?.id ?? 'worker'
+    const msg = [
+      `[Child Session Report · ${ticket.id}]`,
+      `子会话：${label} (${childSession?.id ?? asg?.sessionId ?? 'unknown'})`,
+      `状态：${report.state}`,
+      `摘要：${report.summary}`,
+      prText,
+      `当前剩余子会话：并行 ${counts.activeWorkers} / 排队 ${counts.queuedWorkers}（上限 ${this.settings.maxConcurrentSessionsPerTicket} / ${this.settings.maxQueuedSessionsPerTicket}）`,
+      counts.activeWorkers === 0 && counts.queuedWorkers === 0
+        ? '所有并行子会话已完成，请汇总结果并视情况通过 superagent_report 上报 Ticket 最终状态。'
+        : '仍有其他并行子会话在执行或排队中，请等待或通过 superagent_list_ticket_sessions 查看进度。',
+    ].join('\n')
+    return await this.notifyTicketWorker(ticket, msg)
+  }
+
   /** Deliver a controlled failure/decision input to the Ticket's current Worker session (never via Router). */
   private async notifyTicketWorker(ticket: import('./types.ts').TicketRecord, text: string): Promise<boolean> {
     const session = this.findTicketWorkerSession(ticket)
@@ -8325,6 +9111,71 @@ export class SuperAgentRuntime {
           t.updatedAt = Date.now()
           this.store.upsertTicket(t)
           return { ok: true, removed: before - t.threads.length }
+        },
+      )
+      jsonTool(
+        'superagent_spawn_session',
+        'Lead session only: spawn a guarded parallel child Worker session under this Ticket for ANY monitored repository (each gets its own git worktree and full command guard). Queued automatically when per-Ticket concurrency cap is reached. Child sessions cannot spawn recursively.',
+        {
+          repo: { type: 'string' },
+          title: { type: 'string' },
+          mandate: { type: 'string' },
+          workspaceId: { type: 'string' },
+        },
+        ['repo', 'title', 'mandate'],
+        async (args) => {
+          const t = resolveTicket()
+          if (!t) return { ok: false, error: 'ticket not found' }
+          const calling = this.store.getSession(sessionIdOrTicketId)
+          if (calling?.ticketRole === 'worker') {
+            return { ok: false, error: '子 Worker Session 不可递归拆分会话，请直接完成当前子任务并通过 superagent_report 汇报。' }
+          }
+          return await this.spawnTicketWorkerSession({
+            ticketId: t.id,
+            repo: String(args.repo ?? ''),
+            title: String(args.title ?? ''),
+            mandate: String(args.mandate ?? ''),
+            ...(typeof args.workspaceId === 'string' && args.workspaceId.trim() ? { workspaceId: args.workspaceId.trim() } : {}),
+            ...(calling?.id ? { parentSessionId: calling.id } : {}),
+          }) as unknown as Record<string, unknown>
+        },
+      )
+      jsonTool(
+        'superagent_list_ticket_sessions',
+        'List all sessions (Lead + parallel/queued child Workers), ownPrs, concurrency/queue limits, and monitored repositories for the current Ticket.',
+        {},
+        [],
+        async () => {
+          const t = resolveTicket()
+          if (!t) return { ok: false, error: 'ticket not found' }
+          const counts = this.ticketWorkerSessionCounts(t.id)
+          const sessionsList = this.listTicketSessions(t).map(s => {
+            const asg = t.assignments.find(a => a.sessionId === s.id)
+            return {
+              id: s.id,
+              role: s.ticketRole ?? asg?.role ?? 'lead',
+              repo: s.targetRepo ?? asg?.repo ?? null,
+              title: asg?.title ?? s.title,
+              state: s.state,
+              lastSummary: s.lastSummary ?? null,
+              report: asg?.report ?? null,
+            }
+          })
+          return {
+            ok: true,
+            ticketId: t.id,
+            writeAccess: t.writeAccess,
+            repos: t.repos,
+            ownPrs: t.ownPrs.map(p => ({ repo: p.repo, number: p.number, state: p.state, ciState: p.ciState ?? 'unknown' })),
+            sessions: sessionsList,
+            limits: {
+              activeWorkers: counts.activeWorkers,
+              queuedWorkers: counts.queuedWorkers,
+              maxConcurrent: this.settings.maxConcurrentSessionsPerTicket,
+              maxQueued: this.settings.maxQueuedSessionsPerTicket,
+            },
+            monitoredRepos: this.listMonitoredRepos().map(r => r.repo),
+          }
         },
       )
       try {

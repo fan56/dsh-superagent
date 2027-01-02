@@ -192,6 +192,8 @@ export const DEFAULT_SETTINGS: SuperAgentSettings = {
   maxConcurrentRemoteTickets: 5,
   maxRemoteIntakeQueue: 50,
   maxRemoteTicketStartsPerHour: 30,
+  maxConcurrentSessionsPerTicket: 4,
+  maxQueuedSessionsPerTicket: 100,
   githubAllowedAccounts: ['muse'],
   gitlabAllowedAccounts: ['muse'],
   routerContextAwareAttach: true,
@@ -272,6 +274,8 @@ export const Config = z.object({
   maxConcurrentRemoteTickets: z.number().default(5),
   maxRemoteIntakeQueue: z.number().default(50),
   maxRemoteTicketStartsPerHour: z.number().default(30),
+  maxConcurrentSessionsPerTicket: z.number().default(4),
+  maxQueuedSessionsPerTicket: z.number().default(100),
   githubAllowedAccounts: z.union([z.array(z.string()), z.string()]).default(['muse']),
   gitlabAllowedAccounts: z.union([z.array(z.string()), z.string()]).default(['muse']),
   routerContextAwareAttach: z.boolean().default(true),
@@ -344,6 +348,8 @@ export function resolveSettings(raw?: Partial<SuperAgentSettings>): SuperAgentSe
   merged.maxConcurrentRemoteTickets = Math.max(1, Math.min(64, numOr(merged.maxConcurrentRemoteTickets, 5)))
   merged.maxRemoteIntakeQueue = Math.max(0, Math.min(1000, numOr(merged.maxRemoteIntakeQueue, 50)))
   merged.maxRemoteTicketStartsPerHour = Math.max(0, Math.min(10_000, numOr(merged.maxRemoteTicketStartsPerHour, 30)))
+  merged.maxConcurrentSessionsPerTicket = Math.max(1, Math.min(32, numOr(merged.maxConcurrentSessionsPerTicket, 4)))
+  merged.maxQueuedSessionsPerTicket = Math.max(0, Math.min(1000, numOr(merged.maxQueuedSessionsPerTicket, 100)))
   merged.githubAllowedAccounts = normalizeAccountList(merged.githubAllowedAccounts)
   merged.gitlabAllowedAccounts = normalizeAccountList(merged.gitlabAllowedAccounts)
   merged.routerContextAwareAttach = merged.routerContextAwareAttach !== false

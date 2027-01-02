@@ -2982,6 +2982,7 @@ void (function dshSuperAgentClient() {
         const [worktreeConfirmModal, setWorktreeConfirmModal] = useState(null as any)
         const [filteredOpen, setFilteredOpen] = useState(false)
         const [ticketReplies, setTicketReplies] = useState({} as Record<string, string>)
+        const [ticketSpawnDrafts, setTicketSpawnDrafts] = useState({} as Record<string, { repo: string; title: string; mandate: string }>)
         const [selectedTrackId, setSelectedTrackId] = useState('')
         const [selectedTicketId, setSelectedTicketId] = useState('')
         const [sessionReportState, setSessionReportState] = useState(null as any)
@@ -6029,16 +6030,40 @@ void (function dshSuperAgentClient() {
                 h('div', { className: 'sa-row-desc' }, `仓库：${(t.repos ?? []).join(', ') || '—'} · 来源：${t.origin?.thread ? `${t.origin.thread.provider} ${t.origin.thread.repo}#${t.origin.thread.number}` : (t.origin?.provider ?? 'chat')}`),
                 h('div', { className: 'sa-row-desc' }, t.writeAccess
                   ? '写权限：可写（受信任来源/聊天人工请求或已被明确授权）'
-                  : '只读原因：来源未同时满足受信任账号 + label（或为 inquiry 只读调查），所有写入/回复解锁均被拒绝。'),
+                  : '只读原因：来源未同时满足受信任账号 + label（或为 inquiry 问询模式）；可点击「允许写入 / 转为执行」或在 Ticket 内回复执行指令原地解锁。'),
                 h('div', { className: 'sa-row-desc', style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-                  h('span', null, `排队/运行：${remoteQueue.queue?.includes(t.id) ? '远端 FIFO 队列中' : (remoteQueue.running?.includes(t.id) ? '占用远端运行名额' : '未占用远端名额')}${t.queueReason ? ` · ${ticketQueueReasonText(t.queueReason)}` : ''} · 会话：`),
+                  h('span', null, (() => {
+                    const childSessions = sessions.filter((s: any) => (s.ticketId === t.id || s.ticketKey === t.id) && s.ticketRole === 'worker')
+                    const activeWorkers = childSessions.filter((s: any) => s.state === 'running' || s.state === 'starting').length
+                    const queuedWorkers = childSessions.filter((s: any) => s.state === 'queued').length
+                    const queueText = `排队/运行：${remoteQueue.queue?.includes(t.id) ? '远端 FIFO 队列中' : (remoteQueue.running?.includes(t.id) ? '占用远端运行名额' : '未占用远端名额')}${t.queueReason ? ` · ${ticketQueueReasonText(t.queueReason)}` : ''}`
+                    const childBadge = childSessions.length > 0
+                      ? ` · 子会话 并行 ${activeWorkers}/${settings.maxConcurrentSessionsPerTicket ?? 4} · 排队 ${queuedWorkers}/${settings.maxQueuedSessionsPerTicket ?? 100}`
+                      : ''
+                    return `${queueText}${childBadge} · 会话：`
+                  })()),
                   linkedSessIds.length === 0 ? h('span', null, '无')
-                    : linkedSessIds.map((sid: string) => h('button', {
-                      key: sid, type: 'button', className: 'sa-session-chip',
-                      'data-testid': 'ticket-session-jump',
-                      title: '点击跳转到原生会话查看详情',
-                      onClick: () => openNativeSession(sid),
-                    }, `${sid} ↗`)),
+                    : linkedSessIds.map((sid: string) => {
+                      const sObj = sessions.find((s: any) => s.id === sid)
+                      const asg = assignments.find((a: any) => a?.sessionId === sid)
+                      const isChild = sObj?.ticketRole === 'worker' || asg?.role === 'worker'
+                      const roleTag = isChild ? '子' : '主'
+                      const repoTag = sObj?.targetRepo || asg?.repo || ''
+                      const canStopChild = isChild && sObj && (sObj.state === 'running' || sObj.state === 'starting' || sObj.state === 'queued')
+                      return h('span', { key: sid, style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+                        h('button', {
+                          type: 'button', className: 'sa-session-chip',
+                          'data-testid': 'ticket-session-jump',
+                          title: '点击跳转到原生会话查看详情',
+                          onClick: () => openNativeSession(sid),
+                        }, `${roleTag}${repoTag ? ` · ${repoTag}` : ''} · ${sid}${sObj?.state ? ` [${sObj.state}]` : ''} ↗`),
+                        canStopChild ? h('button', {
+                          type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                          'data-testid': `ticket-child-stop-${sid}`,
+                          onClick: () => { void runRpc('session/stop', { sessionId: sid }, `已停止子会话 ${sid}`) },
+                        }, '停止') : null,
+                      )
+                    }),
                 ),
               )
             })(),
@@ -6049,9 +6074,9 @@ void (function dshSuperAgentClient() {
             inputs.length === 0 ? h('div', { className: 'sa-quiet' }, '暂无入站输入。')
               : inputs.slice(-6).reverse().map((inp: any, i: number) => h('div', { key: `${inp.at ?? i}-${i}`, className: 'sa-row-desc' },
                 `[${inp.authorRole ?? 'unknown'}${inp.trustedHumanInstruction ? ' · trusted' : ' · untrusted'}] ${inp.text ?? ''}`)),
-            h('div', { className: 'sa-row-actions', style: { alignItems: 'flex-end', gap: 6 } },
+            h('div', { className: 'sa-row-actions', style: { alignItems: 'flex-end', gap: 6, flexWrap: 'wrap' } },
               h('textarea', {
-                className: 'sa-input', rows: 2, placeholder: '在 Ticket 内回复（直达当前 Worker，经统一 ticket/reply，不经 Router）…',
+                className: 'sa-input', rows: 2, placeholder: '在 Ticket 内回复（直达当前 Lead 会话，经统一 ticket/reply，不经 Router）…',
                 style: { minWidth: 280, flex: 1 }, 'data-testid': `ticket-detail-reply-${t.id}`,
                 value: ticketReplies[t.id] ?? '',
                 onChange: (e: any) => setTicketReplies((cur: Record<string, string>) => ({ ...cur, [t.id]: e.target.value })),
@@ -6062,6 +6087,11 @@ void (function dshSuperAgentClient() {
                 const res = await runRpc('ticket/reply', { ticketId: t.id, text }, `已发送到 ${t.id}`)
                 if (res) setTicketReplies((cur: Record<string, string>) => ({ ...cur, [t.id]: '' }))
               } }, '回复 Ticket'),
+              !t.writeAccess && t.status !== 'ended' ? h('button', {
+                type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
+                'data-testid': 'ticket-enable-execution',
+                onClick: () => { void runRpc('ticket/enable-execution', { ticketId: t.id }, `已解锁 ${t.id} 写权限并转为执行模式`) },
+              }, '允许写入 / 转为执行') : null,
               h('button', { type: 'button', className: 'sa-btn sa-btn-sm', 'data-testid': 'ticket-authorize-merge', onClick: () => { void authorizeTicketMerge(t, 'merge') } }, '授权合并'),
               h('button', { type: 'button', className: 'sa-btn sa-btn-sm', 'data-testid': 'ticket-authorize-merge-release', onClick: () => { void authorizeTicketMerge(t, 'merge_and_release') } }, '授权合并并发布'),
               h('button', { type: 'button', className: 'sa-btn sa-btn-sm', 'data-testid': 'ticket-run-merge', onClick: () => { void runRpc('ticket/merge-request', { ticketId: t.id }, `已请求 ${t.id} 受控合并`) } }, '执行合并'),
@@ -6069,6 +6099,58 @@ void (function dshSuperAgentClient() {
                 ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', 'data-testid': 'ticket-promote', onClick: () => { void runRpc('remote-queue/promote', { ticketId: t.id }, `已提前出队 ${t.id}`) } }, '排队提前')
                 : null,
             ),
+            t.writeAccess && t.status !== 'ended' ? (() => {
+              const repoChoices = Array.from(new Set([
+                ...githubRepos.map((r: any) => String(r?.repo ?? '').trim()).filter(Boolean),
+                ...gitlabRepos.map((r: any) => String(r?.repo ?? '').trim()).filter(Boolean),
+                ...workspaces.map((w: any) => String(w?.name ?? '').trim()).filter(Boolean),
+              ]))
+              const draft = ticketSpawnDrafts[t.id] ?? { repo: (t.repos?.[0] ?? repoChoices[0] ?? ''), title: '', mandate: '' }
+              const updateDraft = (patch: Partial<{ repo: string; title: string; mandate: string }>) => {
+                setTicketSpawnDrafts((cur: Record<string, { repo: string; title: string; mandate: string }>) => ({
+                  ...cur,
+                  [t.id]: { ...draft, ...patch },
+                }))
+              }
+              return h('div', { className: 'sa-row-actions', 'data-testid': 'ticket-spawn-form', style: { flexWrap: 'wrap', gap: 6, paddingTop: 6, borderTop: '1px solid var(--sa-border-l4)' } },
+                h('strong', { style: { fontSize: 12 } }, '拆分并行 Session'),
+                h('select', {
+                  className: 'sa-input sa-select-sm',
+                  'data-testid': 'ticket-spawn-repo',
+                  value: draft.repo,
+                  onChange: (e: any) => updateDraft({ repo: e.target.value }),
+                },
+                  repoChoices.length === 0 ? h('option', { value: '' }, '（无监控仓库）') : null,
+                  ...repoChoices.map((repoName: string) => h('option', { key: repoName, value: repoName }, repoName)),
+                ),
+                h('input', {
+                  className: 'sa-input', placeholder: '子任务标题（如：修复 login）', style: { minWidth: 150, flex: '1 1 160px' },
+                  'data-testid': 'ticket-spawn-title',
+                  value: draft.title,
+                  onChange: (e: any) => updateDraft({ title: e.target.value }),
+                }),
+                h('input', {
+                  className: 'sa-input', placeholder: '子任务指令（mandate）', style: { minWidth: 200, flex: '2 1 220px' },
+                  'data-testid': 'ticket-spawn-mandate',
+                  value: draft.mandate,
+                  onChange: (e: any) => updateDraft({ mandate: e.target.value }),
+                }),
+                h('button', {
+                  type: 'button', className: 'sa-btn sa-btn-sm',
+                  'data-testid': 'ticket-spawn-submit',
+                  disabled: !draft.repo.trim() || !draft.title.trim() || !draft.mandate.trim(),
+                  onClick: async () => {
+                    const res = await runRpc('ticket/spawn-session', {
+                      ticketId: t.id,
+                      repo: draft.repo.trim(),
+                      title: draft.title.trim(),
+                      mandate: draft.mandate.trim(),
+                    }, `已为 ${t.id} 派发并行子会话`)
+                    if (res) updateDraft({ title: '', mandate: '' })
+                  },
+                }, '派发子会话'),
+              )
+            })() : null,
           )
         }
 
@@ -7309,6 +7391,20 @@ void (function dshSuperAgentClient() {
                   h('div', { className: 'sa-field-hint' }, '默认 10（1–64）'),
                 ),
                 h('input', { type: 'number', min: 1, max: 64, className: 'sa-input sa-inline-num', value: d.maxConcurrentWorkers ?? 10, onChange: (e: any) => setField('maxConcurrentWorkers', Number(e.target.value)) }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, '单 Ticket 最大并行 Session 数'),
+                  h('div', { className: 'sa-field-hint' }, '默认 4（1–32）。控制单个 Ticket 内 Lead 拆分并行子 Worker Session 的并发上限（同时受全局并发限制）。'),
+                ),
+                h('input', { type: 'number', min: 1, max: 32, className: 'sa-input sa-inline-num', 'data-testid': 'setting-max-concurrent-sessions-per-ticket', value: d.maxConcurrentSessionsPerTicket ?? 4, onChange: (e: any) => setField('maxConcurrentSessionsPerTicket', Math.max(1, Math.min(32, Number(e.target.value) || 4))) }),
+              ),
+              h('div', { className: 'sa-field' },
+                h('div', { className: 'sa-field-info' },
+                  h('div', { className: 'sa-field-label' }, '单 Ticket 最大排队 Session 数'),
+                  h('div', { className: 'sa-field-hint' }, '默认 100（0–1000）。超出并发上限的子会话按 FIFO 惰性排队（不提前建 worktree）；超出排队上限返回 ticket_session_queue_full。'),
+                ),
+                h('input', { type: 'number', min: 0, max: 1000, className: 'sa-input sa-inline-num', 'data-testid': 'setting-max-queued-sessions-per-ticket', value: d.maxQueuedSessionsPerTicket ?? 100, onChange: (e: any) => setField('maxQueuedSessionsPerTicket', Math.max(0, Math.min(1000, Number(e.target.value) || 0))) }),
               ),
               h('div', { className: 'sa-field' },
                 h('div', { className: 'sa-field-info' },

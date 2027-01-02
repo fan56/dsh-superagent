@@ -100,6 +100,16 @@ SuperAgent 以 **Ticket** 为唯一工作单元，代替旧的「Track + Session
 - 用户 stop 后普通评论不会自动 resume；仅显式「继续/恢复」才重新打开并派发。
 - 每个 Ticket 可同时拥有多个 PR（多仓/多 PR）；ownPrs 未全部合并/关闭前 `report(ready)` 停在 `review`，不视为完成。`Closes #N` 默认不用，用 `Refs #N` + ticket marker。
 
+### 5.1 问询原地升级（方案 A）与 Ticket 内并行子 Session
+
+- **原地升级（不回 Router、不建第 2 个 Ticket）**：问询类 Ticket（`kindHint='inquiry'` / `writeAccess=false`）在用户点击面板「允许写入 / 转为执行」（`ticket/enable-execution`）或经 `ticket/reply` 发送明确执行指令（如「改一下」「落地」「做一个 change」「新开一个 PR」等）时，原地解锁 `writeAccess=true` 并把 `kindHint` 升为 `execution`，同时向 Lead 会话注入写权限解锁提示、PR 分支/marker 规范与 `superagent_spawn_session` 指导。
+- **主/子 Session 并行（1 Ticket → 1 Lead + N Workers）**：
+  - 仅 **Lead 会话**（`role='lead'`）且 `writeAccess=true` 时可调用受控工具 `superagent_spawn_session({ repo, title, mandate })`（或面板 `ticket/spawn-session`），面向**任意监控仓库 / 已配置工作区**拆分并行子会话（自动将目标仓库加入 `ticket.repos` / `ticket.repoScopes` 以便 `claimPull` 认领 PR）；子会话（`role='worker'`）禁止递归拆分。
+  - 每个实际启动的子会话都拥有独立 `Assignment`、独立 git worktree（`sa/t-n-<slug>-<suffix>`）与完整 `bindWorkerTools` 守卫。
+  - 并发与排队上限可在设置中配置：默认 `maxConcurrentSessionsPerTicket=4`（1–32）、`maxQueuedSessionsPerTicket=100`（0–1000）。超过并发上限的子会话进入惰性 FIFO 队列（占位 `qws_*`，获取槽位时才真正创建 worktree 与宿主会话），超过排队上限返回 `ticket_session_queue_full`。
+  - 停止单个子会话不会结束整个 Ticket；停止 Lead 会话或调用 `stopTicket` 会一并中止该 Ticket 下所有活跃/排队子会话。
+  - 子会话调用 `superagent_report` 时认领 PR 到同一个 `ticket.ownPrs[]` 并通知 Lead 会话；仍有活跃或排队会话时不会过早把 Ticket 置为 `review` 或自动结束。
+
 ## 6. 远端准入：两条件白名单 + 队列
 
 - **受信任（`trustedHumanInstruction`）** = 账号命中白名单（`githubAllowedAccounts` / `gitlabAllowedAccounts`，默认 `muse`；仓库 owner login 视为本人）**且** 命中允许 label（`githubIssueLabels` / `gitlabIssueLabels`，默认 `superagent`）或该 Thread 已被 Ticket 正式订阅；并且**不是 SuperAgent 自回声**（隐藏 marker + Outbox 拦截，不按本人账号一刀切）。纯本人账号（self）不要求 label。

@@ -354,6 +354,10 @@ export interface TicketAssignmentReport {
 export interface TicketAssignment {
   id: string
   sessionId?: string
+  role?: 'lead' | 'worker'
+  repo?: string
+  title?: string
+  parentSessionId?: string
   startedAt: number
   endedAt?: number
   reason?: string
@@ -770,6 +774,9 @@ export interface ManagedSession {
   /** Timestamp when the user confirmed/finished this session as done (distinct from turn-end `endedAt`). */
   confirmedAt?: number
   ticketId?: string
+  ticketRole?: 'lead' | 'worker'
+  parentSessionId?: string
+  targetRepo?: string
 }
 
 export interface QuestionOptionSnapshot {
@@ -936,6 +943,8 @@ export interface SuperAgentSettings {
   maxConcurrentRemoteTickets: number
   maxRemoteIntakeQueue: number
   maxRemoteTicketStartsPerHour: number
+  maxConcurrentSessionsPerTicket: number
+  maxQueuedSessionsPerTicket: number
   githubAllowedAccounts: string[]
   gitlabAllowedAccounts: string[]
   routerContextAwareAttach: boolean
@@ -964,7 +973,7 @@ export interface SuperAgentStateData {
   evals: EvalRecord[]
   completions: CompletionNotice[]
   runtime: RuntimeMeta
-  tickets: Array<TicketRecord & { stage?: TicketStage; activeSessionId?: string; activeSessionState?: SessionState }>
+  tickets: Array<TicketRecord & { stage?: TicketStage; activeSessionId?: string; activeSessionState?: SessionState; leadSessionId?: string; activeSessionCount?: number; queuedSessionCount?: number }>
   outbox: OutboundMessage[]
   remoteQueue: RemoteQueueState
   schemaVersion?: number
@@ -1046,7 +1055,7 @@ export interface DashboardSnapshot {
   orchestratorCombos?: OrchestratorComboOption[]
   orchestratorAvailable?: boolean
   llmCatalog?: LlmCatalogProvider[]
-  tickets: Array<TicketRecord & { stage?: TicketStage; activeSessionId?: string; activeSessionState?: SessionState }>
+  tickets: Array<TicketRecord & { stage?: TicketStage; activeSessionId?: string; activeSessionState?: SessionState; leadSessionId?: string; activeSessionCount?: number; queuedSessionCount?: number }>
   outbox: OutboundMessage[]
   remoteQueue: RemoteQueueState
   pendingRouting: UserRequestCard[]

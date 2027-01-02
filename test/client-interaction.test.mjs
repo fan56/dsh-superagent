@@ -2145,3 +2145,64 @@ test('Overview warnRepos retry calls github/poll for GitHub and gitlab/poll for 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('Option A UI: ticket-enable-execution unlocks read-only Ticket; Settings exec tab edits per-Ticket concurrency and queue caps', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-option-a-'))
+  let ui
+  try {
+    const host = createFakeRuntimeHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, defaultWorktreeIsolation: false })
+    runtime.store.upsertGitHubRepo({
+      provider: 'github', repo: 'fan56/repo-ui', localPath: dir, branch: 'main',
+      enabled: true, status: 'healthy', arrived24h: 0, filtered24h: 0, aliases: ['repo-ui'],
+    })
+    runtime.store.upsertTicket({
+      id: 'T-88', title: 'Readonly inquiry', requirement: 'Investigate first', repos: ['fan56/repo-ui'],
+      writeAccess: false, kindHint: 'inquiry', origin: { requestId: 'r88', provider: 'chat' },
+      threads: [], ownPrs: [], relatedRefs: [], assignments: [], inputs: [], status: 'open', createdAt: 1, updatedAt: 1,
+    })
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    await click(findAll(ui.tree, n => n.props && n.props['data-tab'] === 'trigger' && typeof n.props.onClick === 'function')[0])
+    await ui.settle()
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-open-T-88')[0])
+    await ui.settle()
+
+    const enableBtn = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-enable-execution')[0]
+    assert.ok(enableBtn, 'enable execution button visible for read-only Ticket')
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-spawn-form').length, 0)
+    await click(enableBtn)
+    await ui.settle()
+    assert.equal(runtime.store.getTicket('T-88').writeAccess, true)
+    assert.equal(runtime.store.getTicket('T-88').kindHint, 'execution')
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-enable-execution').length, 0)
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-spawn-form').length, 1, 'spawn form visible after unlock')
+
+    // Settings exec tab exposes per-Ticket concurrency & queue inputs
+    await click(findAll(ui.tree, n => n.props && n.props['data-tab'] === 'settings' && typeof n.props.onClick === 'function')[0])
+    await ui.settle()
+    const execPill = findAll(ui.tree, n => n.type === 'button' && textOf(n).includes('执行与沙箱'))[0]
+    assert.ok(execPill, 'exec subtab button rendered')
+    await click(execPill)
+    await ui.settle()
+    const maxConcInput = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'setting-max-concurrent-sessions-per-ticket')[0]
+    const maxQueueInput = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'setting-max-queued-sessions-per-ticket')[0]
+    assert.ok(maxConcInput, 'per-Ticket max concurrent input rendered')
+    assert.ok(maxQueueInput, 'per-Ticket max queue input rendered')
+    assert.equal(maxConcInput.props.value, 4)
+    assert.equal(maxQueueInput.props.value, 100)
+    maxConcInput.props.onChange({ target: { value: '6' } })
+    maxQueueInput.props.onChange({ target: { value: '120' } })
+    await ui.settle()
+    const saveBtn = findAll(ui.tree, n => n.type === 'button' && textOf(n).trim() === '保存')[0]
+    assert.ok(saveBtn, 'save button rendered')
+    await click(saveBtn)
+    await ui.settle()
+    assert.equal(runtime.getSettings().maxConcurrentSessionsPerTicket, 6)
+    assert.equal(runtime.getSettings().maxQueuedSessionsPerTicket, 120)
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

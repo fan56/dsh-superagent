@@ -79,6 +79,8 @@ export const API_ENDPOINTS = [
   'track/ask',
   'issue/reply',
   'ticket/reply',
+  'ticket/enable-execution',
+  'ticket/spawn-session',
   'ticket/retry-fresh',
   'ticket/merge-request',
   'ticket/merge-authorize',
@@ -533,8 +535,52 @@ export async function dispatchRpc(
     case 'ticket/reply': {
       const ticketId = typeof body.ticketId === 'string' ? body.ticketId.trim() : ''
       const text = typeof body.text === 'string' ? body.text.trim() : ''
+      const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined
       if (!ticketId || !text) throw new Error('ticketId and text are required')
-      const res = await runtime.replyTicket({ ticketId, text, by: 'user' })
+      const res = await runtime.replyTicket({ ticketId, text, by: 'user', ...(sessionId ? { sessionId } : {}) })
+      if (!res.ok && res.error) throw new Error(res.error)
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'ticket/enable-execution': {
+      const ticketId = typeof body.ticketId === 'string' ? body.ticketId.trim() : ''
+      if (!ticketId) throw new Error('ticketId is required')
+      const repos = Array.isArray(body.repos)
+        ? body.repos.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : undefined
+      const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : undefined
+      const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : undefined
+      const notifyLead = typeof body.notifyLead === 'boolean' ? body.notifyLead : true
+      const res = await runtime.enableTicketExecution({
+        ticketId,
+        by: 'user',
+        ...(reason ? { reason } : {}),
+        ...(repos ? { repos } : {}),
+        ...(note ? { note } : {}),
+        notifyLead,
+      })
+      if (!res.ok && res.error) throw new Error(res.error)
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'ticket/spawn-session': {
+      const ticketId = typeof body.ticketId === 'string' ? body.ticketId.trim() : ''
+      const repo = typeof body.repo === 'string' ? body.repo.trim() : ''
+      const title = typeof body.title === 'string' ? body.title.trim() : ''
+      const mandate = typeof body.mandate === 'string' ? body.mandate.trim() : ''
+      const workspaceId = typeof body.workspaceId === 'string' && body.workspaceId.trim() ? body.workspaceId.trim() : undefined
+      const parentSessionId = typeof body.parentSessionId === 'string' && body.parentSessionId.trim() ? body.parentSessionId.trim() : undefined
+      if (!ticketId || !repo || !title || !mandate) {
+        throw new Error('ticketId, repo, title and mandate are required')
+      }
+      const res = await runtime.spawnTicketWorkerSession({
+        ticketId,
+        repo,
+        title,
+        mandate,
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(parentSessionId ? { parentSessionId } : {}),
+      })
       if (!res.ok && res.error) throw new Error(res.error)
       return { ...res, snapshot: await runtime.snapshotAsync() }
     }
@@ -824,6 +870,8 @@ export async function dispatchRpc(
         'maxConcurrentRemoteTickets',
         'maxRemoteIntakeQueue',
         'maxRemoteTicketStartsPerHour',
+        'maxConcurrentSessionsPerTicket',
+        'maxQueuedSessionsPerTicket',
         'defaultWorkerOrchestrator',
         'defaultOrchestratorCombo',
         'defaultWorktreeIsolation',
@@ -928,7 +976,7 @@ export async function dispatchRpc(
       if (patch.routerProvider !== undefined || patch.routerModel !== undefined || patch.routerEffort !== undefined) {
         await runtime.applyRouterModel()
       }
-      if (patch.maxConcurrentWorkers !== undefined || body.paused === false) {
+      if (patch.maxConcurrentWorkers !== undefined || patch.maxConcurrentSessionsPerTicket !== undefined || body.paused === false) {
         await runtime.drainQueuedSessions()
       }
       return { settings: runtime.getSettings(), snapshot: await runtime.snapshotAsync() }
