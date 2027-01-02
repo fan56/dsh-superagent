@@ -1536,3 +1536,163 @@ test('worktree survives idle & turn/end error, restores on attachToSession, and 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('T-28: Router/Worker model errors keep Ticket open, record error details, and support retry/fresh-retry', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-t28-errors-'))
+  try {
+    const repoDir = path.join(dir, 'repo')
+    execFileSync('mkdir', ['-p', repoDir])
+    execFileSync('git', ['init'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir })
+    writeFileSync(path.join(repoDir, 'README.md'), 'hi\n', 'utf8')
+    execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+
+    const listeners = new Map()
+    let seq = 0
+    const fakeCtx = {
+      get: (name) => {
+        if (name === 'sessionController') {
+          return {
+            create: async () => ({ sessionId: `sess_t28_${++seq}` }),
+            rename: async () => ({}),
+            selectModel: async () => ({}),
+            cancel: () => {},
+            resolveAgent: async (id) => ({
+              agent: {
+                id: String(id),
+                steer: async () => {},
+                followup: async () => {},
+              },
+            }),
+          }
+        }
+        return undefined
+      },
+      on: (eventName, fn) => {
+        const list = listeners.get(eventName) ?? []
+        list.push(fn)
+        listeners.set(eventName, list)
+        return () => {}
+      },
+      logger: { info: () => {}, warn: () => {} },
+    }
+    const emit = (eventName, ...args) => {
+      for (const fn of listeners.get(eventName) ?? []) fn(...args)
+    }
+
+    const runtime = new SuperAgentRuntime(fakeCtx, {
+      stateDir: path.join(dir, 'state'),
+      defaultWorktreeIsolation: false,
+    })
+    runtime.start()
+    runtime.store.upsertWorkspace({
+      id: 'ws_t28', name: 't28-repo', cwd: repoDir, description: '', tags: [],
+      defaultOrchestrator: false, maxConcurrency: 4, worktreeIsolation: false, createdAt: 1, updatedAt: 1,
+    })
+
+    // 1. Router non-retryable model error: keeps Ticket open, stops retry loop, records router error.
+    const routerId = 'router_t28'
+    runtime.store.data.runtime.routerSessionId = routerId
+    const reqRouter = runtime.store.addRequest({
+      id: 'req_r_err', text: 'route me', mode: 'fast', state: 'routing', routingStatus: 'routing',
+      routingAttempts: 1, createdAt: 1, updatedAt: 1, dispatchIds: [],
+    })
+    const tRouter = ensureTicket(runtime, reqRouter.id, { title: 'router error ticket' })
+    reqRouter.ticketId = tRouter.id
+
+    emit('session/event', { id: routerId }, {
+      type: 'turn/end',
+      data: {
+        turn: 1,
+        reason: {
+          kind: 'error',
+          error: {
+            message: 'provider "opencode-go-chat" model "kimi-k3.2-flash" does not support reasoning effort "xhigh"',
+            code: 'UNSUPPORTED_REASONING_EFFORT',
+          },
+        },
+      },
+    })
+    emit('agent/status', { agent: { id: routerId }, status: 'idle' })
+    await new Promise(r => setTimeout(r, 50))
+
+    assert.equal(runtime.store.data.runtime.routerState, 'error')
+    assert.equal(runtime.store.data.runtime.routerErrorCode, 'UNSUPPORTED_REASONING_EFFORT')
+    assert.ok(runtime.store.data.runtime.routerErrorAt > 0)
+    assert.equal(runtime.store.data.requests.find(r => r.id === reqRouter.id).state, 'failed')
+    assert.equal(runtime.store.data.requests.find(r => r.id === reqRouter.id).routingStatus, 'failed')
+    assert.equal(runtime.store.getTicket(tRouter.id).status, 'open')
+    assert.equal(runtime.store.getTicket(tRouter.id).lastError.source, 'router')
+    assert.equal(runtime.store.getTicket(tRouter.id).lastError.code, 'UNSUPPORTED_REASONING_EFFORT')
+    assert.equal(runtime.store.getTicket(tRouter.id).lastError.sessionId, routerId)
+
+    // Retry resets request & clears router error.
+    const retried = await runtime.retryFailedRequests(reqRouter.id)
+    assert.equal(retried.ok, true)
+    assert.equal(retried.retried, 1)
+    assert.equal(runtime.store.data.runtime.routerError, undefined)
+    assert.equal(runtime.store.data.runtime.routerState, 'idle')
+    assert.equal(runtime.store.getTicket(tRouter.id).lastError, undefined)
+
+    // 2. Router retryable error (RATE_LIMITED): re-queues with backoff, then clears on assistant/message.
+    const reqRetry = runtime.store.addRequest({
+      id: 'req_r_429', text: 'rate limited', mode: 'fast', state: 'routing', routingStatus: 'routing',
+      routingAttempts: 1, createdAt: 2, updatedAt: 2, dispatchIds: [],
+    })
+    emit('session/event', { id: routerId }, {
+      type: 'turn/end',
+      data: {
+        turn: 2,
+        reason: { kind: 'error', error: { message: '429 rate limit exceeded', code: 'RATE_LIMITED' } },
+      },
+    })
+    assert.equal(runtime.store.data.requests.find(r => r.id === reqRetry.id).routingStatus, 'queued')
+    emit('session/event', { id: routerId }, {
+      type: 'assistant/message',
+      data: { message: { content: [{ type: 'text', text: 'recovered' }] } },
+    })
+    assert.equal(runtime.store.data.runtime.routerState, 'idle')
+    assert.equal(runtime.store.data.runtime.routerError, undefined)
+
+    // 3. Worker model error: keeps Ticket open, snapshot exposes blocked-failed + activeSessionId, retryTicketFresh spawns new session.
+    const reqWorker = runtime.store.addRequest({
+      id: 'req_w_err', text: 'worker task', mode: 'fast', state: 'routing', createdAt: 3, updatedAt: 3, dispatchIds: [],
+    })
+    const tWorker = ensureTicket(runtime, reqWorker.id, { title: 'worker error ticket' })
+    const startRes = await runtime.startTicketWorker(tWorker)
+    assert.equal(startRes.ok, true)
+    const oldSid = startRes.sessionId
+
+    emit('session/event', { id: oldSid }, {
+      type: 'turn/end',
+      data: {
+        turn: 1,
+        reason: {
+          kind: 'error',
+          error: { message: 'model unavailable (xhigh unsupported)', code: 'UNSUPPORTED_REASONING_EFFORT' },
+        },
+      },
+    })
+    assert.equal(runtime.store.getTicket(tWorker.id).status, 'open')
+    assert.equal(runtime.store.getTicket(tWorker.id).lastError.source, 'worker')
+    assert.equal(runtime.store.getTicket(tWorker.id).lastError.sessionId, oldSid)
+    assert.equal(runtime.store.getSession(oldSid).acceptance.verdict, 'fail')
+
+    const snap = runtime.snapshot()
+    const snapTicket = snap.tickets.find(t => t.id === tWorker.id)
+    assert.equal(snapTicket.stage, 'blocked-failed')
+    assert.equal(snapTicket.activeSessionId, oldSid)
+
+    const freshRes = await runtime.retryTicketFresh(tWorker.id, 'retry with high effort')
+    assert.equal(freshRes.ok, true)
+    assert.notEqual(freshRes.sessionId, oldSid)
+    assert.equal(runtime.store.getSession(oldSid).state, 'aborted')
+    assert.equal(runtime.store.getTicket(tWorker.id).lastError, undefined)
+
+    runtime.stop()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -461,6 +461,25 @@ void (function dshSuperAgentClient() {
     .sa-tag.teal { background: var(--sa-teal-bg); color: var(--sa-teal-fg); }
     .sa-tag.mono { font-family: var(--sa-mono); font-size: 10.5px; }
 
+    .sa-error-box {
+      display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
+      border-radius: 10px; background: var(--sa-err-card-bg); border: 1px solid var(--sa-err-card-border);
+      min-width: 0; max-width: 100%;
+    }
+    .sa-error-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; font-weight: 600; color: var(--sa-err-fg); }
+    .sa-error-msg {
+      font-family: var(--sa-mono); font-size: 11.5px; line-height: 1.5; color: var(--sa-fg);
+      white-space: pre-wrap; word-break: break-word; margin: 0;
+    }
+    .sa-error-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--sa-muted); }
+    .sa-session-chip {
+      display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px;
+      border-radius: 999px; font-family: var(--sa-mono); font-size: 11px;
+      background: var(--sa-surface-2); color: var(--sa-accent); border: 1px solid var(--sa-border);
+      cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .sa-session-chip:hover { border-color: var(--sa-accent); background: var(--sa-accent-soft); }
+
     .sa-artifact-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%; }
     a.sa-artifact-tag {
       text-decoration: none; cursor: pointer; border: 1px solid transparent; max-width: 100%;
@@ -3473,7 +3492,9 @@ void (function dshSuperAgentClient() {
         const llmCatalog = snap?.llmCatalog ?? []
         const orchestratorCombos = snap?.orchestratorCombos ?? [{ id: 'orchestrator', name: 'Orchestrator（默认）' }]
         const glabStatus = snap?.glabStatus
-        const paused = Boolean(snap?.runtime?.paused)
+        const runtimeMeta = snap?.runtime ?? {}
+        const routerHasError = runtimeMeta.routerState === 'error' || Boolean(runtimeMeta.routerError)
+        const paused = Boolean(runtimeMeta.paused)
         const resumableCount = sessions.filter((s: any) => s.state === 'queued' && (s.haltedForResume || Boolean(s.pendingPrompt))).length
           + requests.filter((r: any) => r.state === 'queued' && (!Array.isArray(r.dispatchIds) || r.dispatchIds.length === 0) && !r.attachedSessionId).length
         const handleHaltAll = async () => {
@@ -3536,6 +3557,7 @@ void (function dshSuperAgentClient() {
         const openQuestions = questions.filter((q: any) => q.state === 'queued' || q.state === 'triaging' || q.state === 'pending_human')
         const clarifyReqs = requests.filter((r: any) => r.state === 'clarifying')
         const failedSessions = sessions.filter((s: any) => s.state === 'failed')
+        const failedRequests = requests.filter((r: any) => r.state === 'failed')
         const reviewSessions = sessions.filter((s: any) => s.awaitingReview && s.state !== 'done' && s.state !== 'aborted')
 
         // Aggregate multi-worktree/multi-session Tracks into a single user-level review item.
@@ -3569,7 +3591,7 @@ void (function dshSuperAgentClient() {
           }
         }
 
-        const attentionCount = clarifyReqs.length + openQuestions.length + failedSessions.length + reviewCardsMeta.length
+        const attentionCount = clarifyReqs.length + openQuestions.length + failedSessions.length + failedRequests.length + reviewCardsMeta.length
 
         const settingsDirty = draftSettings && snap?.settings
           ? JSON.stringify(draftSettings) !== JSON.stringify(snap.settings)
@@ -4576,13 +4598,28 @@ void (function dshSuperAgentClient() {
               artifacts: s?.artifacts,
             })
           }
+          for (const r of failedRequests) {
+            const rSid = r.routerSessionId || runtimeMeta.routerSessionId || ''
+            cards.push({
+              key: `fr:${r.id}`, tone: 'tone-error', dot: 'err', badge: 'Router 路由失败',
+              ticketKey: r.ticketId || '',
+              title: r.text.slice(0, 72),
+              desc: `${r.errorCode ? `[${r.errorCode}] ` : ''}${r.error || r.routerNote || 'Router 模型异常，请检查模型配置或重试路由'}`,
+              meta: ['Router 异常', fmtTime(r.errorAt || r.updatedAt || r.createdAt)],
+              onDock: () => { setTab('trigger') },
+              failedRequestId: r.id,
+              routerSessionId: rSid,
+              ticketId: r.ticketId || '',
+            })
+          }
           for (const s of failedSessions) {
             cards.push({
-              key: `s:${s.id}`, tone: 'tone-error', dot: 'err', badge: '待处理受阻',
+              key: `s:${s.id}`, tone: 'tone-error', dot: 'err', badge: s.errorCode ? `Worker 异常 · ${s.errorCode}` : '待处理受阻',
               ticketKey: s.ticketKey, title: s.title, desc: s.error || '执行异常，可附带提示重试',
-              meta: [s.issue ? `${s.issue.repo}#${s.issue.iid}` : '', fmtTime(s.updatedAt)].filter(Boolean),
+              meta: [s.issue ? `${s.issue.repo}#${s.issue.iid}` : '', fmtTime(s.errorAt || s.updatedAt)].filter(Boolean),
               onDock: () => { setDockedKey(`s:${s.id}`); setTimeout(() => textareaRef.current?.focus?.(), 30) },
               sessionId: s.id,
+              ticketIdForRetry: s.ticketId || s.ticketKey || '',
               canFinish: true,
               artifacts: s.artifacts,
             })
@@ -4803,6 +4840,32 @@ void (function dshSuperAgentClient() {
           }
 
           return h('div', { className: 'sa-section', style: { gap: 20 } },
+            routerHasError ? h('div', { className: 'sa-error-box', 'data-testid': 'router-error-banner' },
+              h('div', { className: 'sa-error-head' },
+                h('span', { className: 'sa-dot inline err' }),
+                h('span', null, 'Router 模型 / 运行时异常'),
+                runtimeMeta.routerErrorCode ? h('span', { className: 'sa-tag err mono' }, runtimeMeta.routerErrorCode) : null,
+                runtimeMeta.routerErrorAt ? h('span', { className: 'sa-row-key', style: { marginLeft: 'auto' } }, fmtTime(runtimeMeta.routerErrorAt)) : null,
+              ),
+              h('pre', { className: 'sa-error-msg' }, runtimeMeta.routerError || 'Router 回合异常结束，受影响请求已暂停自动重试。'),
+              h('div', { className: 'sa-row-actions' },
+                runtimeMeta.routerSessionId ? h('button', {
+                  type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
+                  'data-testid': 'router-error-open-session',
+                  onClick: () => openNativeSession(runtimeMeta.routerSessionId),
+                }, '打开 Router 会话') : null,
+                h('button', {
+                  type: 'button', className: 'sa-btn sa-btn-sm',
+                  'data-testid': 'router-error-retry',
+                  disabled: busy,
+                  onClick: () => void runRpc('request/retry', {}, '已重新排队失败请求'),
+                }, failedRequests.length > 0 ? `重试失败请求 (${failedRequests.length})` : '恢复 Router'),
+                h('button', {
+                  type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                  onClick: () => setTab('settings'),
+                }, '模型设置'),
+              ),
+            ) : null,
             paused ? h('div', { className: 'sa-banner warn', style: { alignItems: 'center' } },
               h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 10 } },
                 h('span', { className: 'sa-dot inline warn', style: { marginTop: 4 } }),
@@ -4887,6 +4950,22 @@ void (function dshSuperAgentClient() {
                           if (res && dockedKey === c.key) { setDockedKey(''); setRepoConfirmSelection([]) }
                         },
                       }, '取消') : null,
+                      c.failedRequestId ? h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
+                        onClick: () => void runRpc('request/retry', { requestId: c.failedRequestId }, '已重试路由'),
+                      }, '重试路由') : null,
+                      c.routerSessionId ? h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                        onClick: () => openNativeSession(c.routerSessionId),
+                      }, '打开 Router 会话') : null,
+                      c.failedRequestId ? h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-danger sa-btn-sm',
+                        onClick: () => void runRpc('request/cancel', { requestId: c.failedRequestId }, '已取消该请求'),
+                      }, '取消') : null,
+                      c.ticketIdForRetry ? h('button', {
+                        type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
+                        onClick: () => void runRpc('ticket/retry-fresh', { ticketId: c.ticketIdForRetry }, `已为 ${c.ticketIdForRetry} 创建新会话重跑`),
+                      }, '重建重试') : null,
                       c.canFinish ? h('button', {
                         type: 'button', className: 'sa-btn sa-btn-sm',
                         onClick: async () => {
@@ -4946,6 +5025,24 @@ void (function dshSuperAgentClient() {
                 h('span', null, '执行器已暂停（可安全重启，重启后点击续跑即可恢复）'),
                 h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', disabled: busy, onClick: () => void handleResumeAll() }, resumableCount > 0 ? `▶ 续跑 (${resumableCount})` : '恢复处理'),
               ) : null,
+              routerHasError ? h('div', { className: 'sa-row', 'data-testid': 'system-router-error' },
+                h('div', { className: 'sa-row-main' },
+                  h('span', { className: 'sa-dot err' }),
+                  h('div', { className: 'sa-row-body' },
+                    h('div', { className: 'sa-row-title-line' },
+                      h('span', { className: 'sa-row-title' }, 'Router 模型异常'),
+                      runtimeMeta.routerErrorCode ? h('span', { className: 'sa-tag err mono' }, runtimeMeta.routerErrorCode) : null,
+                      runtimeMeta.routerErrorAt ? h('span', { className: 'sa-row-key' }, fmtTime(runtimeMeta.routerErrorAt)) : null,
+                    ),
+                    h('div', { className: 'sa-row-desc' }, runtimeMeta.routerError || 'Router 回合异常结束，请检查模型设置或打开会话排查。'),
+                  ),
+                ),
+                h('div', { className: 'sa-row-actions' },
+                  runtimeMeta.routerSessionId ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => openNativeSession(runtimeMeta.routerSessionId) }, '打开 Router 会话') : null,
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('request/retry', {}, '已重试失败请求') }, '重试'),
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => setTab('settings') }, '设置'),
+                ),
+              ) : null,
               ...warnRepos.map((r: any) => h('div', { key: r.repo, className: 'sa-row' },
                 h('div', { className: 'sa-row-main' },
                   h('span', { className: 'sa-dot warn' }),
@@ -4956,7 +5053,7 @@ void (function dshSuperAgentClient() {
                 ),
                 h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('gitlab/poll', { repo: r.repo }, `已重试轮询 ${r.repo}`) }, '重试'),
               )),
-              !paused && warnRepos.length === 0
+              !paused && !routerHasError && warnRepos.length === 0
                 ? h('div', { className: 'sa-quiet' }, h('span', { className: 'sa-dot inline ok' }), '系统运行正常，暂无异常。')
                 : null,
             ),
@@ -5794,54 +5891,79 @@ void (function dshSuperAgentClient() {
           }
         }
 
+        const ticketSessionIdOf = (t: any): string => {
+          if (t?.lastError?.sessionId) return t.lastError.sessionId
+          if (t?.activeSessionId) return t.activeSessionId
+          const asgs = Array.isArray(t?.assignments) ? t.assignments : []
+          for (let i = asgs.length - 1; i >= 0; i--) {
+            if (asgs[i]?.sessionId) return asgs[i].sessionId
+          }
+          return ''
+        }
+
         const renderTicketPanel = () => h('div', { className: 'sa-section', 'data-testid': 'ticket-panel', style: { gap: 8 } },
           h('div', { className: 'sa-section-title', style: { fontSize: 13 } }, `Tickets（${tickets.length}）`),
           tickets.length === 0 ? h('div', { className: 'sa-quiet' }, '暂无 Ticket。提交需求或远端触发后，会在这里显示 Ticket 阶段、只读/可写与排队原因。')
-            : tickets.slice(0, 40).map((t: any) => h('div', {
-              key: t.id, className: `sa-task-card ${selectedTicketId === t.id ? 'tone-review' : ''}`,
-              'data-testid': `ticket-row-${t.id}`, 'data-ticket-id': t.id,
-              'data-selected': selectedTicketId === t.id ? 'true' : 'false',
-              onClick: () => { setSelectedTicketId(t.id); setTab('overview') },
-            },
-              h('div', { className: 'sa-row-title-line' },
-                h('button', { type: 'button', className: 'sa-btn sa-btn-sm', 'data-testid': `ticket-open-${t.id}`, onClick: (e: any) => { e.stopPropagation(); setSelectedTicketId(t.id); setTab('overview') } }, selectedTicketId === t.id ? '已打开' : '打开详情'),
-                h('span', { className: 'sa-tag mono purple' }, t.id),
-                h('span', { className: `sa-tag ${ticketStageTone(ticketStageOf(t))}`, 'data-ticket-stage': ticketStageOf(t) }, ticketStageLabel(ticketStageOf(t))),
-                t.status === 'ended' ? h('span', { className: 'sa-tag', title: t.ended?.reason ?? '' }, `已结束${t.ended?.outcome ? ` · ${t.ended.outcome}` : ''}`) : null,
-                h('span', { className: 'sa-tag' }, t.writeAccess ? '可写' : '只读'),
-                (t.legacyTrackIds ?? []).filter((x: string) => x !== t.id).map((x: string) => h('span', { key: x, className: 'sa-tag mono' }, `旧 ${x}`)),
-                h('span', { className: 'sa-row-title' }, t.title),
-              ),
-              h('div', { className: 'sa-row-desc' },
-                `${ticketKindOf(t)} · repos: ${(t.repos ?? []).join(', ') || '—'}`
-                + (t.origin?.thread ? ` · 来源 ${t.origin.thread.provider}#${t.origin.thread.number}` : ' · 聊天来源')
-                + (t.queueReason ? ` · 排队原因：${ticketQueueReasonText(t.queueReason)}` : '')
-                + (!t.writeAccess ? ' · 只读原因：来源未同时满足受信任账号 + label（或为询问类 Ticket）' : ''),
-              ),
-              t.lastReport ? h('div', { className: 'sa-row-desc' }, `最近汇报 [${t.lastReport.state}] ${t.lastReport.summary}`) : null,
-              t.mergeAuthorization ? h('div', { className: 'sa-row-desc' }, `合并授权：已授权（${t.mergeAuthorization.scope ?? 'merge'}）目标 ${ticketPrRefs(t.mergeAuthorization.targetPrs) || '无（未覆盖任何 PR）'}；已消费 ${ticketPrRefs(t.mergeAuthorization.consumedPrs) || '无'}`) : null,
-              h('div', { className: 'sa-row-actions', style: { alignItems: 'flex-end', gap: 6 }, onClick: (e: any) => e.stopPropagation() },
-                h('textarea', {
-                  className: 'sa-input', rows: 2, placeholder: '在 Ticket 内回复（直达 Worker，不经 Router）…',
-                  style: { minWidth: 240, flex: 1 },
-                  'data-testid': `ticket-reply-${t.id}`,
-                  value: ticketReplies[t.id] ?? '',
-                  onChange: (e: any) => setTicketReplies((cur: Record<string, string>) => ({ ...cur, [t.id]: e.target.value })),
-                }),
-                h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', 'data-testid': `ticket-reply-send-${t.id}`, disabled: !(ticketReplies[t.id] ?? '').trim(), onClick: async () => {
-                  const text = (ticketReplies[t.id] ?? '').trim()
-                  if (!text) return
-                  const res = await runRpc('ticket/reply', { ticketId: t.id, text }, `已发送到 ${t.id}`)
-                  if (res) setTicketReplies((cur: Record<string, string>) => ({ ...cur, [t.id]: '' }))
-                } }, '回复'),
-                h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void authorizeTicketMerge(t, 'merge') } }, '授权合并'),
-                h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void authorizeTicketMerge(t, 'merge_and_release') } }, '授权合并并发布'),
-                h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void runRpc('ticket/merge-request', { ticketId: t.id }, `已请求 ${t.id} 受控合并`) } }, '执行合并'),
-                ticketStageOf(t) === 'queued' || t.queueReason === 'remote_quota' || (remoteQueue.queue ?? []).includes(t.id)
-                  ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void runRpc('remote-queue/promote', { ticketId: t.id }, `已提前出队 ${t.id}`) } }, '提前')
-                  : null,
-              ),
-            )),
+            : tickets.slice(0, 40).map((t: any) => {
+              const stage = ticketStageOf(t)
+              const tSid = ticketSessionIdOf(t)
+              const hasErr = Boolean(t.lastError) || stage === 'blocked-failed'
+              return h('div', {
+                key: t.id, className: `sa-task-card ${hasErr ? 'tone-error' : (selectedTicketId === t.id ? 'tone-review' : '')}`,
+                'data-testid': `ticket-row-${t.id}`, 'data-ticket-id': t.id,
+                'data-selected': selectedTicketId === t.id ? 'true' : 'false',
+                onClick: () => { setSelectedTicketId(t.id); setTab('overview') },
+              },
+                h('div', { className: 'sa-row-title-line' },
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-sm', 'data-testid': `ticket-open-${t.id}`, onClick: (e: any) => { e.stopPropagation(); setSelectedTicketId(t.id); setTab('overview') } }, selectedTicketId === t.id ? '已打开' : '打开详情'),
+                  h('span', { className: 'sa-tag mono purple' }, t.id),
+                  h('span', { className: `sa-tag ${ticketStageTone(stage)}`, 'data-ticket-stage': stage }, ticketStageLabel(stage)),
+                  t.status === 'ended' ? h('span', { className: 'sa-tag', title: t.ended?.reason ?? '' }, `已结束${t.ended?.outcome ? ` · ${t.ended.outcome}` : ''}`) : null,
+                  h('span', { className: 'sa-tag' }, t.writeAccess ? '可写' : '只读'),
+                  (t.legacyTrackIds ?? []).filter((x: string) => x !== t.id).map((x: string) => h('span', { key: x, className: 'sa-tag mono' }, `旧 ${x}`)),
+                  h('span', { className: 'sa-row-title' }, t.title),
+                ),
+                h('div', { className: 'sa-row-desc' },
+                  `${ticketKindOf(t)} · repos: ${(t.repos ?? []).join(', ') || '—'}`
+                  + (t.origin?.thread ? ` · 来源 ${t.origin.thread.provider}#${t.origin.thread.number}` : ' · 聊天来源')
+                  + (t.queueReason ? ` · 排队原因：${ticketQueueReasonText(t.queueReason)}` : '')
+                  + (!t.writeAccess ? ' · 只读原因：来源未同时满足受信任账号 + label（或为询问类 Ticket）' : ''),
+                ),
+                t.lastError ? h('div', { className: 'sa-error-box', style: { padding: '6px 10px' }, onClick: (e: any) => e.stopPropagation() },
+                  h('div', { className: 'sa-error-head' },
+                    h('span', null, t.lastError.source === 'router' ? 'Router 异常' : 'Worker 异常'),
+                    t.lastError.code ? h('span', { className: 'sa-tag err mono' }, t.lastError.code) : null,
+                    t.lastError.at ? h('span', { className: 'sa-row-key', style: { marginLeft: 'auto' } }, fmtTime(t.lastError.at)) : null,
+                  ),
+                  h('div', { className: 'sa-error-msg' }, t.lastError.message),
+                ) : null,
+                t.lastReport ? h('div', { className: 'sa-row-desc' }, `最近汇报 [${t.lastReport.state}] ${t.lastReport.summary}`) : null,
+                t.mergeAuthorization ? h('div', { className: 'sa-row-desc' }, `合并授权：已授权（${t.mergeAuthorization.scope ?? 'merge'}）目标 ${ticketPrRefs(t.mergeAuthorization.targetPrs) || '无（未覆盖任何 PR）'}；已消费 ${ticketPrRefs(t.mergeAuthorization.consumedPrs) || '无'}`) : null,
+                h('div', { className: 'sa-row-actions', style: { alignItems: 'flex-end', gap: 6 }, onClick: (e: any) => e.stopPropagation() },
+                  h('textarea', {
+                    className: 'sa-input', rows: 2, placeholder: '在 Ticket 内回复（直达 Worker，不经 Router）…',
+                    style: { minWidth: 240, flex: 1 },
+                    'data-testid': `ticket-reply-${t.id}`,
+                    value: ticketReplies[t.id] ?? '',
+                    onChange: (e: any) => setTicketReplies((cur: Record<string, string>) => ({ ...cur, [t.id]: e.target.value })),
+                  }),
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', 'data-testid': `ticket-reply-send-${t.id}`, disabled: !(ticketReplies[t.id] ?? '').trim(), onClick: async () => {
+                    const text = (ticketReplies[t.id] ?? '').trim()
+                    if (!text) return
+                    const res = await runRpc('ticket/reply', { ticketId: t.id, text }, `已发送到 ${t.id}`)
+                    if (res) setTicketReplies((cur: Record<string, string>) => ({ ...cur, [t.id]: '' }))
+                  } }, '回复'),
+                  tSid ? h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', 'data-testid': `ticket-open-session-${t.id}`, onClick: () => openNativeSession(tSid) }, '打开会话') : null,
+                  t.status !== 'ended' && hasErr ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => void runRpc('ticket/retry-fresh', { ticketId: t.id }, `已为 ${t.id} 新建会话重跑`) }, '重建重跑') : null,
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void authorizeTicketMerge(t, 'merge') } }, '授权合并'),
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void authorizeTicketMerge(t, 'merge_and_release') } }, '授权合并并发布'),
+                  h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void runRpc('ticket/merge-request', { ticketId: t.id }, `已请求 ${t.id} 受控合并`) } }, '执行合并'),
+                  stage === 'queued' || t.queueReason === 'remote_quota' || (remoteQueue.queue ?? []).includes(t.id)
+                    ? h('button', { type: 'button', className: 'sa-btn sa-btn-sm', onClick: () => { void runRpc('remote-queue/promote', { ticketId: t.id }, `已提前出队 ${t.id}`) } }, '提前')
+                    : null,
+                ),
+              )
+            }),
         )
 
         const renderTicketDetail = () => {
@@ -5865,11 +5987,56 @@ void (function dshSuperAgentClient() {
               h('span', { className: 'sa-row-title' }, t.title),
             ),
             h('div', { className: 'sa-row-desc' }, `需求：${t.requirement ?? ''}`),
-            h('div', { className: 'sa-row-desc' }, `仓库：${(t.repos ?? []).join(', ') || '—'} · 来源：${t.origin?.thread ? `${t.origin.thread.provider} ${t.origin.thread.repo}#${t.origin.thread.number}` : (t.origin?.provider ?? 'chat')}`),
-            h('div', { className: 'sa-row-desc' }, t.writeAccess
-              ? '写权限：可写（受信任来源/聊天人工请求或已被明确授权）'
-              : '只读原因：来源未同时满足受信任账号 + label（或为 inquiry 只读调查），所有写入/回复解锁均被拒绝。'),
-            h('div', { className: 'sa-row-desc' }, `排队/运行：${remoteQueue.queue?.includes(t.id) ? '远端 FIFO 队列中' : (remoteQueue.running?.includes(t.id) ? '占用远端运行名额' : '未占用远端名额')}${t.queueReason ? ` · ${ticketQueueReasonText(t.queueReason)}` : ''} · 会话 ${assignments.map((a: any) => a.sessionId).filter(Boolean).join(', ') || '无'}`),
+            (() => {
+              const linkedSessIds = Array.from(new Set([
+                ...(t.lastError?.sessionId ? [t.lastError.sessionId] : []),
+                ...(t.activeSessionId ? [t.activeSessionId] : []),
+                ...assignments.map((a: any) => a?.sessionId).filter(Boolean),
+              ])) as string[]
+              const primaryErr = t.lastError || (() => {
+                const fs = sessions.find((s: any) => linkedSessIds.includes(s.id) && s.state === 'failed')
+                return fs ? { source: 'worker', code: fs.errorCode, message: fs.error || 'Worker 执行异常', at: fs.errorAt || fs.updatedAt, sessionId: fs.id } : null
+              })()
+              return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                primaryErr ? h('div', { className: 'sa-error-box', 'data-testid': 'ticket-error-box' },
+                  h('div', { className: 'sa-error-head' },
+                    h('span', { className: 'sa-dot inline err' }),
+                    h('span', null, primaryErr.source === 'router' ? 'Router 异常' : 'Worker 异常'),
+                    primaryErr.code ? h('span', { className: 'sa-tag err mono' }, primaryErr.code) : null,
+                    primaryErr.retryable === false ? h('span', { className: 'sa-tag warn' }, '需人工处理 · 不自动关闭') : null,
+                    primaryErr.at ? h('span', { className: 'sa-row-key', style: { marginLeft: 'auto' } }, fmtTime(primaryErr.at)) : null,
+                  ),
+                  h('pre', { className: 'sa-error-msg' }, primaryErr.message),
+                  h('div', { className: 'sa-row-actions' },
+                    primaryErr.sessionId ? h('button', {
+                      type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
+                      'data-testid': 'ticket-error-open-session',
+                      onClick: () => openNativeSession(primaryErr.sessionId),
+                    }, '打开异常会话') : null,
+                    t.status !== 'ended' ? h('button', {
+                      type: 'button', className: 'sa-btn sa-btn-sm',
+                      'data-testid': 'ticket-error-retry-fresh',
+                      onClick: () => void runRpc('ticket/retry-fresh', { ticketId: t.id }, `已为 ${t.id} 创建新会话重跑`),
+                    }, '重建会话重跑') : null,
+                    h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => setTab('settings') }, '模型设置'),
+                  ),
+                ) : null,
+                h('div', { className: 'sa-row-desc' }, `仓库：${(t.repos ?? []).join(', ') || '—'} · 来源：${t.origin?.thread ? `${t.origin.thread.provider} ${t.origin.thread.repo}#${t.origin.thread.number}` : (t.origin?.provider ?? 'chat')}`),
+                h('div', { className: 'sa-row-desc' }, t.writeAccess
+                  ? '写权限：可写（受信任来源/聊天人工请求或已被明确授权）'
+                  : '只读原因：来源未同时满足受信任账号 + label（或为 inquiry 只读调查），所有写入/回复解锁均被拒绝。'),
+                h('div', { className: 'sa-row-desc', style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                  h('span', null, `排队/运行：${remoteQueue.queue?.includes(t.id) ? '远端 FIFO 队列中' : (remoteQueue.running?.includes(t.id) ? '占用远端运行名额' : '未占用远端名额')}${t.queueReason ? ` · ${ticketQueueReasonText(t.queueReason)}` : ''} · 会话：`),
+                  linkedSessIds.length === 0 ? h('span', null, '无')
+                    : linkedSessIds.map((sid: string) => h('button', {
+                      key: sid, type: 'button', className: 'sa-session-chip',
+                      'data-testid': 'ticket-session-jump',
+                      title: '点击跳转到原生会话查看详情',
+                      onClick: () => openNativeSession(sid),
+                    }, `${sid} ↗`)),
+                ),
+              )
+            })(),
             ownPrs.length ? h('div', { className: 'sa-row-desc' }, `自有 PR：${ownPrs.map((pr: any) => `${pr.repo}#${pr.number}[${pr.state ?? 'open'}/${pr.ciState ?? 'unknown'}]`).join(' · ')}`) : null,
             t.lastReport ? h('div', { className: 'sa-row-desc', 'data-testid': 'ticket-detail-report' }, `最近报告 [${t.lastReport.state}] ${t.lastReport.summary}${t.lastReport.evidence ? ` · 证据：${t.lastReport.evidence}` : ''}`) : null,
             t.mergeAuthorization ? h('div', { className: 'sa-row-desc' }, `合并授权：${t.mergeAuthorization.scope ?? 'merge'} · 授权人 ${t.mergeAuthorization.grantedBy ?? 'user'} · 目标 ${ticketPrRefs(t.mergeAuthorization.targetPrs) || '无（未覆盖任何 PR）'} · 已消费 ${ticketPrRefs(t.mergeAuthorization.consumedPrs) || '无'}`) : h('div', { className: 'sa-row-desc' }, '合并授权：未授权（默认停在等待审阅，等待用户决定）'),
@@ -5929,9 +6096,25 @@ void (function dshSuperAgentClient() {
                       h('span', { className: 'sa-row-title' }, r.text.slice(0, 96)),
                     ),
                     r.routerNote ? h('div', { className: 'sa-row-desc' }, r.routerNote) : null,
+                    r.state === 'failed' && r.error ? h('div', { className: 'sa-error-box', style: { padding: '6px 10px', marginTop: 4 } },
+                      h('div', { className: 'sa-error-head' },
+                        h('span', null, 'Router 异常'),
+                        r.errorCode ? h('span', { className: 'sa-tag err mono' }, r.errorCode) : null,
+                        r.errorAt ? h('span', { className: 'sa-row-key', style: { marginLeft: 'auto' } }, fmtTime(r.errorAt)) : null,
+                      ),
+                      h('div', { className: 'sa-error-msg' }, r.error),
+                    ) : null,
                     h('div', { className: 'sa-row-meta' }, fmtTime(r.createdAt)),
                   ),
                   r.state !== 'done' && r.state !== 'cancelled' ? h('div', { className: 'sa-row-actions', onClick: (e: any) => e.stopPropagation() },
+                    r.state === 'failed' ? h('button', {
+                      type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm',
+                      onClick: () => void runRpc('request/retry', { requestId: r.id }, '已重试路由'),
+                    }, '重试路由') : null,
+                    r.state === 'failed' && (r.routerSessionId || runtimeMeta.routerSessionId) ? h('button', {
+                      type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm',
+                      onClick: () => openNativeSession(r.routerSessionId || runtimeMeta.routerSessionId),
+                    }, '打开 Router 会话') : null,
                     h('button', {
                       type: 'button', className: 'sa-btn sa-btn-danger sa-btn-sm',
                       onClick: () => void runRpc('request/cancel', { requestId: r.id }, '已取消需求'),
@@ -6774,6 +6957,23 @@ void (function dshSuperAgentClient() {
                   }, `← 返回 Issue #${s.trackId} 对话`),
                 ) : null,
                 renderIssueQuestionCards([s.id]),
+                (s.state === 'failed' || s.error) ? h('div', { className: 'sa-error-box', 'data-testid': 'session-error-box' },
+                  h('div', { className: 'sa-error-head' },
+                    h('span', { className: 'sa-dot inline err' }),
+                    h('span', null, '会话执行异常'),
+                    s.errorCode ? h('span', { className: 'sa-tag err mono' }, s.errorCode) : null,
+                    (s.errorAt || s.updatedAt) ? h('span', { className: 'sa-row-key', style: { marginLeft: 'auto' } }, fmtTime(s.errorAt || s.updatedAt)) : null,
+                  ),
+                  h('pre', { className: 'sa-error-msg' }, s.error || 'Worker 回合异常结束，请点击下方入口查看原生会话现场。'),
+                  h('div', { className: 'sa-row-actions' },
+                    h('button', { type: 'button', className: 'sa-btn sa-btn-primary sa-btn-sm', onClick: () => openNativeSession(s.id) }, '进入会话 · 看 Timeline'),
+                    (s.ticketId || s.ticketKey) ? h('button', {
+                      type: 'button', className: 'sa-btn sa-btn-sm',
+                      onClick: () => void runRpc('ticket/retry-fresh', { ticketId: s.ticketId || s.ticketKey }, `已为 ${s.ticketId || s.ticketKey} 创建新会话重跑`),
+                    }, '重建会话重跑') : null,
+                    h('button', { type: 'button', className: 'sa-btn sa-btn-ghost sa-btn-sm', onClick: () => setTab('settings') }, '模型设置'),
+                  ),
+                ) : null,
                 h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' } },
                   h('div', { className: 'sa-row-body' },
                     h('div', { className: 'sa-row-title-line' },
@@ -7006,6 +7206,7 @@ void (function dshSuperAgentClient() {
                           s.worktree?.branch ? h('span', { className: 'sa-wt-pill sa-mono' }, s.worktree.branch) : null,
                         ),
                         renderArtifactTags(s.artifacts, 'sess-card-' + s.id),
+                        s.error ? h('div', { className: 'sa-row-desc', style: { color: 'var(--sa-err-fg)' } }, `${s.errorCode ? `[${s.errorCode}] ` : ''}${s.error}`) : null,
                         h('div', { className: 'sa-row-meta' },
                           `${s.timeline ? `TL ${s.timeline.doneCount}/${s.timeline.totalCount} · ` : ''}${s.id ? `${s.id} · ` : ''}${s.turns} 轮 · ${fmtTokens((s.inputTokens || 0) + (s.outputTokens || 0))} tok · ${fmtTime(s.updatedAt)}`,
                         ),

@@ -29,6 +29,7 @@ export const API_ENDPOINTS = [
   'request/disambiguate',
   'request/confirm-repo',
   'request/cancel',
+  'request/retry',
   'question/answer',
   'session/steer',
   'session/stop',
@@ -78,6 +79,7 @@ export const API_ENDPOINTS = [
   'track/ask',
   'issue/reply',
   'ticket/reply',
+  'ticket/retry-fresh',
   'ticket/merge-request',
   'ticket/merge-authorize',
   'ticket/report',
@@ -533,6 +535,21 @@ export async function dispatchRpc(
       const text = typeof body.text === 'string' ? body.text.trim() : ''
       if (!ticketId || !text) throw new Error('ticketId and text are required')
       const res = await runtime.replyTicket({ ticketId, text, by: 'user' })
+      if (!res.ok && res.error) throw new Error(res.error)
+      return { ...res, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'request/retry': {
+      const requestId = typeof body.requestId === 'string' && body.requestId.trim() ? body.requestId.trim() : undefined
+      const result = await runtime.retryFailedRequests(requestId)
+      return { ok: result.ok, result, snapshot: await runtime.snapshotAsync() }
+    }
+
+    case 'ticket/retry-fresh': {
+      const ticketId = typeof body.ticketId === 'string' ? body.ticketId.trim() : ''
+      const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : undefined
+      if (!ticketId) throw new Error('ticketId is required')
+      const res = await runtime.retryTicketFresh(ticketId, note)
       if (!res.ok && res.error) throw new Error(res.error)
       return { ...res, snapshot: await runtime.snapshotAsync() }
     }

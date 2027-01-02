@@ -165,6 +165,7 @@ import type {
   SuperAgentSettings,
   TaskArtifact,
   TaskArtifactStatus,
+  TicketErrorInfo,
   TrustAuthorRole,
   UserRequestCard,
   WorkspaceConfig,
@@ -290,6 +291,42 @@ function extractTurnEndError(data: Record<string, unknown> | undefined): { isErr
   return { isError: true, ...(message ? { message } : {}), ...(code ? { code } : {}) }
 }
 
+const NON_RETRYABLE_ERROR_RE = /does not support reasoning effort|unsupported.*effort|model.*not found|invalid.*api.?key|unauthorized|forbidden|authentication|insufficient.?quota|billing|working-directory:\s*directory does not exist|worktree directory unavailable|enoent/i
+const NON_RETRYABLE_CODES = new Set([
+  'UNSUPPORTED_REASONING_EFFORT',
+  'INVALID_MODEL',
+  'MODEL_NOT_FOUND',
+  'UNSUPPORTED_PARAMETER',
+  'CONTEXT_LENGTH_EXCEEDED',
+  'INVALID_REQUEST',
+  'BAD_REQUEST',
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+  'AUTHENTICATION_ERROR',
+  'INVALID_API_KEY',
+  'INSUFFICIENT_QUOTA',
+  'BILLING_ERROR',
+  'ENOENT',
+])
+const RETRYABLE_ERROR_RE = /rate.?limit|\b429\b|timeout|timed out|overloaded|temporarily unavailable|service unavailable|\b502\b|\b503\b|\b504\b|econnreset|fetch failed/i
+const RETRYABLE_CODES = new Set([
+  'RATE_LIMITED',
+  'TOO_MANY_REQUESTS',
+  'OVERLOADED',
+  'SERVER_OVERLOADED',
+  'SERVICE_UNAVAILABLE',
+  'TIMEOUT',
+  'NETWORK_ERROR',
+])
+
+function classifyModelOrRuntimeError(code?: string, message?: string): { retryable: boolean } {
+  const c = (code ?? '').trim().toUpperCase()
+  const m = (message ?? '').trim()
+  if ((c && NON_RETRYABLE_CODES.has(c)) || (m && NON_RETRYABLE_ERROR_RE.test(m))) return { retryable: false }
+  if ((c && RETRYABLE_CODES.has(c)) || (m && RETRYABLE_ERROR_RE.test(m))) return { retryable: true }
+  return { retryable: false }
+}
+
 /** Trim surrounding punctuation from an LLM repo-matching reason so `：${reason}，` never doubles punctuation. */
 export function cleanRouterReason(reason: string): string {
   return String(reason ?? '').trim()
@@ -390,6 +427,7 @@ export class SuperAgentRuntime {
   /** Per-Ticket in-flight merge/release lock (serializes API calls, prevents duplicate merges/releases). */
   private mergeInProgress = new Set<string>()
   private routerPumpInflight?: Promise<number>
+  private lastRouterTurnError?: { code?: string; message: string; at: number; retryable: boolean; sessionId?: string }
   private workerToolsBound = new WeakSet<Agent>()
 
   constructor(ctx: Context, initialConfig: Partial<SuperAgentSettings>) {
@@ -703,41 +741,51 @@ export class SuperAgentRuntime {
       const sid = String(agent.id)
       if (sid === this.store.data.runtime.routerSessionId) {
         if (status === 'idle') {
-          if (!this.store.data.runtime.paused && this.store.data.runtime.routerState !== 'paused') {
-            this.store.data.runtime.routerState = 'idle'
-          }
+          const recentErr = this.lastRouterTurnError
+          this.lastRouterTurnError = undefined
           const now = Date.now()
-          // Never silently discard a Request because the Router turn ended without a tool call.
-          // Only requests explicitly resolved by Router tools (create/attach/ignore/stop) have
-          // already left the in-flight set; re-queue everything else with backoff so recovery works.
-          for (const req of this.routerPump.inflight()) {
-            if (req.disposition === 'ticket' || req.disposition === 'attached') continue
-            const attempts = Math.max(1, req.routingAttempts ?? 1)
-            const delayMs = Math.min(60_000, 2_000 * 2 ** (attempts - 1))
-            req.routingStatus = 'queued'
-            req.state = 'queued'
-            req.routingBatchId = undefined
-            req.routerNote = 'Router 结束回合但未调用路由工具，已重新排队等待重试'
-            req.updatedAt = now
-            this.routerPump.defer(req.id, now + delayMs)
+          if (recentErr) {
+            if (!this.store.data.runtime.paused && this.store.data.runtime.routerState !== 'paused') {
+              this.store.data.runtime.routerState = 'error'
+            }
+          } else {
+            if (!this.store.data.runtime.paused && this.store.data.runtime.routerState !== 'paused') {
+              this.store.data.runtime.routerState = 'idle'
+            }
+            // Never silently discard a Request because the Router turn ended without a tool call.
+            // Only requests explicitly resolved by Router tools (create/attach/ignore/stop) have
+            // already left the in-flight set; re-queue everything else with backoff so recovery works.
+            for (const req of this.routerPump.inflight()) {
+              if (req.disposition === 'ticket' || req.disposition === 'attached') continue
+              const attempts = Math.max(1, req.routingAttempts ?? 1)
+              const delayMs = Math.min(60_000, 2_000 * 2 ** (attempts - 1))
+              req.routingStatus = 'queued'
+              req.state = 'queued'
+              req.routingBatchId = undefined
+              req.routerNote = 'Router 结束回合但未调用路由工具，已重新排队等待重试'
+              req.updatedAt = now
+              this.routerPump.defer(req.id, now + delayMs)
+            }
+            // Legacy cards persisted without routingStatus must stay recoverable instead of being settled.
+            const stranded = this.store.data.requests.filter(
+              r => !r.routingStatus && r.state === 'routing' && r.dispatchIds.length === 0 && !r.attachedSessionId,
+            )
+            for (const req of stranded) {
+              req.routingStatus = 'queued'
+              req.state = 'queued'
+              req.routingAttempts = (req.routingAttempts ?? 0) + 1
+              req.routerNote = '旧格式路由请求未完成，已重新排队等待重试'
+              req.updatedAt = now
+              this.routerPump.defer(req.id, now + 2_000)
+            }
           }
-          // Legacy cards persisted without routingStatus must stay recoverable instead of being settled.
-          const stranded = this.store.data.requests.filter(
-            r => !r.routingStatus && r.state === 'routing' && r.dispatchIds.length === 0 && !r.attachedSessionId,
-          )
-          for (const req of stranded) {
-            req.routingStatus = 'queued'
-            req.state = 'queued'
-            req.routingAttempts = (req.routingAttempts ?? 0) + 1
-            req.routerNote = '旧格式路由请求未完成，已重新排队等待重试'
-            req.updatedAt = now
-            this.routerPump.defer(req.id, now + 2_000)
+          if (!recentErr || recentErr.retryable) {
+            queueMicrotask(() => {
+              void this.flushRouterSideQueue()
+                .catch(() => {})
+                .finally(() => { void this.pumpRouterQueue().catch(() => {}) })
+            })
           }
-          queueMicrotask(() => {
-            void this.flushRouterSideQueue()
-              .catch(() => {})
-              .finally(() => { void this.pumpRouterQueue().catch(() => {}) })
-          })
           this.lastRouterReply = ''
           this.maybeRotateRouter(now)
           this.store.save()
@@ -754,7 +802,11 @@ export class SuperAgentRuntime {
           managed.state = 'running'
           managed.awaitingReview = false
           managed.holdsSlot = true
+          managed.error = undefined
+          managed.errorCode = undefined
+          managed.errorAt = undefined
           managed.startedAt ??= now
+          this.clearTicketError(managed.ticketId ?? managed.ticketKey, 'worker')
         }
       } else if (status === 'idle') {
         if (managed.state === 'running' || managed.state === 'starting') {
@@ -815,7 +867,83 @@ export class SuperAgentRuntime {
           }
           const text = msg?.content?.filter(b => b.type === 'text').map(b => b.text ?? '').join('\n').trim()
           if (text) this.lastRouterReply = text
+          this.lastRouterTurnError = undefined
+          if (this.store.data.runtime.routerState === 'error' || this.store.data.runtime.routerError) {
+            if (!this.store.data.runtime.paused && this.store.data.runtime.routerState !== 'paused') {
+              this.store.data.runtime.routerState = 'idle'
+            }
+            this.store.data.runtime.routerError = undefined
+            this.store.data.runtime.routerErrorCode = undefined
+            this.store.data.runtime.routerErrorAt = undefined
+          }
           this.store.save()
+        } else if (ev.type === 'turn/end') {
+          const turnErr = extractTurnEndError(ev.data)
+          if (turnErr.isError) {
+            const now = Date.now()
+            const rawErr = turnErr.code && turnErr.message
+              ? `[${turnErr.code}] ${turnErr.message}`
+              : turnErr.message || turnErr.code || 'Router 回合异常结束'
+            const redacted = redactText(rawErr, 400)
+            const { retryable } = classifyModelOrRuntimeError(turnErr.code, turnErr.message)
+            const rt = this.store.data.runtime
+            rt.routerState = 'error'
+            rt.routerError = redacted
+            rt.routerErrorCode = turnErr.code
+            rt.routerErrorAt = now
+            this.lastRouterTurnError = { code: turnErr.code, message: redacted, at: now, retryable, sessionId: sid }
+            this.telemetry.emit({
+              event: 'router.error',
+              sessionId: sid,
+              data: {
+                ...(turnErr.code ? { code: turnErr.code } : {}),
+                error: redacted,
+                retryable,
+              },
+            })
+            for (const req of this.routerPump.inflight()) {
+              if (req.disposition === 'ticket' || req.disposition === 'attached') continue
+              const attempts = Math.max(1, req.routingAttempts ?? 1)
+              req.routingBatchId = undefined
+              req.error = redacted
+              req.errorCode = turnErr.code
+              req.errorAt = now
+              req.routerSessionId = sid
+              req.updatedAt = now
+              if (!retryable || attempts >= 3) {
+                req.routingStatus = 'failed'
+                req.state = 'failed'
+                req.disposition = 'failed'
+                req.routerNote = `Router 异常（已停止自动重试）：${redacted}`
+                if (req.ticketId) {
+                  this.recordTicketError(req.ticketId, {
+                    source: 'router',
+                    ...(turnErr.code ? { code: turnErr.code } : {}),
+                    message: redacted,
+                    at: now,
+                    sessionId: sid,
+                    retryable: false,
+                  })
+                }
+                this.store.pushInbox({
+                  id: newId('inbox'),
+                  kind: 'worker_failed',
+                  title: `✕ Router 异常${turnErr.code ? ` [${turnErr.code}]` : ''}`,
+                  body: redacted,
+                  requestId: req.id,
+                  sessionId: sid,
+                  createdAt: now,
+                })
+              } else {
+                const delayMs = Math.min(60_000, 2_000 * 2 ** (attempts - 1))
+                req.routingStatus = 'queued'
+                req.state = 'queued'
+                req.routerNote = `Router 瞬时异常，将自动重试（第 ${attempts}/3 次）：${redacted}`
+                this.routerPump.defer(req.id, now + delayMs)
+              }
+            }
+            this.store.save()
+          }
         }
         return
       }
@@ -881,6 +1009,10 @@ export class SuperAgentRuntime {
             // Non-fatal; lastSummary remains available.
           }
         }
+        managed.error = undefined
+        managed.errorCode = undefined
+        managed.errorAt = undefined
+        this.clearTicketError(managed.ticketId ?? managed.ticketKey, 'worker')
         managed.updatedAt = now
         this.readTimelineProjection(session, managed)
         this.store.save()
@@ -898,12 +1030,23 @@ export class SuperAgentRuntime {
           const rawErr = turnErr.code && turnErr.message
             ? `[${turnErr.code}] ${turnErr.message}`
             : turnErr.message || turnErr.code || 'Worker 回合异常结束'
+          const { retryable } = classifyModelOrRuntimeError(turnErr.code, turnErr.message)
           managed.state = 'failed'
           managed.awaitingReview = false
           managed.error = redactText(rawErr, 400)
+          managed.errorCode = turnErr.code
+          managed.errorAt = now
           managed.holdsSlot = false
           managed.endedAt = now
           managed.acceptance = this.evaluateSessionSync(managed)
+          this.recordTicketError(managed.ticketId ?? managed.ticketKey, {
+            source: 'worker',
+            ...(turnErr.code ? { code: turnErr.code } : {}),
+            message: managed.error,
+            at: now,
+            sessionId: sid,
+            retryable,
+          })
           slotFreed = true
           this.telemetry.emit({
             event: 'session.ended',
@@ -915,6 +1058,7 @@ export class SuperAgentRuntime {
               state: 'failed',
               turns: managed.turns,
               error: managed.error,
+              retryable,
               ...(turnErr.code ? { code: turnErr.code } : {}),
             },
           })
@@ -1154,6 +1298,8 @@ export class SuperAgentRuntime {
     }
     if (this.store.data.runtime.routerError) {
       this.store.data.runtime.routerError = undefined
+      this.store.data.runtime.routerErrorCode = undefined
+      this.store.data.runtime.routerErrorAt = undefined
       this.store.save()
     }
     return agent
@@ -2367,7 +2513,15 @@ export class SuperAgentRuntime {
       if (!wtCheck.ok) {
         const failNow = Date.now()
         session.error = wtCheck.error.slice(0, 300)
+        session.errorAt = failNow
         session.updatedAt = failNow
+        this.recordTicketError(session.ticketId ?? session.ticketKey, {
+          source: 'worker',
+          message: session.error,
+          at: failNow,
+          sessionId: session.id,
+          retryable: false,
+        })
         this.store.upsertSession(session)
         if (req && req.state === 'routing') {
           req.state = 'failed'
@@ -2410,6 +2564,8 @@ export class SuperAgentRuntime {
         session.awaitingReview = false
         session.holdsSlot = true
         session.error = undefined
+        session.errorCode = undefined
+        session.errorAt = undefined
         session.endedAt = undefined
         session.confirmedAt = undefined
         session.pendingPrompt = undefined
@@ -2423,6 +2579,7 @@ export class SuperAgentRuntime {
           session.holdsSlot = false
           session.awaitingReview = false
           session.error = wtCheck.error.slice(0, 300)
+          session.errorAt = failNow
           session.pendingPrompt = undefined
           session.pendingImages = undefined
           session.pendingQuestionCount = 0
@@ -2430,6 +2587,13 @@ export class SuperAgentRuntime {
           session.endedAt ??= failNow
           session.updatedAt = failNow
           session.acceptance = this.evaluateSessionSync(session)
+          this.recordTicketError(session.ticketId ?? session.ticketKey, {
+            source: 'worker',
+            message: session.error,
+            at: failNow,
+            sessionId: session.id,
+            retryable: false,
+          })
           this.store.upsertSession(session)
           this.releaseRemoteSlotForSession(session)
           if (req && req.attachedSessionId === session.id) req.attachedSessionId = undefined
@@ -2461,6 +2625,7 @@ export class SuperAgentRuntime {
             session.holdsSlot = false
             session.awaitingReview = false
             session.error = `Failed to resume session: ${resolveError ?? 'agent unavailable'}`.slice(0, 300)
+            session.errorAt = failNow
             session.pendingPrompt = undefined
             session.pendingImages = undefined
             session.pendingQuestionCount = 0
@@ -2468,6 +2633,13 @@ export class SuperAgentRuntime {
             session.endedAt ??= failNow
             session.updatedAt = failNow
             session.acceptance = this.evaluateSessionSync(session)
+            this.recordTicketError(session.ticketId ?? session.ticketKey, {
+              source: 'worker',
+              message: session.error,
+              at: failNow,
+              sessionId: session.id,
+              retryable: false,
+            })
             this.store.upsertSession(session)
             this.releaseRemoteSlotForSession(session)
             if (req && req.attachedSessionId === session.id) req.attachedSessionId = undefined
@@ -3139,8 +3311,16 @@ export class SuperAgentRuntime {
           s.state = 'failed'
           s.holdsSlot = false
           s.error = wtCheck.error.slice(0, 300)
+          s.errorAt = failNow
           s.endedAt = failNow
           s.updatedAt = failNow
+          this.recordTicketError(s.ticketId ?? s.ticketKey, {
+            source: 'worker',
+            message: s.error,
+            at: failNow,
+            sessionId: s.id,
+            retryable: false,
+          })
           this.store.upsertSession(s)
           this.releaseRemoteSlotForSession(s)
           continue
@@ -5967,7 +6147,12 @@ export class SuperAgentRuntime {
           isQuestionOpen(q.state) && Boolean(q.sessionId) && sessionIds.has(q.sessionId as string)).length
         const running = session?.state === 'running' || session?.state === 'starting'
         const queued = this.store.data.remoteQueue.queue.includes(t.id) || session?.state === 'queued'
-        return { ...t, stage: deriveTicketStage(t, { openQuestions, running, queued }) }
+        const failed = session?.state === 'failed' || Boolean(t.lastError)
+        return {
+          ...t,
+          stage: deriveTicketStage(t, { openQuestions, running, queued, failed }),
+          ...(session?.id ? { activeSessionId: session.id, activeSessionState: session.state } : {}),
+        }
       }),
       outbox: [...this.store.data.outbox].reverse(),
       remoteQueue: {
@@ -6220,6 +6405,80 @@ export class SuperAgentRuntime {
     return run
   }
 
+  private recordTicketError(ticketRef: string | undefined, err: TicketErrorInfo): void {
+    if (!ticketRef) return
+    const ticket = this.store.getTicket(ticketRef) ?? this.store.findTicketByRef({ ticketKey: ticketRef })
+    if (!ticket || ticket.status === 'ended') return
+    ticket.lastError = err
+    ticket.updatedAt = err.at
+    this.store.upsertTicket(ticket)
+  }
+
+  private clearTicketError(ticketRef: string | undefined, onlySource?: 'router' | 'worker'): void {
+    if (!ticketRef) return
+    const ticket = this.store.getTicket(ticketRef) ?? this.store.findTicketByRef({ ticketKey: ticketRef })
+    if (!ticket?.lastError) return
+    if (onlySource && ticket.lastError.source !== onlySource) return
+    delete ticket.lastError
+    ticket.updatedAt = Date.now()
+    this.store.upsertTicket(ticket)
+  }
+
+  /** Reset failed Router Request card(s) and clear Router error state so routing retries. */
+  async retryFailedRequests(requestId?: string): Promise<{ ok: boolean; retried: number; error?: string }> {
+    const targets = requestId
+      ? this.store.data.requests.filter(r => r.id === requestId && (r.state === 'failed' || r.routingStatus === 'failed'))
+      : this.store.data.requests.filter(r => r.state === 'failed' || r.routingStatus === 'failed')
+    const now = Date.now()
+    for (const req of targets) {
+      req.routingStatus = 'queued'
+      req.state = 'queued'
+      req.disposition = 'pending'
+      req.routingBatchId = undefined
+      req.routingAttempts = 0
+      req.error = undefined
+      req.errorCode = undefined
+      req.errorAt = undefined
+      req.routerNote = '已手动重新排队等待 Router 重试'
+      req.updatedAt = now
+      if (req.ticketId) this.clearTicketError(req.ticketId, 'router')
+    }
+    this.lastRouterTurnError = undefined
+    this.store.data.runtime.routerError = undefined
+    this.store.data.runtime.routerErrorCode = undefined
+    this.store.data.runtime.routerErrorAt = undefined
+    if (!this.store.data.runtime.paused && this.store.data.runtime.routerState !== 'paused') {
+      this.store.data.runtime.routerState = 'idle'
+    }
+    this.store.recomputeRollups()
+    this.store.save()
+    void this.pumpRouterQueue().catch(() => {})
+    return { ok: true, retried: targets.length }
+  }
+
+  /** Start a fresh Worker session + worktree for an open Ticket after a fatal session error. */
+  async retryTicketFresh(ticketId: string, note?: string): Promise<{ ok: boolean; sessionId?: string; error?: string }> {
+    const ticket = this.store.getTicket(ticketId) ?? this.store.findTicketByRef({ ticketKey: ticketId })
+    if (!ticket) return { ok: false, error: `Ticket ${ticketId} not found` }
+    if (ticket.status === 'ended') return { ok: false, error: `Ticket ${ticket.id} is already ended` }
+    const now = Date.now()
+    for (const s of this.store.data.sessions) {
+      if ((s.ticketId === ticket.id || s.ticketKey === ticket.id) && s.state === 'failed') {
+        s.state = 'aborted'
+        s.holdsSlot = false
+        s.awaitingReview = false
+        s.updatedAt = now
+        this.store.upsertSession(s)
+      }
+    }
+    delete ticket.lastError
+    delete ticket.queueReason
+    ticket.updatedAt = now
+    this.store.upsertTicket(ticket)
+    this.store.save()
+    return await this.startTicketWorker(ticket, note)
+  }
+
   /** Sends one batch of queued Request cards to the Router in a single prompt. */
   private async sendRouterBatch(batch: UserRequestCard[]): Promise<boolean> {
     const live = batch.filter(card => this.store.data.requests.some(r => r.id === card.id))
@@ -6229,7 +6488,29 @@ export class SuperAgentRuntime {
       router = await this.ensureRouterAgent()
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      if (!/sessionController/.test(msg)) throw err
+      if (!/sessionController/.test(msg)) {
+        const now = Date.now()
+        const redacted = redactText(msg, 400)
+        const rid = this.store.data.runtime.routerSessionId
+        this.store.data.runtime.routerState = 'error'
+        this.store.data.runtime.routerError = redacted
+        this.store.data.runtime.routerErrorAt = now
+        for (const card of live) {
+          card.errorAt = now
+          card.routerSessionId = rid
+          if (card.ticketId) {
+            this.recordTicketError(card.ticketId, {
+              source: 'router',
+              message: redacted,
+              at: now,
+              ...(rid ? { sessionId: rid } : {}),
+              retryable: classifyModelOrRuntimeError(undefined, msg).retryable,
+            })
+          }
+        }
+        this.store.save()
+        throw err
+      }
       // Host controller not attached (booting / headless tests): keep the batch queued for the next tick.
       for (const card of live) {
         card.routingStatus = 'queued'
@@ -6301,7 +6582,32 @@ export class SuperAgentRuntime {
       ...sections,
     ].join('\n\n')
     const batchImages = live.flatMap(card => card.attachments ?? [])
-    await this.sendToAgent(router, prompt, 'queue', batchImages)
+    try {
+      await this.sendToAgent(router, prompt, 'queue', batchImages)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const now = Date.now()
+      const redacted = redactText(msg, 400)
+      const rid = this.store.data.runtime.routerSessionId
+      this.store.data.runtime.routerState = 'error'
+      this.store.data.runtime.routerError = redacted
+      this.store.data.runtime.routerErrorAt = now
+      for (const card of live) {
+        card.errorAt = now
+        card.routerSessionId = rid
+        if (card.ticketId) {
+          this.recordTicketError(card.ticketId, {
+            source: 'router',
+            message: redacted,
+            at: now,
+            ...(rid ? { sessionId: rid } : {}),
+            retryable: classifyModelOrRuntimeError(undefined, msg).retryable,
+          })
+        }
+      }
+      this.store.save()
+      throw err
+    }
     const now = Date.now()
     for (const card of live) {
       card.routerNote = '已投递异步 Router 批次'
@@ -7086,6 +7392,7 @@ export class SuperAgentRuntime {
         this.store.upsertSession(session)
       }
       ticket.assignments = [...ticket.assignments, { id: newId('asg'), sessionId, startedAt: Date.now() }]
+      delete ticket.lastError
       ticket.updatedAt = Date.now()
       this.store.upsertTicket(ticket)
     }
@@ -7112,10 +7419,21 @@ export class SuperAgentRuntime {
       s.pendingPrompt = undefined
       s.pendingImages = undefined
       s.pendingQuestionCount = 0
+      const failNow = Date.now()
       s.error = reason.slice(0, 300)
-      s.endedAt = Date.now()
-      s.updatedAt = Date.now()
+      s.errorAt = failNow
+      s.endedAt = failNow
+      s.updatedAt = failNow
       this.store.upsertSession(s)
+      if (state === 'failed') {
+        this.recordTicketError(ticketId, {
+          source: 'worker',
+          message: s.error,
+          at: failNow,
+          sessionId: s.id,
+          retryable: false,
+        })
+      }
       this.abortOpenQuestionsFor({ sessionId: s.id })
       if (s.worktree?.state === 'active' || s.worktree?.state === 'dirty_retained') {
         void this.cleanupSessionWorktree(s.id, false).catch(() => {})
@@ -7506,6 +7824,8 @@ export class SuperAgentRuntime {
       ticket.status = 'ended'
       ticket.ended = { at: now, by: 'system', outcome: ticket.ownPrs.every(p => p.state === 'merged') ? 'merged' : 'closed' }
       if (this.settings.autoCloseRemoteIssueOnComplete) this.ticketSync.queueCloseRemoteIssue(ticket.id)
+    } else if (input.state === 'progress' || input.state === 'ready') {
+      delete ticket.lastError
     }
     if (ticket.status === 'ended') {
       const targetSession = session ?? (input.sessionId ? this.store.getSession(input.sessionId) : this.findTicketWorkerSession(ticket))

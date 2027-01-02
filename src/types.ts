@@ -370,6 +370,15 @@ export interface TicketOrigin {
   trustedHumanInstruction?: boolean
 }
 
+export interface TicketErrorInfo {
+  source: 'router' | 'worker'
+  code?: string
+  message: string
+  at: number
+  sessionId?: string
+  retryable?: boolean
+}
+
 export interface TicketEnd {
   at: number
   by: 'user' | 'system'
@@ -429,6 +438,7 @@ export interface TicketRecord {
   consumedCommentIds?: string[]
   inputs?: TicketInputRecord[]
   lastReport?: TicketAssignmentReport
+  lastError?: TicketErrorInfo
   queueReason?: string
   remoteSource?: boolean
   mode?: 'single' | 'cross-repo' | 'new-project' | 'scratch' | 'local'
@@ -678,6 +688,9 @@ export interface UserRequestCard {
   attachments?: PromptImageRef[]
   requestedSkills?: string[]
   error?: string
+  errorCode?: string
+  errorAt?: number
+  routerSessionId?: string
   contextTicketId?: string
   targetTicketId?: string
   ticketId?: string
@@ -743,6 +756,8 @@ export interface ManagedSession {
   inputTokens: number
   outputTokens: number
   error?: string
+  errorCode?: string
+  errorAt?: number
   pendingQuestionCount: number
   holdsSlot: boolean
   pendingPrompt?: string
@@ -839,6 +854,8 @@ export interface RuntimeMeta {
   routerSessionId?: string
   routerState: RouterState
   routerError?: string
+  routerErrorCode?: string
+  routerErrorAt?: number
   routerTurns?: number
   routerTokens?: number
   routerRotations?: number
@@ -947,7 +964,7 @@ export interface SuperAgentStateData {
   evals: EvalRecord[]
   completions: CompletionNotice[]
   runtime: RuntimeMeta
-  tickets: TicketRecord[]
+  tickets: Array<TicketRecord & { stage?: TicketStage; activeSessionId?: string; activeSessionState?: SessionState }>
   outbox: OutboundMessage[]
   remoteQueue: RemoteQueueState
   schemaVersion?: number
@@ -1029,7 +1046,7 @@ export interface DashboardSnapshot {
   orchestratorCombos?: OrchestratorComboOption[]
   orchestratorAvailable?: boolean
   llmCatalog?: LlmCatalogProvider[]
-  tickets: TicketRecord[]
+  tickets: Array<TicketRecord & { stage?: TicketStage; activeSessionId?: string; activeSessionState?: SessionState }>
   outbox: OutboundMessage[]
   remoteQueue: RemoteQueueState
   pendingRouting: UserRequestCard[]

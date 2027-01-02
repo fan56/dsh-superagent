@@ -420,3 +420,55 @@ test('answerIssueQuestionWithLlm returns dispatch directive only when allowDispa
   assert.equal(askOnlyRes.answer, '现有报告未检查 Redis 连接数，正在派发核查。')
   assert.equal(askOnlyRes.dispatch, undefined)
 })
+
+test('failed or 0-turn error session returns fail acceptance and never picks up unrelated baseline proof', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-proof-t28-'))
+  try {
+    // Baseline proof belonging to another ticket (T-15), even with fresh mtime.
+    const otherDir = path.join(dir, '.proof', 'T-15-artifact-tags')
+    mkdirSync(otherDir, { recursive: true })
+    writeFileSync(path.join(otherDir, 'report.md'), [
+      'Gate: PASS | Profile: FEATURE | Change ref: abc1234',
+      'Result: PASS',
+      'Assertion total N: 2',
+      'Assertion status: A1: PASS | A2: PASS',
+    ].join('\n'), 'utf8')
+
+    // 1. discoverProofForSession ignores T-15 proof for T-28.
+    const t28Sess = makeSession({
+      id: 'sess_t28',
+      ticketKey: 'T-28',
+      state: 'idle',
+      turns: 0,
+      startedAt: Date.now() - 10_000,
+    })
+    assert.equal(discoverProofForSession(t28Sess, dir, []), undefined)
+
+    // 2. Failed session returns fail verdict immediately (never PASS).
+    const failedSess = makeSession({
+      id: 'sess_t28_fail',
+      ticketKey: 'T-28',
+      state: 'failed',
+      turns: 0,
+      error: '[UNSUPPORTED_REASONING_EFFORT] does not support reasoning effort "xhigh"',
+      startedAt: Date.now() - 10_000,
+    })
+    const acc = evaluateSessionAcceptance(failedSess, '', dir)
+    assert.equal(acc.verdict, 'fail')
+    assert.equal(acc.verdictLabel, '执行异常')
+    assert.match(acc.verdictReason, /UNSUPPORTED_REASONING_EFFORT/)
+
+    // 3. Even if state is idle, 0 turns + error still fails closed.
+    const zeroTurnErr = makeSession({
+      id: 'sess_t28_zero',
+      ticketKey: 'T-28',
+      state: 'idle',
+      turns: 0,
+      error: 'model unavailable',
+      startedAt: Date.now() - 10_000,
+    })
+    assert.equal(evaluateSessionAcceptance(zeroTurnErr, 'done', dir).verdict, 'fail')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

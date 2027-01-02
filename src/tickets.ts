@@ -215,12 +215,12 @@ export function latestReportOf(ticket: Pick<TicketRecord, 'lastReport' | 'assign
 
 export function deriveTicketStage(
   ticket: TicketRecord,
-  ctx: { openQuestions?: number; running?: boolean; queued?: boolean } = {},
+  ctx: { openQuestions?: number; running?: boolean; queued?: boolean; failed?: boolean } = {},
 ): TicketStage {
   if (ticket.status === 'ended') return 'idle'
   if ((ctx.openQuestions ?? 0) > 0) return 'ask_user'
   const report = latestReportOf(ticket)
-  if (report && (report.state === 'blocked' || report.state === 'failed')) return 'blocked-failed'
+  if (ctx.failed || Boolean(ticket.lastError) || (report && (report.state === 'blocked' || report.state === 'failed'))) return 'blocked-failed'
   if (ctx.queued || ticket.queueReason) return 'queued'
   if (report && report.state === 'ready') return 'review'
   if (ctx.running) return 'working'
@@ -257,6 +257,10 @@ export function buildStatusCard(ticket: TicketRecord, opts: {
     `- **进展摘要**：${(opts.summary ?? report?.summary ?? ticket.title).replace(/\s+/g, ' ').slice(0, 600)}`,
     `- **关联 PR**：${prs.length ? prs.join('、') : '无'}`,
   ]
+  if (ticket.lastError && ticket.status !== 'ended') {
+    const errTag = ticket.lastError.code ? `${ticket.lastError.source} / ${ticket.lastError.code}` : ticket.lastError.source
+    lines.push(`- **异常详情**：\`${errTag}\` ${ticket.lastError.message.replace(/\s+/g, ' ').slice(0, 400)}`)
+  }
   if (opts.pendingDecision) lines.push(`- **当前待你决定**：${opts.pendingDecision}`)
   lines.push('- **如何回复**：直接在本 Issue 下回复即可（你本人或白名单账号的回复会被自动接收并继续执行）。')
   lines.push(`<!-- dsh-superagent:msg=status-${ticket.id} -->`)
