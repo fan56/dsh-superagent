@@ -279,6 +279,9 @@ export function createMockGitLab(initial = {}) {
     issues: [...(initial.issues ?? [])],
     notes: { ...(initial.notes ?? {}) },
     mrs: { ...(initial.mrs ?? {}) },
+    tags: new Set(initial.tags ?? []),
+    releases: [],
+    packageVersion: initial.packageVersion ?? '0.2.0',
     requests: [],
     postedNotes: [],
     updatedNotes: [],
@@ -299,7 +302,32 @@ export function createMockGitLab(initial = {}) {
         res.end(JSON.stringify(obj))
       }
       if (p === '/api/v4/user' && req.method === 'GET') return json({ username: 'fan56', name: 'Owner' })
-      let m = /^\/api\/v4\/projects\/([^/]+)\/issues$/.exec(p)
+      let m = /^\/api\/v4\/projects\/([^/]+)$/.exec(p)
+      if (m && req.method === 'GET') {
+        const repo = decodeURIComponent(m[1])
+        return json({ id: 1, default_branch: 'main', path_with_namespace: repo })
+      }
+      m = /^\/api\/v4\/projects\/([^/]+)\/repository\/files\/package\.json$/.exec(p)
+      if (m && req.method === 'GET') {
+        return json({
+          encoding: 'base64',
+          content: Buffer.from(JSON.stringify({ name: 'gl-pkg', version: state.packageVersion })).toString('base64'),
+        })
+      }
+      m = /^\/api\/v4\/projects\/([^/]+)\/repository\/tags\/(.+)$/.exec(p)
+      if (m && req.method === 'GET') {
+        const tag = decodeURIComponent(m[2])
+        if (state.tags.has(tag)) return json({ name: tag })
+        return json({ message: '404 Not found' }, 404)
+      }
+      m = /^\/api\/v4\/projects\/([^/]+)\/releases$/.exec(p)
+      if (m && req.method === 'POST') {
+        const repo = decodeURIComponent(m[1])
+        state.releases.push({ repo, tag: body.tag_name, ref: body.ref })
+        state.tags.add(body.tag_name)
+        return json({ tag_name: body.tag_name, _links: { self: `http://mock/release/${body.tag_name}` } }, 201)
+      }
+      m = /^\/api\/v4\/projects\/([^/]+)\/issues$/.exec(p)
       if (m) {
         if (req.method === 'GET') return json(state.issues)
         if (req.method === 'POST') {
@@ -337,7 +365,9 @@ export function createMockGitLab(initial = {}) {
       if (m && req.method === 'GET') {
         const iid = Number(m[2]); const mr = state.mrs[iid]
         if (!mr) return json({ message: '404 Not found' }, 404)
-        return json({ iid, ...mr })
+        const payload = { iid, state: 'opened', sha: `mr_sha_${iid}`, ...mr }
+        if (payload.state === 'merged') payload.merge_commit_sha = payload.merge_commit_sha ?? `gl_merge_sha_${iid}`
+        return json(payload)
       }
       if (/\/merge_requests\/\d+\/pipelines$/.test(p) && req.method === 'GET') return json([])
       return json({ message: `unhandled ${req.method} ${p}` }, 404)
