@@ -165,32 +165,40 @@ test('SubagentTracker lifecycle, stopReason mapping, nested ancestry, sort, cap,
   // Nested subagent under sub_1 resolves back to sess_lead
   tracker.onStart({ id: 'sub_nested', parentSessionId: 'sub_1', provider: 'codex', local: false }, { name: 'reviewer', mode: 'external' }, has, 150)
   assert.equal(tracker.resolveRootSession('sub_nested', has), 'sess_lead')
-  tracker.onEnd({ id: 'sub_1', parentSessionId: 'sess_lead', provider: 'spawn', stopReason: 'stop', lastAssistantMessage: [{ type: 'text', text: 'All done' }] }, has, 200)
+  const ended = tracker.onEnd({ id: 'sub_1', parentSessionId: 'sess_lead', provider: 'spawn', stopReason: 'stop', lastAssistantMessage: [{ type: 'text', text: 'All done' }] }, has, 200)
+  assert.equal(ended?.state, 'done')
+  assert.equal(ended?.summary, 'All done')
+  // Subagents are ephemeral intermediate state: removed immediately once ended.
   const list = tracker.listForSession('sess_lead')
+  assert.equal(list.length, 1)
   assert.equal(list[0].id, 'sub_nested')
-  assert.equal(list[1].state, 'done')
-  assert.equal(list[1].summary, 'All done')
 
-  // Priority sort & MAX_SUBAGENTS_PER_SESSION cap
+  // Priority sort & MAX_SUBAGENTS_PER_SESSION cap (active subagents only)
   for (let i = 0; i < 25; i++) {
     tracker.onStart({ id: `cap_${i}`, parentSessionId: 'sess_lead', provider: 'spawn' }, { name: `a-${i}` }, has, 300 + i)
-    if (i < 10) tracker.onEnd({ id: `cap_${i}`, parentSessionId: 'sess_lead', stopReason: 'stop' }, has, 400 + i)
   }
   assert.equal(tracker.listForSession('sess_lead').length, MAX_SUBAGENTS_PER_SESSION)
+  // Ending a few removes them right away.
+  for (let i = 0; i < 10; i++) {
+    tracker.onEnd({ id: `cap_${i}`, parentSessionId: 'sess_lead', stopReason: 'stop' }, has, 400 + i)
+  }
+  assert.equal(tracker.listForSession('sess_lead').some(x => x.id === 'cap_0'), false)
   assert.equal(sortSubagentSnapshots([{ id: 'd', state: 'done', updatedAt: 9 }, { id: 'e', state: 'error', updatedAt: 1 }].map(x => ({ parentSessionId: 'p', provider: 's', mode: 'one-shot', local: true, startedAt: 0, ...x })))[0].id, 'e')
 
-  // Hydrate does not clobber live running entry and populates missing historical entry
+  // Hydrate includes live entries only, ignores ended entries, and prunes entries no longer live.
+  tracker.onStart({ id: 'h_prune', parentSessionId: 'sess_hyd', provider: 'spawn' }, { name: 'prune-me' }, (id) => id === 'sess_hyd', 40)
   tracker.hydrateFromCatalog('sess_hyd', [
     { id: 'h_live', name: 'live-one', label: 'working', mode: 'continuable', createdAt: 50 },
-    { id: 'h_err', name: 'err-one', label: 'failed', mode: 'one-shot', createdAt: 60 },
+    { id: 'h_ended', name: 'ended-one', label: 'done', mode: 'one-shot', createdAt: 60 },
+    { id: 'h_prune', name: 'prune-me', label: 'stale', mode: 'one-shot', createdAt: 40 },
   ], {
     isLive: (id) => id === 'h_live',
-    timingOf: (id) => id === 'h_err' ? { lastTurnCompleted: false, lastTurnEndedAt: 90 } : undefined,
+    timingOf: (id) => id === 'h_ended' ? { lastTurnCompleted: true, lastTurnEndedAt: 90 } : undefined,
     now: 100,
   })
   const hyd = tracker.listForSession('sess_hyd')
-  assert.equal(hyd.find(x => x.id === 'h_live')?.state, 'running')
-  assert.equal(hyd.find(x => x.id === 'h_err')?.state, 'error')
+  assert.deepEqual(hyd.map(x => x.id), ['h_live'])
+  assert.equal(hyd[0].state, 'running')
 })
 
 test('SuperAgentRuntime tracks subagent lifecycle in snapshot without persisting to store.json', async () => {
@@ -215,7 +223,7 @@ test('SuperAgentRuntime tracks subagent lifecycle in snapshot without persisting
 
     host.emit('subagent/end', { id: 'sub_rt_1', parentSessionId: 'sess_parent', provider: 'spawn', stopReason: 'stop', local: true, lastAssistantMessage: [{ type: 'text', text: 'Done!' }] })
     snap = rt.snapshot()
-    assert.equal(snap.sessions.find(s => s.id === 'sess_parent')?.subagents?.[0].state, 'done')
+    assert.equal(snap.sessions.find(s => s.id === 'sess_parent')?.subagents, undefined)
 
     // Ensure transient subagents are never written to disk state.json
     rt.store.save()
@@ -258,7 +266,7 @@ test('client orbit Scheme A markers, Ticket-first grouping, and 3-tier subagent 
     const ui = mountClient(rt)
     await ui.settle()
     const rows = findAll(ui.tree, n => n.props?.['data-testid'] === 'orbit-subagent-row')
-    // Active subagents on lead auto-expand; all-done subagent on worker stays collapsed initially.
+    // Only active subagents appear; finished subagent disappears immediately.
     assert.deepEqual(rows.map(r => r.props['data-subagent-id']).sort(), ['sub_ext_1', 'sub_local_1'])
 
     const localRow = rows.find(r => r.props['data-subagent-id'] === 'sub_local_1')
@@ -269,11 +277,9 @@ test('client orbit Scheme A markers, Ticket-first grouping, and 3-tier subagent 
 
     const toggles = findAll(ui.tree, n => n.props?.['data-testid'] === 'session-subagent-toggle')
     const workerToggle = toggles.find(t => t.props['data-task-id'] === 'sess:sess_worker_77')
-    assert.ok(workerToggle)
-    workerToggle.props.onClick({ stopPropagation: () => {} })
-    ui.renderTree()
-    const rowsAfter = findAll(ui.tree, n => n.props?.['data-testid'] === 'orbit-subagent-row')
-    assert.ok(rowsAfter.some(r => r.props['data-subagent-id'] === 'sub_done_1'))
+    assert.equal(workerToggle, undefined)
+    const leadToggle = toggles.find(t => t.props['data-task-id'] === 'sess:sess_lead_77')
+    assert.ok(leadToggle)
     rt.stop()
   } finally {
     rmSync(dir, { recursive: true, force: true })
