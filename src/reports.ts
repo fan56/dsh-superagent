@@ -203,6 +203,7 @@ export function discoverProofForSession(
 
   const ticketLower = (session.ticketKey || '').toLowerCase()
   const ticketCompact = ticketLower.replace('-', '')
+  const trackLower = (session.trackId || '').toLowerCase()
   const sinceTs = (session.startedAt ?? session.createdAt ?? 0) - 5_000
   const candidates: Array<{ dir: string; reportPath: string; mtimeMs: number; score: number }> = []
 
@@ -223,9 +224,19 @@ export function discoverProofForSession(
         const matchesTicket = Boolean(
           ticketLower && (nameLower.includes(ticketLower) || (ticketCompact && nameLower.includes(ticketCompact))),
         )
+        if (!matchesTicket) {
+          const otherKeyMatch = nameLower.match(/(?:^|[^a-z0-9])((?:t|trk)-?\d+)(?:$|[^a-z0-9])/)
+          if (otherKeyMatch) {
+            const foundKey = otherKeyMatch[1]
+            const trackCompact = trackLower.replace('-', '')
+            const matchesTrack = Boolean(trackLower && (foundKey === trackLower || (trackCompact && foundKey === trackCompact)))
+            if (!matchesTrack) continue
+          }
+        }
         const matchesTime = sinceTs > 0 && st.mtimeMs >= sinceTs
-        if (requireTicketMatch ? !matchesTicket : (!matchesTicket && !matchesTime)) continue
-        const score = (matchesTicket ? (requireTicketMatch ? 9 : 10) : 0) + (matchesTime ? 2 : 0)
+        const mustMatchTicket = requireTicketMatch || session.turns === 0
+        if (mustMatchTicket ? !matchesTicket : (!matchesTicket && !matchesTime)) continue
+        const score = (matchesTicket ? (mustMatchTicket ? 9 : 10) : 0) + (matchesTime ? 2 : 0)
         candidates.push({ dir: path.resolve(subDir), reportPath: path.resolve(reportPath), mtimeMs: st.mtimeMs, score })
       } catch {
         continue
@@ -281,6 +292,16 @@ export function evaluateSessionAcceptance(
     session.worktree
     && ((session.worktree.unmergedCommits ?? 0) > 0 || (session.worktree.dirtyCount ?? 0) > 0),
   )
+  if (session.state === 'failed' || (session.turns === 0 && Boolean(session.error))) {
+    return {
+      verdict: 'fail',
+      verdictLabel: '执行异常',
+      verdictReason: session.error || '会话异常终止（无有效产出）',
+      ...(session.reportFile ? { reportFile: session.reportFile } : {}),
+      hasCodeChanges,
+      evaluatedAt: now,
+    }
+  }
   const proof = discoverProofForSession(session, workspaceCwd)
   if (proof) {
     const verdictToken = (proof.result || proof.gate || '').trim().toUpperCase()

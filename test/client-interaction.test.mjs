@@ -2031,3 +2031,77 @@ test('Ticket panel: opening a Ticket shows its detail and composer submits with 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('T-28 UI: Router error banner, Ticket/Session error boxes, and clickable session jump links', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-t28-'))
+  let ui
+  try {
+    const openedSessions = []
+    const host = createFakeRuntimeHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, defaultWorktreeIsolation: false })
+    runtime.store.data.runtime.routerSessionId = 'router_sess_01'
+    runtime.store.data.runtime.routerState = 'error'
+    runtime.store.data.runtime.routerErrorCode = 'MODEL_UNAVAILABLE'
+    runtime.store.data.runtime.routerError = 'provider returned 503 service unavailable'
+    runtime.store.data.runtime.routerErrorAt = Date.now()
+    runtime.store.addRequest({
+      id: 'req_fail_ui', text: 'failed routing request', mode: 'fast', state: 'failed',
+      routingStatus: 'failed', error: 'provider returned 503', errorCode: 'MODEL_UNAVAILABLE',
+      errorAt: Date.now(), routerSessionId: 'router_sess_01', createdAt: 1, updatedAt: 1, dispatchIds: [],
+    })
+    runtime.store.upsertSession({
+      id: 'sess_err_28', ticketKey: 'T-28', ticketId: 'T-28', workspaceId: 'ws_1',
+      title: 'Worker error task', state: 'failed', orchestratorEnabled: false,
+      turns: 0, inputTokens: 0, outputTokens: 0, pendingQuestionCount: 0, holdsSlot: false,
+      error: 'does not support reasoning effort "xhigh"', errorCode: 'UNSUPPORTED_REASONING_EFFORT', errorAt: Date.now(),
+      createdAt: 1, updatedAt: 2,
+    })
+    runtime.store.upsertTicket({
+      id: 'T-28', title: 'Error visibility ticket', requirement: 'Keep open on error', repos: ['fan56/dsh-superagent'],
+      writeAccess: true, origin: { requestId: 'req_fail_ui', provider: 'chat' },
+      threads: [], ownPrs: [], relatedRefs: [], assignments: [{ id: 'a1', sessionId: 'sess_err_28', startedAt: 1 }],
+      inputs: [], status: 'open',
+      lastError: { source: 'worker', code: 'UNSUPPORTED_REASONING_EFFORT', message: 'does not support reasoning effort "xhigh"', at: Date.now(), sessionId: 'sess_err_28', retryable: false },
+      createdAt: 1, updatedAt: 2,
+    })
+    ui = mountClient(runtime, {
+      services: {
+        uiWorkspace: { openSession: (sid) => { openedSessions.push(sid) } },
+      },
+    })
+    await ui.settle()
+
+    // Overview shows Router error banner and System Problem row.
+    const banner = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'router-error-banner')[0]
+    assert.ok(banner, 'router error banner rendered on overview')
+    assert.ok(textOf(banner).includes('MODEL_UNAVAILABLE'))
+    assert.ok(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'system-router-error').length === 1, 'system router error row rendered')
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'router-error-open-session')[0])
+    assert.equal(openedSessions.at(-1), 'router_sess_01')
+
+    // Ticket detail shows error box and clickable session jump chip.
+    await click(findAll(ui.tree, n => n.props && n.props['data-tab'] === 'trigger' && typeof n.props.onClick === 'function')[0])
+    await ui.settle()
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-open-T-28')[0])
+    await ui.settle()
+    const tErrBox = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-error-box')[0]
+    assert.ok(tErrBox, 'ticket error box rendered')
+    assert.ok(textOf(tErrBox).includes('UNSUPPORTED_REASONING_EFFORT'))
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-error-open-session')[0])
+    assert.equal(openedSessions.at(-1), 'sess_err_28')
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'ticket-session-jump')[0])
+    assert.equal(openedSessions.at(-1), 'sess_err_28')
+
+    // Execution session detail shows session-error-box.
+    await click(findAll(ui.tree, n => n.props && n.props['data-tab'] === 'execution' && typeof n.props.onClick === 'function')[0])
+    await ui.settle()
+    await click(findAll(ui.tree, n => n.props && n.props['data-session-card'] === 'sess_err_28')[0])
+    await ui.settle()
+    const sErrBox = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'session-error-box')[0]
+    assert.ok(sErrBox, 'session error box rendered')
+    assert.ok(textOf(sErrBox).includes('UNSUPPORTED_REASONING_EFFORT'))
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
