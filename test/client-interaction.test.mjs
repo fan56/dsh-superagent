@@ -2356,3 +2356,169 @@ test('Option A UI: ticket-enable-execution unlocks read-only Ticket; Settings ex
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('report media preview: renders inline image gallery, clickable HTML iframe preview, nested markdown with relative image & back button, backtick paths, and blocks javascript: links', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-ui-media-'))
+  const wsDir = path.join(dir, 'project')
+  const designDir = path.join(wsDir, 'design')
+  const proofDir = path.join(wsDir, '.proof', 't-33-prototype')
+  mkdirSync(designDir, { recursive: true })
+  mkdirSync(proofDir, { recursive: true })
+
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  const imgs = ['01-icon-candidates.png', '02-model-popover-above.png', '03-favor-page-light.png', '05-favor-modal-mode.png']
+  for (const name of imgs) writeFileSync(path.join(proofDir, name), pngBytes)
+
+  const htmlPath = path.join(designDir, 't-33-prototype.html')
+  const htmlContent = '<!doctype html><html><body><h1>Interactive Prototype</h1></body></html>'
+  writeFileSync(htmlPath, htmlContent, 'utf8')
+
+  const extraMdPath = path.join(proofDir, 'notes.md')
+  writeFileSync(extraMdPath, '# Notes\n\nDetailed notes.\n', 'utf8')
+
+  const reportMdPath = path.join(proofDir, 'report.md')
+  writeFileSync(reportMdPath, [
+    '# T-33 Report',
+    '',
+    '![nested shot](./01-icon-candidates.png)',
+    '',
+    `See [notes.md](${extraMdPath})`,
+  ].join('\n'), 'utf8')
+
+  const sessionReportMd = [
+    '第一阶段 HTML 原型已做完。',
+    `- 可打开的交互原型：[t-33-prototype.html](${htmlPath})`,
+    `- 验收报告：[report.md](${reportMdPath})`,
+    `- 路径引用：\`${htmlPath}\``,
+    '- 安全测试：[xss](javascript:alert(1))',
+    '',
+    `![6 个图标候选](${path.join(proofDir, imgs[0])})`,
+    `![模型弹层](${path.join(proofDir, imgs[1])})`,
+    `![独立 Favor 页面](${path.join(proofDir, imgs[2])})`,
+    `![独立居中大页面](${path.join(proofDir, imgs[3])})`,
+  ].join('\n')
+
+  let ui
+  try {
+    const host = createFakeRuntimeHost()
+    const runtime = new SuperAgentRuntime(host.ctx, { stateDir: path.join(dir, 'state'), defaultWorktreeIsolation: false })
+    const openedExternal = []
+    runtime.openExternalHandler = async (p) => { openedExternal.push(p) }
+    seedStore(runtime, wsDir, {
+      sessions: [
+        session({
+          id: 'sess_t33',
+          ticketKey: 'T-33',
+          title: 'T-33 HTML Prototype',
+          state: 'idle',
+          awaitingReview: true,
+          lastSummary: sessionReportMd,
+        }),
+      ],
+    })
+    ui = mountClient(runtime)
+    await ui.settle()
+
+    // Open session detail from Execution tab
+    await click(findAll(ui.tree, n => n.props && n.props['data-tab'] === 'execution' && typeof n.props.onClick === 'function')[0])
+    await ui.settle()
+    const sessCard = findAll(ui.tree, n => n.props && n.props['data-session-card'] === 'sess_t33')[0]
+    assert.ok(sessCard, 'session entry found')
+    await click(sessCard)
+    await ui.settle()
+    await ui.settle()
+
+    // 1. All 4 consecutive local PNGs render inside .sa-md-gallery as real <img> tags with data URLs
+    const galleries = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'md-image-gallery')
+    assert.equal(galleries.length, 1, '4 consecutive images grouped into 1 gallery')
+    const imgCards = findAll(galleries[0], n => n.props && n.props['data-testid'] === 'md-image-card')
+    assert.equal(imgCards.length, 4, 'all 4 local PNG images loaded and rendered')
+    const imgEls = findAll(galleries[0], n => n.type === 'img')
+    assert.equal(imgEls.length, 4)
+    for (const img of imgEls) {
+      assert.ok(String(img.props.src).startsWith('data:image/png;base64,'))
+    }
+
+    // 2. javascript:alert(1) renders as plain text, not <a> or <button>
+    const badInteractive = findAll(ui.tree, n => (n.type === 'a' || n.type === 'button') && String(n.props?.href || n.props?.['data-file-href'] || '').includes('javascript:'))
+    assert.equal(badInteractive.length, 0)
+    assert.ok(textOf(ui.tree).includes('[xss](javascript:alert(1))'))
+
+    // 3. Click inline image -> opens Lightbox modal with zoom toggle
+    const firstImgBtn = findAll(imgCards[0], n => n.props && n.props['data-testid'] === 'md-image-open')[0]
+    await click(firstImgBtn)
+    await ui.settle()
+    const modal1 = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-modal')[0]
+    assert.ok(modal1, 'lightbox modal opened')
+    const previewImg = findAll(modal1, n => n.props && n.props['data-testid'] === 'artifact-preview-img')[0]
+    assert.ok(previewImg && previewImg.props.src.startsWith('data:image/png;base64,'))
+    assert.equal(previewImg.props.className.includes('is-full'), false)
+    await click(findAll(modal1, n => n.props && n.props['data-testid'] === 'artifact-preview-zoom-toggle')[0])
+    await ui.settle()
+    const zoomedImg = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-img')[0]
+    assert.equal(zoomedImg.props.className.includes('is-full'), true)
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-close')[0])
+    await ui.settle()
+
+    // 4. Click HTML file chip -> iframe srcDoc preview, toggle source, open external
+    const htmlChip = findAll(ui.tree, n => n.props && n.props['data-file-href'] === htmlPath && !n.props.className.includes('is-code'))[0]
+    assert.ok(htmlChip, 'HTML link renders as clickable file chip')
+    await click(htmlChip)
+    await ui.settle()
+    const htmlModal = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-modal')[0]
+    assert.ok(htmlModal)
+    const iframe = findAll(htmlModal, n => n.props && n.props['data-testid'] === 'artifact-preview-iframe')[0]
+    assert.ok(iframe, 'iframe rendered for HTML preview')
+    assert.equal(iframe.props.srcDoc, htmlContent)
+    assert.ok(String(iframe.props.sandbox).includes('allow-scripts'))
+
+    // Toggle to source view
+    await click(findAll(htmlModal, n => n.props && n.props['data-testid'] === 'artifact-preview-mode-source')[0])
+    await ui.settle()
+    assert.equal(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-iframe').length, 0)
+    assert.ok(textOf(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-modal')[0]).includes('Interactive Prototype'))
+
+    // Open in browser calls openExternalHandler
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-open-external')[0])
+    await ui.settle()
+    assert.deepEqual(openedExternal, [realpathSync(htmlPath)])
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-close')[0])
+    await ui.settle()
+
+    // 5. Click report.md -> renders markdown AND relative image resolves via baseDir + nested link pushes history
+    const mdChip = findAll(ui.tree, n => n.props && n.props['data-file-href'] === reportMdPath)[0]
+    assert.ok(mdChip, 'report.md renders as clickable file chip')
+    await click(mdChip)
+    await ui.settle()
+    await ui.settle()
+    const mdModal = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-modal')[0]
+    assert.ok(mdModal)
+    const nestedImg = findAll(mdModal, n => n.type === 'img')[0]
+    assert.ok(nestedImg && nestedImg.props.src.startsWith('data:image/png;base64,'), 'relative image inside report.md loaded via baseDir')
+
+    // Click nested notes.md link -> verify ← 返回 button appears and restores report.md
+    const notesChip = findAll(mdModal, n => n.props && n.props['data-file-href'] === extraMdPath)[0]
+    assert.ok(notesChip, 'notes.md chip rendered inside report.md modal')
+    await click(notesChip)
+    await ui.settle()
+    const notesModal = findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-modal')[0]
+    assert.ok(textOf(notesModal).includes('Detailed notes.'))
+    const backBtn = findAll(notesModal, n => n.props && n.props['data-testid'] === 'artifact-preview-back')[0]
+    assert.ok(backBtn, 'back button visible after nested navigation')
+    await click(backBtn)
+    await ui.settle()
+    assert.ok(textOf(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-modal')[0]).includes('T-33 Report'))
+    await click(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-close')[0])
+    await ui.settle()
+
+    // 6. Click backticked inline code file path -> opens preview modal
+    const codePathChip = findAll(ui.tree, n => n.props && n.props['data-file-href'] === htmlPath && n.props.className.includes('is-code'))[0]
+    assert.ok(codePathChip, 'backticked file path renders as clickable chip')
+    await click(codePathChip)
+    await ui.settle()
+    assert.ok(findAll(ui.tree, n => n.props && n.props['data-testid'] === 'artifact-preview-iframe')[0])
+  } finally {
+    ui?.unmount()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

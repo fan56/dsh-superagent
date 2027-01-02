@@ -39,6 +39,8 @@ export const API_ENDPOINTS = [
   'session/ask',
   'session/proof-file',
   'session/request-proof',
+  'artifact/read',
+  'artifact/open-external',
   'worktree/inspect',
   'worktree/cleanup',
   'worktree/gc',
@@ -773,6 +775,26 @@ export async function dispatchRpc(
       const filePath = typeof body.filePath === 'string' ? body.filePath : ''
       if (!sessionId || !filePath) throw new Error('sessionId and filePath are required')
       return await runtime.readSessionProofFile(sessionId, filePath)
+    }
+
+    case 'artifact/read': {
+      const filePath = typeof body.filePath === 'string' ? body.filePath.trim() : ''
+      if (!filePath) throw new Error('filePath is required')
+      const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined
+      const trackId = typeof body.trackId === 'string' && body.trackId.trim() ? body.trackId.trim() : undefined
+      const ticketId = typeof body.ticketId === 'string' && body.ticketId.trim() ? body.ticketId.trim() : undefined
+      const baseDir = typeof body.baseDir === 'string' && body.baseDir.trim() ? body.baseDir.trim() : undefined
+      return await runtime.readReportArtifact({ filePath, sessionId, trackId, ticketId, baseDir })
+    }
+
+    case 'artifact/open-external': {
+      const filePath = typeof body.filePath === 'string' ? body.filePath.trim() : ''
+      if (!filePath) throw new Error('filePath is required')
+      const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined
+      const trackId = typeof body.trackId === 'string' && body.trackId.trim() ? body.trackId.trim() : undefined
+      const ticketId = typeof body.ticketId === 'string' && body.ticketId.trim() ? body.ticketId.trim() : undefined
+      const baseDir = typeof body.baseDir === 'string' && body.baseDir.trim() ? body.baseDir.trim() : undefined
+      return await runtime.openReportArtifactExternal({ filePath, sessionId, trackId, ticketId, baseDir })
     }
 
     case 'session/request-proof': {

@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import {
   answerIssueQuestionWithLlm,
   appendQaTurns,
@@ -14,7 +15,9 @@ import {
   parseQaActionDirective,
   readProofArtifactFile,
   readQaHistory,
+  readReportArtifactFile,
   readSessionReportFile,
+  resolveReportArtifactPath,
   synthesizeTrackSummaryWithLlm,
   writeSessionReport,
 } from '../lib/index.js'
@@ -470,5 +473,91 @@ test('failed or 0-turn error session returns fail acceptance and never picks up 
     assert.equal(evaluateSessionAcceptance(zeroTurnErr, 'done', dir).verdict, 'fail')
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('resolveReportArtifactPath and readReportArtifactFile handle images, HTML, markdown, text, binary, URL forms, and block escapes', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-report-art-'))
+  const outsideDir = mkdtempSync(path.join(tmpdir(), 'sa-report-outside-'))
+  try {
+    const projectDir = path.join(dir, 'project')
+    const designDir = path.join(projectDir, 'design')
+    const proofDir = path.join(projectDir, '.proof', 't-33')
+    mkdirSync(designDir, { recursive: true })
+    mkdirSync(proofDir, { recursive: true })
+
+    // PNG & SVG images
+    const pngPath = path.join(proofDir, '01-shot.png')
+    writeFileSync(pngPath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    const svgPath = path.join(proofDir, 'icon.svg')
+    writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8')
+
+    // HTML prototype containing token identifier (must NOT be redacted)
+    const htmlPath = path.join(designDir, 'my prototype.html')
+    const htmlContent = '<!doctype html><html><body><script>const config = { token: "demo12345678" };</script></body></html>'
+    writeFileSync(htmlPath, htmlContent, 'utf8')
+
+    // Markdown & oversized text log with secrets
+    const mdPath = path.join(proofDir, 'report.md')
+    writeFileSync(mdPath, '# Report\n\ntoken=supersecret999\n\n![shot](./01-shot.png)\n', 'utf8')
+    const bigLogPath = path.join(proofDir, 'big.log')
+    writeFileSync(bigLogPath, 'A'.repeat(600 * 1024), 'utf8')
+
+    // Binary file
+    const binPath = path.join(proofDir, 'blob.bin')
+    writeFileSync(binPath, Buffer.from([0x00, 0x01, 0x02, 0xff]))
+
+    // Symlink pointing outside allowed root
+    const outsideSecret = path.join(outsideDir, 'secret.txt')
+    writeFileSync(outsideSecret, 'top-secret', 'utf8')
+    const escapeLink = path.join(projectDir, 'escape.txt')
+    symlinkSync(outsideSecret, escapeLink)
+
+    // 1. PNG & SVG
+    const pngRes = readReportArtifactFile([projectDir], pngPath)
+    assert.equal(pngRes.kind, 'image')
+    assert.equal(pngRes.mimeType, 'image/png')
+    assert.ok(pngRes.dataUrl.startsWith('data:image/png;base64,'))
+
+    const svgRes = readReportArtifactFile([projectDir], svgPath)
+    assert.equal(svgRes.kind, 'image')
+    assert.equal(svgRes.mimeType, 'image/svg+xml')
+    assert.ok(svgRes.dataUrl.startsWith('data:image/svg+xml;base64,'))
+
+    // 2. HTML unredacted, with file:// URL, percent-encoding (%20), and #fragment/?query stripping
+    const htmlFileUrl = `${pathToFileURL(htmlPath).href}?v=1#section`
+    const htmlRes = readReportArtifactFile([projectDir], htmlFileUrl)
+    assert.equal(htmlRes.kind, 'html')
+    assert.equal(htmlRes.content, htmlContent)
+    assert.ok(htmlRes.content.includes('demo12345678'))
+
+    // 3. Markdown relative path resolved via baseDirs + secret redacted
+    const mdRes = readReportArtifactFile([projectDir], './report.md', [proofDir])
+    assert.equal(mdRes.kind, 'markdown')
+    assert.equal(mdRes.content.includes('supersecret999'), false)
+    assert.ok(mdRes.content.includes('[REDACTED]'))
+
+    // 4. Oversized text truncated
+    const logRes = readReportArtifactFile([projectDir], bigLogPath)
+    assert.equal(logRes.kind, 'text')
+    assert.equal(logRes.truncated, true)
+    assert.ok(logRes.content.includes('已截取前 512 KB'))
+
+    // 5. Binary metadata only
+    const binRes = readReportArtifactFile([projectDir], binPath)
+    assert.equal(binRes.kind, 'binary')
+    assert.equal(binRes.sizeBytes, 4)
+    assert.equal(binRes.content, undefined)
+    assert.equal(binRes.dataUrl, undefined)
+
+    // 6. Security rejections
+    assert.throws(() => resolveReportArtifactPath([projectDir], '../outside/secret.txt', [projectDir]), /Access denied/)
+    assert.throws(() => resolveReportArtifactPath([projectDir], outsideSecret), /Access denied/)
+    assert.throws(() => resolveReportArtifactPath([projectDir], escapeLink), /Access denied/)
+    assert.throws(() => resolveReportArtifactPath([projectDir], proofDir), /not a regular file/)
+    assert.throws(() => resolveReportArtifactPath([projectDir], 'bad\0path'), /null byte/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(outsideDir, { recursive: true, force: true })
   }
 })

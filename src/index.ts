@@ -186,6 +186,8 @@ export {
   getAllowedProofDirsForSession,
   evaluateSessionAcceptance,
   readProofArtifactFile,
+  resolveReportArtifactPath,
+  readReportArtifactFile,
   deriveOverallVerdict,
   extractReportExcerptFacts,
   buildDeterministicTrackSummary,
@@ -198,6 +200,7 @@ export {
   extractSummaryLead,
   answerIssueQuestionWithLlm,
 } from './reports.ts'
+export type { ReportArtifactKind, ReportArtifactPayload } from './reports.ts'
 
 export function apply(ctx: Context, config?: Partial<SuperAgentSettings>): void {
   const runtime = new SuperAgentRuntime(ctx, config ?? {})
