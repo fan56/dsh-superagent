@@ -91,6 +91,7 @@ Ticket 状态机、白名单、队列与 PR 认领规则见 [ticket-model.md](./
 | `gitlabUsername` | `""` | 用于 `@提及` 匹配的 GitLab 用户名。 |
 | `gitlabAllowInsecureTls` | `false` | 仅对 GitLab 请求允许不安全 TLS。 |
 | `gitlabPollIntervalSec` | `30` | GitLab 轮询间隔秒数（10–600）。 |
+| `gitlabPollConcurrency` | `5` | 同一来源内同时轮询的仓库并发数（范围 1–50，默认 5）。 |
 | `gitlabWatchIssueCreate` | `true` | 响应新建的 GitLab Issue。 |
 | `gitlabWatchIssueComment` | `true` | 响应新的 GitLab Issue 评论。 |
 | `gitlabRequireLabelOrMention` | `false` | 仅当命中 label 或 @提及 时触发；设为 true 时真正生效并持久化到 `<stateDir>/settings.json`，对后续轮询生效。 |
@@ -103,6 +104,7 @@ Ticket 状态机、白名单、队列与 PR 认领规则见 [ticket-model.md](./
 | `githubScope` | `""` | 仓库发现的可选 owner / 组织范围。 |
 | `githubAllowInsecureTls` | `false` | 仅对 GitHub 请求允许不安全 TLS。 |
 | `githubPollIntervalSec` | `30` | GitHub 轮询间隔秒数（10–600）。 |
+| `githubPollConcurrency` | `5` | 同一来源内同时轮询的仓库并发数（范围 1–50，默认 5）。 |
 | `githubWatchIssueCreate` | `true` | 响应新建的 GitHub Issue。 |
 | `githubWatchIssueComment` | `true` | 响应新的 GitHub Issue 评论。 |
 | `githubWatchPrCreate` | `true` | 响应新建的 GitHub PR。 |

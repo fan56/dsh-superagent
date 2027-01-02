@@ -5560,7 +5560,7 @@ export class SuperAgentRuntime {
     const errors: string[] = []
     try {
       const targets = this.store.data.gitlabRepos.filter(r => r.enabled && (!repoFilter || r.repo === repoFilter))
-      for (const monitor of targets) {
+      const pollOne = async (monitor: GitLabRepoMonitor): Promise<void> => {
         try {
           const res = await pollGitLabRepo(
             this.getGitLabClientOptions(),
@@ -5621,6 +5621,15 @@ export class SuperAgentRuntime {
           errors.push(`${monitor.repo}: ${msg}`)
         }
       }
+      const concurrency = Math.max(1, Math.min(50, Math.floor(this.settings.gitlabPollConcurrency || 5)))
+      let nextIndex = 0
+      const workerCount = Math.min(concurrency, targets.length)
+      await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (nextIndex < targets.length) {
+          const monitor = targets[nextIndex++]!
+          await pollOne(monitor)
+        }
+      }))
       this.store.save()
     } finally {
       this.gitlabPolling = false
@@ -5739,7 +5748,7 @@ export class SuperAgentRuntime {
     const errors: string[] = []
     try {
       const targets = this.store.data.githubRepos.filter(r => r.enabled && (!repoFilter || r.repo === repoFilter))
-      for (const monitor of targets) {
+      const pollOne = async (monitor: GitHubRepoMonitor): Promise<void> => {
         try {
           const res = await pollGitHubRepo(
             this.getGitHubClientOptions(),
@@ -5811,6 +5820,15 @@ export class SuperAgentRuntime {
           errors.push(`${monitor.repo}: ${msg}`)
         }
       }
+      const concurrency = Math.max(1, Math.min(50, Math.floor(this.settings.githubPollConcurrency || 5)))
+      let nextIndex = 0
+      const workerCount = Math.min(concurrency, targets.length)
+      await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (nextIndex < targets.length) {
+          const monitor = targets[nextIndex++]!
+          await pollOne(monitor)
+        }
+      }))
       this.store.save()
     } finally {
       this.githubPolling = false

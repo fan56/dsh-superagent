@@ -623,6 +623,50 @@ function redactSecret(text: string, token?: string): string {
   return text.split(token).join('***')
 }
 
+type GitLabRawResponse = { status: number; statusMessage: string; headers: http.IncomingHttpHeaders; data: string }
+
+const gitlabRateLimitCooldown = new Map<string, number>()
+
+/** Test hook: clear provider-level rate-limit cooldowns. */
+export function resetGitLabRateLimitCooldown(): void {
+  gitlabRateLimitCooldown.clear()
+}
+
+function gitlabHeaderValue(value: string | string[] | undefined): string {
+  if (Array.isArray(value)) return value[0] ?? ''
+  return value ?? ''
+}
+
+function parseGitLabRetryDelayMs(headers: http.IncomingHttpHeaders, now = Date.now()): number {
+  const clamp = (ms: number) => Math.max(0, Math.min(60_000, Math.floor(ms)))
+  const retryAfter = gitlabHeaderValue(headers['retry-after']).trim()
+  if (retryAfter !== '') {
+    const secs = Number(retryAfter)
+    if (Number.isFinite(secs)) return clamp(secs * 1000)
+    const at = Date.parse(retryAfter)
+    if (Number.isFinite(at)) return clamp(at - now)
+  }
+  const reset = Number(gitlabHeaderValue(headers['ratelimit-reset']).trim())
+  if (Number.isFinite(reset) && reset > 0) return clamp(reset * 1000 - now)
+  return 60_000
+}
+
+function isGitLabRateLimitResponse(status: number, headers: http.IncomingHttpHeaders, body: string): boolean {
+  if (status === 429) return true
+  if (status !== 403) return false
+  if (gitlabHeaderValue(headers['retry-after']).trim() !== '') return true
+  if (gitlabHeaderValue(headers['ratelimit-remaining']).trim() === '0') return true
+  return /rate limit/i.test(body)
+}
+
+async function waitForGitLabRateLimitCooldown(key: string): Promise<void> {
+  for (let guard = 0; guard < 4; guard++) {
+    const wait = (gitlabRateLimitCooldown.get(key) ?? 0) - Date.now()
+    if (wait <= 0) return
+    await new Promise(resolve => setTimeout(resolve, Math.min(60_000, wait)))
+  }
+}
+
 export async function gitlabApiRequest<T>(
   opts: GitLabClientOptions,
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
@@ -634,6 +678,7 @@ export async function gitlabApiRequest<T>(
   const timeoutMs = opts.timeoutMs ?? 15_000
 
   if (opts.authMode === 'glab') {
+    await waitForGitLabRateLimitCooldown(normalized)
     const bin = await resolveGlabBinary()
     if (!bin) throw new Error('glab CLI is not installed')
     const h = hostOnly(normalized)
@@ -654,7 +699,11 @@ export async function gitlabApiRequest<T>(
       child.on('close', (code) => {
         clearTimeout(timer)
         if (code !== 0) {
-          reject(new Error(`glab api failed (${code}): ${redactSecret(stderr.trim() || stdout.trim(), opts.token).slice(0, 200)}`))
+          const text = stderr.trim() || stdout.trim()
+          if (/HTTP 429\b|rate limit exceeded|too many requests/i.test(text)) {
+            gitlabRateLimitCooldown.set(normalized, Math.max(gitlabRateLimitCooldown.get(normalized) ?? 0, Date.now() + 60_000))
+          }
+          reject(new Error(`glab api failed (${code}): ${redactSecret(text, opts.token).slice(0, 200)}`))
           return
         }
         try {
@@ -683,7 +732,7 @@ export async function gitlabApiRequest<T>(
   const isHttps = url.protocol === 'https:'
   const transport = isHttps ? https : http
 
-  return await new Promise<T>((resolve, reject) => {
+  const doRequest = (): Promise<GitLabRawResponse> => new Promise<GitLabRawResponse>((resolve, reject) => {
     const req = transport.request(url, {
       method,
       headers,
@@ -694,17 +743,7 @@ export async function gitlabApiRequest<T>(
       res.setEncoding('utf8')
       res.on('data', (chunk) => { data += chunk })
       res.on('end', () => {
-        const status = res.statusCode ?? 0
-        if (status >= 200 && status < 300) {
-          try {
-            resolve((data.trim() ? JSON.parse(data) : {}) as T)
-          } catch (err) {
-            reject(new Error(`Invalid JSON from GitLab API: ${err instanceof Error ? err.message : String(err)}`))
-          }
-          return
-        }
-        const safe = redactSecret(data.trim().slice(0, 220), opts.token)
-        reject(new Error(`GitLab API HTTP ${status}: ${safe || res.statusMessage || 'error'}`))
+        resolve({ status: res.statusCode ?? 0, statusMessage: res.statusMessage ?? '', headers: res.headers, data })
       })
     })
     req.on('timeout', () => { req.destroy(new Error(`GitLab API timed out after ${Math.round(timeoutMs / 1000)}s`)) })
@@ -712,6 +751,28 @@ export async function gitlabApiRequest<T>(
     if (payload !== undefined) req.write(payload)
     req.end()
   })
+
+  const maxAttempts = method === 'GET' ? 3 : 1
+  let lastError: Error | undefined
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    await waitForGitLabRateLimitCooldown(normalized)
+    const res = await doRequest()
+    if (res.status >= 200 && res.status < 300) {
+      try {
+        return (res.data.trim() ? JSON.parse(res.data) : {}) as T
+      } catch (err) {
+        throw new Error(`Invalid JSON from GitLab API: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    const safe = redactSecret(res.data.trim().slice(0, 220), opts.token)
+    const error = new Error(`GitLab API HTTP ${res.status}: ${safe || res.statusMessage || 'error'}`)
+    if (!isGitLabRateLimitResponse(res.status, res.headers, res.data)) throw error
+    const delayMs = parseGitLabRetryDelayMs(res.headers)
+    gitlabRateLimitCooldown.set(normalized, Math.max(gitlabRateLimitCooldown.get(normalized) ?? 0, Date.now() + delayMs))
+    lastError = error
+    if (attempt < maxAttempts - 1) continue
+  }
+  throw lastError ?? new Error('GitLab API request failed')
 }
 
 interface RawGitLabProject {
