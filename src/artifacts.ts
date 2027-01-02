@@ -207,7 +207,7 @@ function parseArtifactUrl(raw: string): ArtifactRef | undefined {
 export function extractArtifactRefsFromText(text: string): ArtifactRef[] {
   const src = String(text ?? '')
   if (!src) return []
-  const urlPattern = /https?:\/\/[^\s<>"'`]+/gi
+  const urlPattern = /https?:\/\/[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF]+/gi
   const deduped = new Map<string, ArtifactRef>()
   let match: RegExpExecArray | null
   while ((match = urlPattern.exec(src)) !== null) {
