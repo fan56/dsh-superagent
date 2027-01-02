@@ -362,6 +362,59 @@ export async function cleanupWorktree(
   }
 }
 
+/**
+ * Ensure a worktree directory exists on disk before resuming or steering a
+ * session pinned to that `cwd`. Re-attaches the existing branch (or recreates
+ * it from HEAD) when the directory was previously cleaned or removed.
+ */
+export async function ensureWorktreeExists(wt: WorktreeInfo): Promise<WorktreeInfo> {
+  if (!wt.path || wt.state === 'failed') return wt
+  if (existsSync(wt.path)) {
+    if (wt.state === 'cleaned') {
+      const next: WorktreeInfo = { ...wt, state: 'active' }
+      delete next.cleanedAt
+      return next
+    }
+    return wt
+  }
+  if (!wt.baseRepo || !existsSync(wt.baseRepo) || !(await isGitRepo(wt.baseRepo))) {
+    throw new Error(`Cannot restore worktree ${wt.path}: base repository ${wt.baseRepo || '(unknown)'} is unavailable`)
+  }
+  mkdirSync(path.dirname(wt.path), { recursive: true })
+  await git(['-C', wt.baseRepo, 'worktree', 'prune'], wt.baseRepo).catch(() => '')
+
+  let branchExists = false
+  if (wt.branch) {
+    try {
+      await execFileAsync('git', ['-C', wt.baseRepo, 'show-ref', '--verify', '--quiet', `refs/heads/${wt.branch}`], {
+        timeout: 10_000,
+      })
+      branchExists = true
+    } catch {
+      branchExists = false
+    }
+  }
+
+  if (wt.branch && branchExists) {
+    await git(['-C', wt.baseRepo, 'worktree', 'add', wt.path, wt.branch], wt.baseRepo)
+  } else if (wt.branch) {
+    await git(['-C', wt.baseRepo, 'worktree', 'add', '-b', wt.branch, wt.path, 'HEAD'], wt.baseRepo)
+  } else {
+    await git(['-C', wt.baseRepo, 'worktree', 'add', '--detach', wt.path, 'HEAD'], wt.baseRepo)
+  }
+
+  const baseRef = await git(['rev-parse', 'HEAD'], wt.baseRepo).catch(() => wt.baseRef)
+  return {
+    path: wt.path,
+    branch: wt.branch,
+    baseRepo: wt.baseRepo,
+    ...(baseRef ? { baseRef } : {}),
+    state: 'active',
+    dirtyCount: 0,
+    unmergedCommits: 0,
+  }
+}
+
 function canonicalPath(p: string): string {
   const resolved = path.resolve(p)
   try { return realpathSync(resolved) } catch { return resolved }
@@ -414,7 +467,11 @@ export async function gcWorktrees(params: {
   for (const s of params.sessions) {
     const wtPath = s.worktree?.path
     if (!wtPath) continue
-    const isActiveSession = s.state === 'running' || s.state === 'starting' || s.state === 'queued' || s.state === 'pending'
+    const isActiveSession = s.state === 'running'
+      || s.state === 'starting'
+      || s.state === 'queued'
+      || s.state === 'pending'
+      || (s.state === 'idle' && s.awaitingReview === true)
     if (isActiveSession) activePaths.add(canonicalPath(wtPath))
   }
 

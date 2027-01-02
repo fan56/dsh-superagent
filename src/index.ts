@@ -78,7 +78,7 @@ export { TelemetryCollector, redactText } from './telemetry.ts'
 export { DecisionClient, extractConfidenceAndMargin, resolveDecisionCallConfig, normalizeOpenAiAnswers } from './decision.ts'
 export { QuestionQueue } from './question-queue.ts'
 export { extractExplicitTicketKey, extractEntities, extractTouchedPath, extractRemoteIssuePrRefs, rankSessionCandidates } from './matcher.ts'
-export { isGitRepo, createTicketWorktree, inspectWorktree, cleanupWorktree, gcWorktrees, gcOrphanWorktrees } from './worktree.ts'
+export { isGitRepo, createTicketWorktree, inspectWorktree, cleanupWorktree, ensureWorktreeExists, gcWorktrees, gcOrphanWorktrees } from './worktree.ts'
 export type { WorktreeGcResult } from './worktree.ts'
 export {
   BOT_MARKER,
