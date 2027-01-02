@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SuperAgentRuntime, dispatchRpc } from '../lib/index.js'
 import { resolveSettings } from '../lib/config.js'
+import { createMockRuntimeHost, makeTestTicket, makeTestSession } from './helpers/test-fixtures.mjs'
 
 test('resolveSettings normalizes legacy dsh-orchestrator combo id', () => {
   assert.equal(resolveSettings({ defaultOrchestratorCombo: 'dsh-orchestrator' }).defaultOrchestratorCombo, 'orchestrator')
@@ -414,6 +415,102 @@ test('panel rpc persists decision provider settings and masks decision keys', as
     runtime.stop()
     reloaded.stop()
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('panel rpc covers retry, ticket, session, worktree, runtime, remote-queue endpoints and error guards', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-rpc-ops-'))
+  const host = createMockRuntimeHost()
+  const runtime = new SuperAgentRuntime(host.ctx, { stateDir: dir, defaultWorktreeIsolation: false })
+  try {
+    runtime.store.upsertWorkspace({
+      id: 'ws_ops', name: 'ops', cwd: dir, description: '', tags: [],
+      defaultOrchestrator: false, maxConcurrency: 4, worktreeIsolation: false, createdAt: 1, updatedAt: 1,
+    })
+
+    // Seed failed request, ticket, and session.
+    runtime.store.addRequest({
+      id: 'req_fail_rpc', text: 'failed route', mode: 'fast', state: 'failed',
+      routingStatus: 'failed', error: 'boom', errorCode: 'MODEL_UNAVAILABLE', createdAt: 1, updatedAt: 1, dispatchIds: [],
+    })
+    runtime.store.upsertTicket(makeTestTicket({
+      id: 'T-50', title: 'RPC ops ticket', repos: ['fan56/ops'],
+      assignments: [{ id: 'a50', sessionId: 'sess_rpc_50', startedAt: 1 }],
+      lastError: { source: 'worker', code: 'UNSUPPORTED_REASONING_EFFORT', message: 'bad effort', at: 2, sessionId: 'sess_rpc_50', retryable: false },
+    }))
+    runtime.store.upsertSession(makeTestSession({
+      id: 'sess_rpc_50', ticketKey: 'T-50', ticketId: 'T-50', workspaceId: 'ws_ops',
+      state: 'failed', error: 'bad effort',
+    }))
+
+    // Missing args & unknown endpoint reject cleanly.
+    await assert.rejects(() => dispatchRpc(runtime, 'ticket/reply', {}), /ticketId and text are required/)
+    await assert.rejects(() => dispatchRpc(runtime, 'ticket/retry-fresh', {}), /ticketId is required/)
+    await assert.rejects(() => dispatchRpc(runtime, 'session/steer', {}), /sessionId/)
+    await assert.rejects(() => dispatchRpc(runtime, 'session/stop', {}), /sessionId is required/)
+    await assert.rejects(() => dispatchRpc(runtime, 'session/request-proof', {}), /sessionId is required/)
+    await assert.rejects(() => dispatchRpc(runtime, 'worktree/inspect', {}), /sessionId is required/)
+    await assert.rejects(() => dispatchRpc(runtime, 'worktree/cleanup', {}), /sessionId is required/)
+    assert.equal(await dispatchRpc(runtime, 'nonexistent/endpoint', {}), undefined)
+
+    // request/retry resets failed request.
+    const rr = await dispatchRpc(runtime, 'request/retry', { requestId: 'req_fail_rpc' })
+    assert.equal(rr.ok, true)
+    assert.equal(rr.result.retried, 1)
+    assert.ok(['queued', 'routing'].includes(runtime.store.data.requests.find(r => r.id === 'req_fail_rpc').state))
+
+    // ticket/retry-fresh spawns a new session and clears lastError.
+    const fresh = await dispatchRpc(runtime, 'ticket/retry-fresh', { ticketId: 'T-50', note: 'retry cleanly' })
+    assert.equal(fresh.ok, true)
+    assert.ok(fresh.sessionId && fresh.sessionId !== 'sess_rpc_50')
+    assert.equal(runtime.store.getTicket('T-50').lastError, undefined)
+
+    // ticket/reply & ticket/report.
+    const rep = await dispatchRpc(runtime, 'ticket/reply', { ticketId: 'T-50', text: 'looks good' })
+    assert.equal(rep.ok, true)
+    const rpt = await dispatchRpc(runtime, 'ticket/report', { ticketId: 'T-50', sessionId: fresh.sessionId, state: 'progress', summary: 'working' })
+    assert.equal(rpt.ok, true)
+
+    // session/steer, session/request-proof, session/approve, session/finish, session/stop.
+    const st = await dispatchRpc(runtime, 'session/steer', { sessionId: fresh.sessionId, message: 'focus on tests' })
+    assert.equal(st.ok, true)
+    const rp = await dispatchRpc(runtime, 'session/request-proof', { sessionId: fresh.sessionId, note: 'add logs' })
+    assert.equal(rp.session.id, fresh.sessionId)
+    const ap = await dispatchRpc(runtime, 'session/approve', { sessionId: fresh.sessionId })
+    assert.equal(ap.session.state, 'done')
+
+    runtime.store.upsertSession(makeTestSession({ id: 'sess_rpc_51', ticketKey: 'T-50', ticketId: 'T-50', workspaceId: 'ws_ops', state: 'running' }))
+    const fn = await dispatchRpc(runtime, 'session/finish', { sessionId: 'sess_rpc_51' })
+    assert.equal(fn.session.state, 'done')
+    runtime.store.upsertSession(makeTestSession({ id: 'sess_rpc_52', ticketKey: 'T-50', ticketId: 'T-50', workspaceId: 'ws_ops', state: 'running' }))
+    const sp = await dispatchRpc(runtime, 'session/stop', { sessionId: 'sess_rpc_52' })
+    assert.equal(sp.ok, true)
+
+    // worktree/inspect, worktree/cleanup, worktree/gc.
+    await dispatchRpc(runtime, 'worktree/inspect', { sessionId: 'sess_rpc_52' })
+    await dispatchRpc(runtime, 'worktree/cleanup', { sessionId: 'sess_rpc_52', force: false })
+    const gc = await dispatchRpc(runtime, 'worktree/gc', {})
+    assert.equal(typeof gc.result.totalCleaned, 'number')
+
+    // runtime/halt & runtime/resume.
+    const halted = await dispatchRpc(runtime, 'runtime/halt', {})
+    assert.equal(halted.snapshot.runtime.paused, true)
+    const resumed = await dispatchRpc(runtime, 'runtime/resume', {})
+    assert.equal(resumed.snapshot.runtime.paused, false)
+
+    // remote-queue/promote & remote-queue/clear-filtered.
+    runtime.store.data.remoteQueue.running = ['R1', 'R2', 'R3', 'R4', 'R5']
+    runtime.store.data.remoteQueue.queue = ['T-A', 'T-B']
+    const promoted = await dispatchRpc(runtime, 'remote-queue/promote', { ticketId: 'T-B' })
+    assert.equal(promoted.ok, true)
+    assert.deepEqual(runtime.store.data.remoteQueue.queue, ['T-B', 'T-A'])
+    runtime.store.data.githubFiltered.push({ id: 'gf1', repo: 'fan56/ops', title: 'q', reason: 'remote_queue_full', createdAt: 1 })
+    const cleared = await dispatchRpc(runtime, 'remote-queue/clear-filtered', {})
+    assert.equal(cleared.ok, true)
+    assert.equal(runtime.store.data.githubFiltered.length, 0)
+  } finally {
+    runtime.stop()
     rmSync(dir, { recursive: true, force: true })
   }
 })
